@@ -33,7 +33,8 @@ namespace RepoInsighware.Design
         public const int Settings = 15;
         public const int ChevronsLeft = 16;
         public const int ChevronsRight = 17;
-        public const int Count = 18;
+        public const int Visualizer = 18;
+        public const int Count = 19;
 
         private const int TextureSize = 96;
         private const float Grid = 24f;
@@ -144,6 +145,7 @@ namespace RepoInsighware.Design
                 case Settings: return DistSettings(p);
                 case ChevronsLeft: return DistChevrons(p, true);
                 case ChevronsRight: return DistChevrons(p, false);
+                case Visualizer: return DistVisualizer(p);
                 default: return 999f;
             }
         }
@@ -178,6 +180,24 @@ namespace RepoInsighware.Design
             float dx = p.x - cx;
             float dy = p.y - cy;
             return Mathf.Sqrt(dx * dx + dy * dy) - r + HalfStroke;
+        }
+
+        // Distance (grid units) to an ellipse's centre-line. First-order
+        // |F| / |grad F| on the implicit equation, accurate near the curve -
+        // good enough for an analytically anti-aliased stroke.
+        private static float EllipseRing(Vector2 p, float cx, float cy, float rx, float ry)
+        {
+            float dx = p.x - cx;
+            float dy = p.y - cy;
+            float invRx2 = 1f / (rx * rx);
+            float invRy2 = 1f / (ry * ry);
+            float f = dx * dx * invRx2 + dy * dy * invRy2 - 1f;
+            float gx = dx * invRx2;
+            float gy = dy * invRy2;
+            float grad = Mathf.Sqrt(gx * gx + gy * gy);
+            if (grad < 1e-5f)
+                return Mathf.Min(rx, ry);
+            return Mathf.Abs(f) / grad;
         }
 
         // Circular arc from a0 to a1 degrees (y-down grid, a1 > a0).
@@ -390,6 +410,15 @@ namespace RepoInsighware.Design
             d = Mathf.Min(d, Seg(p, 3f, 17.5f, 13.6f, 17.5f));
             d = Mathf.Min(d, Seg(p, 18.4f, 17.5f, 21f, 17.5f));
             d = Mathf.Min(d, Circ(p, 16f, 17.5f, 2.4f));
+            return d;
+        }
+
+        // Visualizer: a flat ground ring drawn in perspective with the item
+        // floating above it - the tab's rings-under-valuables overlay.
+        private static float DistVisualizer(Vector2 p)
+        {
+            float d = EllipseRing(p, 12f, 16.2f, 8.6f, 4.1f);
+            d = Mathf.Min(d, Dot(p, 12f, 7f, 2.4f));
             return d;
         }
 

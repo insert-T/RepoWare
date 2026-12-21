@@ -8982,7 +8982,8 @@ namespace RepoInsighware
                 "0%"
             );
 
-            // Colour scheme: Frost / Mono / Violet / Aurora (living accent).
+            // Colour scheme: Frost / Mono / Violet. The Aurora switch and its
+            // accent picker were removed from the theme selector.
             // Applied between GUI events (RequestScheme).
             DrawSchemePicker(
                 new Rect(
@@ -8990,16 +8991,6 @@ namespace RepoInsighware
                     card.y + 138f,
                     card.width - 28f,
                     26f
-                )
-            );
-
-            // Aurora accent circles pop in only while Aurora is the active scheme.
-            UIThemeStyleRender.DrawAuroraAccentPicker(
-                new Rect(
-                    card.x + 14f,
-                    card.y + 170f,
-                    card.width - 28f,
-                    30f
                 )
             );
 

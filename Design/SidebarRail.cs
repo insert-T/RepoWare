@@ -35,7 +35,7 @@ namespace RepoInsighware
         private const float SettingsInterfaceCardHeight = 276f;
 
         private const string RailPrefKey = "Insightware.UI.RailCollapsed";
-        private const string VersionLabel = "v3.1.1";
+        private const string VersionLabel = "v4.2.2";
 
         // ============================================================
         // STATE
@@ -282,6 +282,7 @@ namespace RepoInsighware
                 case TAB_SPOOFING: return NavIcons.Spoofing;
                 case TAB_LOBBY: return NavIcons.Lobby;
                 case TAB_ESP: return NavIcons.Esp;
+                case TAB_VISUALIZER: return NavIcons.Visualizer;
                 case TAB_OVERVIEW: return NavIcons.Overview;
                 case TAB_SPAWN: return NavIcons.Spawn;
                 case TAB_ENEMIES: return NavIcons.Enemies;

@@ -52,6 +52,9 @@ namespace RepoInsighware
         private static float wmBrandRichAlpha = -1f;
         private static float wmWidth;
         private static int wmThemeVersion = -1;
+        // Minute stamp of the baked-in clock text; the rich string is rebuilt
+        // when this changes so the watermark shows the local computer time.
+        private static int wmRichMinute = -1;
 
         // ============================================================
         // DRAW  (called from OnGUI on Repaint)
@@ -77,7 +80,11 @@ namespace RepoInsighware
 
             // Rich-text <color> tags do not reliably follow GUI.color, so the opacity
             // is baked into the text colours themselves (rebuilt only when it changes).
-            if (wmBrandRich == null || Mathf.Abs(wmBrandRichAlpha - opacity) > 0.004f)
+            // The clock is baked in too: rebuild when the displayed minute rolls
+            // over, so every machine shows its own local (computer) time.
+            int minuteKey = DateTime.Now.Hour * 60 + DateTime.Now.Minute;
+            if (wmBrandRich == null || Mathf.Abs(wmBrandRichAlpha - opacity) > 0.004f ||
+                wmRichMinute != minuteKey)
                 WmBuildBrandRich(opacity);
 
             float x = WatermarkX;
@@ -174,20 +181,24 @@ namespace RepoInsighware
                 };
                 wmBrandStyle.normal.textColor = Color.white;
 
-                float textWidth = wmBrandStyle.CalcSize(new GUIContent("INSIGHTWARE")).x;
+                // Fixed placeholder: "HH:mm" is always five characters wide.
+                float textWidth = wmBrandStyle.CalcSize(
+                    new GUIContent("INSIGHTWARE  ·  00:00")).x;
                 wmWidth = Mathf.Ceil(WmPadding + WmBadgeSize + WmTextGap + textWidth + WmTextTail);
             }
         }
 
         // Two-colour gradient from the active palette, letter by letter,
         // with the alpha written into every colour tag (#RRGGBBAA).
+        // Ends with a dim separator and the local computer clock (HH:mm) so
+        // every machine displays its own time.
         private static void WmBuildBrandRich(float opacity)
         {
             const string brand = "INSIGHTWARE";
             UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
             float alpha = Mathf.Clamp01(WmBrandAlpha * opacity);
 
-            System.Text.StringBuilder sb = new System.Text.StringBuilder(brand.Length * 26);
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(brand.Length * 26 + 48);
             for (int i = 0; i < brand.Length; i++)
             {
                 float t = brand.Length > 1 ? i / (float)(brand.Length - 1) : 0f;
@@ -196,6 +207,20 @@ namespace RepoInsighware
                 sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(c)).Append('>')
                   .Append(brand[i]).Append("</color>");
             }
+
+            // Dim separator.
+            Color separator = pal.TextMuted;
+            separator.a = alpha * 0.55f;
+            sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(separator)).Append('>')
+              .Append("  ·  ").Append("</color>");
+
+            // Local machine time; rebuilt by the caller once per minute.
+            DateTime now = DateTime.Now;
+            wmRichMinute = now.Hour * 60 + now.Minute;
+            Color timeColor = pal.TextMuted;
+            timeColor.a = alpha * 0.90f;
+            sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(timeColor)).Append('>')
+              .Append(now.ToString("HH:mm")).Append("</color>");
 
             wmBrandRich = sb.ToString();
             wmBrandRichAlpha = opacity;

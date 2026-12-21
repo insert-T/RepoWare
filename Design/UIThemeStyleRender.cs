@@ -18,8 +18,11 @@ namespace Insightware.Styles
         public const int SchemeFrost = 0;
         public const int SchemeMono = 1;
         public const int SchemeViolet = 2;
+        // Aurora was removed from the picker: the constant stays so the dormant
+        // palette code keeps compiling, but SchemeCount excludes it, so the
+        // theme can never be switched to Aurora any more.
         public const int SchemeAurora = 3;
-        public const int SchemeCount = 4;
+        public const int SchemeCount = 3;
 
         public sealed class ThemePalette
         {
@@ -72,7 +75,7 @@ namespace Insightware.Styles
             public Color ScrollThumbHover;
         }
 
-        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet", "Aurora" };
+        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet" };
 
         private static Color Rgba(float r, float g, float b, float a = 1f)
         {
@@ -569,7 +572,14 @@ namespace Insightware.Styles
                 }
 
                 if (PlayerPrefs.HasKey(SchemePrefKey))
-                    SetScheme(PlayerPrefs.GetInt(SchemePrefKey, SchemeMono), false);
+                {
+                    int savedScheme = PlayerPrefs.GetInt(SchemePrefKey, SchemeMono);
+                    // The Aurora switch was removed from the picker; an old
+                    // saved Aurora selection falls back to the default scheme.
+                    if (savedScheme == SchemeAurora)
+                        savedScheme = SchemeMono;
+                    SetScheme(savedScheme, false);
+                }
                 else
                     SetScheme(SchemeMono, false);
             }
