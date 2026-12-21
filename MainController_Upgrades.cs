@@ -29,6 +29,7 @@ namespace RepoInsighware
 
         private const float UpSummaryH = 18f;
         private const float UpTopBarH = 24f;
+        private const float UpResetRowH = 24f;
         private const float UpGroupHeaderH = 18f;
         private const float UpTileH = 62f;
         private const float UpTileGap = 6f;
@@ -52,10 +53,13 @@ namespace RepoInsighware
         };
 
         private const float UpResetConfirmSeconds = 3f;
+        private int editingUpgradeLevelId = -1;
+        private string editingUpgradeLevelText = "";
+        private int editingUpgradeLevelStartedFrame = -1;
+        private const string UpgradeLevelControlPrefix = "iwUpgradeLevel_";
         private float upgradeResetMineArmedUntil;
         private float upgradeResetAllArmedUntil;
 
-        private GUIStyle upgradeLevelStyle;
         private GUIStyle upgradeNameStyle;
         private GUIStyle upgradeTotalStyle;
         private static Texture2D[] upgradeIconTextures;
@@ -78,7 +82,7 @@ namespace RepoInsighware
         private float GetUpgradesContentHeight(float width)
         {
             int cols = GetUpgradeColumns(width);
-            float h = 49f + UpSummaryH + UpTopBarH + 10f;
+            float h = 49f + UpSummaryH + UpTopBarH + 6f + UpResetRowH + 10f;
 
             for (int c = 0; c < UpgradeCategoryNames.Length; c++)
             {
@@ -98,14 +102,6 @@ namespace RepoInsighware
 
         private void EnsureUpgradeStyles()
         {
-            if (upgradeLevelStyle == null)
-            {
-                upgradeLevelStyle = new GUIStyle(buttonStyle);
-                upgradeLevelStyle.alignment = TextAnchor.MiddleRight;
-                upgradeLevelStyle.fontSize = 15;
-                upgradeLevelStyle.padding = new RectOffset(0, 0, 0, 0);
-            }
-
             if (upgradeNameStyle == null)
             {
                 upgradeNameStyle = new GUIStyle(bodyStyle);
@@ -131,7 +127,7 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Upgrades",
-                "Manage upgrade levels: current value, -1 and +1."
+                "Click a level number to enter any non-negative count, or use − / +."
             );
 
             // Read every level once per frame.
@@ -153,19 +149,22 @@ namespace RepoInsighware
             );
             y += UpSummaryH;
 
-            // Action row: apply / reset mine / reset everyone (host or solo).
+            // Primary action stands alone; destructive resets sit together below it.
+            // This gives the main operation room and reduces accidental clicks.
             const float rowGap = 6f;
-            float bw3 = (area.width - rowGap * 2f) / 3f;
             Color accent = UIThemeStyleRender.Accent;
+            Color resetAccent = new Color(0.68f, 0.68f, 0.71f, 1f);
 
-            if (DrawActionButton(new Rect(area.x, y, bw3, UpTopBarH), "Apply Purchased", accent))
+            if (DrawActionButton(new Rect(area.x, y, area.width, UpTopBarH), "Apply Purchased Upgrades", accent))
                 ApplyPurchasedShopUpgrades();
 
+            y += UpTopBarH + rowGap;
+            float resetButtonWidth = (area.width - rowGap) * 0.5f;
             bool mineArmed = Time.unscaledTime < upgradeResetMineArmedUntil;
             if (DrawActionButton(
-                new Rect(area.x + bw3 + rowGap, y, bw3, UpTopBarH),
-                mineArmed ? "Confirm: Reset Mine" : "Reset My Upgrades",
-                mineArmed ? new Color(1f, 0.42f, 0.30f, 1f) : accent))
+                new Rect(area.x, y, resetButtonWidth, UpResetRowH),
+                mineArmed ? "Confirm Reset · Mine" : "Reset My Upgrades",
+                mineArmed ? new Color(1f, 0.42f, 0.30f, 1f) : resetAccent))
             {
                 if (mineArmed)
                 {
@@ -181,9 +180,9 @@ namespace RepoInsighware
 
             bool allArmed = Time.unscaledTime < upgradeResetAllArmedUntil;
             if (DrawActionButton(
-                new Rect(area.x + (bw3 + rowGap) * 2f, y, bw3, UpTopBarH),
-                allArmed ? "Confirm: Reset All" : "Reset All Players",
-                allArmed ? new Color(1f, 0.42f, 0.30f, 1f) : accent,
+                new Rect(area.x + resetButtonWidth + rowGap, y, resetButtonWidth, UpResetRowH),
+                allArmed ? "Confirm Reset · All" : "Reset All Players",
+                allArmed ? new Color(1f, 0.42f, 0.30f, 1f) : resetAccent,
                 cachedHostOrSolo))
             {
                 if (allArmed)
@@ -198,7 +197,7 @@ namespace RepoInsighware
                 }
             }
 
-            y += UpTopBarH + 10f;
+            y += UpResetRowH + 10f;
 
             int cols = GetUpgradeColumns(area.width);
             float tileW = (area.width - UpTileGap * (cols - 1)) / cols;
@@ -262,19 +261,18 @@ namespace RepoInsighware
                 float hb = Anim.HoverProgress(r, "upg:" + entry.Id, hover, Anim.KindCardHover);
                 Color previous = GUI.color;
 
-                // Background + hairline border.
-                GUI.color = new Color(1f, 1f, 1f, 0.035f + 0.025f * hb);
-                GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                // Translucent rounded tile and restrained glass rim.
+                GUI.color = new Color(1f, 1f, 1f, 0.82f);
+                DrawRoundedSurface(r, panelBackground);
+                GUI.color = new Color(1f, 1f, 1f, 0.08f + 0.08f * hb);
+                DrawRoundedSurface(r, surfaceRingCard);
 
                 GUI.color = new Color(
-                    Mathf.Lerp(1f, accent.r, hb),
-                    Mathf.Lerp(1f, accent.g, hb),
-                    Mathf.Lerp(1f, accent.b, hb),
-                    Mathf.Lerp(0.07f, 0.22f, hb));
-                GUI.DrawTexture(new Rect(r.x, r.y, r.width, 1f), Texture2D.whiteTexture);
-                GUI.DrawTexture(new Rect(r.x, r.yMax - 1f, r.width, 1f), Texture2D.whiteTexture);
-                GUI.DrawTexture(new Rect(r.x, r.y, 1f, r.height), Texture2D.whiteTexture);
-                GUI.DrawTexture(new Rect(r.xMax - 1f, r.y, 1f, r.height), Texture2D.whiteTexture);
+                    Mathf.Lerp(0.72f, accent.r, hb),
+                    Mathf.Lerp(0.72f, accent.g, hb),
+                    Mathf.Lerp(0.72f, accent.b, hb),
+                    Mathf.Lerp(0.10f, 0.26f, hb));
+                GUI.DrawTexture(new Rect(r.x + 8f, r.y, r.width - 16f, 1f), Texture2D.whiteTexture);
 
                 // Icon.
                 Texture2D icon = GetUpgradeIcon(entry.Id);
@@ -285,10 +283,6 @@ namespace RepoInsighware
                         : new Color(UIThemeStyleRender.TextMuted.r, UIThemeStyleRender.TextMuted.g, UIThemeStyleRender.TextMuted.b, 0.85f);
                     GUI.DrawTexture(new Rect(r.x + 8f, r.y + 7f, 18f, 18f), icon, ScaleMode.ScaleToFit, true);
                 }
-
-                // Level.
-                GUI.color = active ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted;
-                GUI.Label(new Rect(r.xMax - 56f, r.y + 5f, 48f, 22f), level.ToString(), upgradeLevelStyle);
 
                 // Name.
                 GUI.color = active ? UIThemeStyleRender.TextHeader : Color.white;
@@ -311,6 +305,9 @@ namespace RepoInsighware
                 GUI.color = previous;
             }
 
+            Rect levelRect = new Rect(r.xMax - 56f, r.y + 5f, 48f, 22f);
+            DrawUpgradeLevelControl(levelRect, entry, level, active);
+
             // Buttons are drawn for every event type so clicks are processed.
             // DrawActionButton cannot be used here: it reserves 16 px of padding for its text,
             // which leaves nothing for a 26 px wide button, so the +/- glyphs were clipped away.
@@ -323,6 +320,233 @@ namespace RepoInsighware
 
             if (DrawStepButton(new Rect(r.xMax - 8f - bw, by, bw, bh), true, accent))
                 ApplyUpgrade(entry.Id, entry.Label);
+        }
+
+        private void FinishUpgradeLevelEdit(bool commit)
+        {
+            if (editingUpgradeLevelId < 0)
+                return;
+
+            int editId = editingUpgradeLevelId;
+            string editText = editingUpgradeLevelText;
+            editingUpgradeLevelId = -1;
+            editingUpgradeLevelText = "";
+            editingUpgradeLevelStartedFrame = -1;
+            GUI.FocusControl(null);
+
+            if (!commit)
+                return;
+
+            UpgradeEntry entry = null;
+            for (int i = 0; i < upgradeEntries.Length; i++)
+            {
+                if (upgradeEntries[i].Id == editId)
+                {
+                    entry = upgradeEntries[i];
+                    break;
+                }
+            }
+
+            int level;
+            if (entry != null && int.TryParse(editText, out level))
+                SetUpgradeLevel(entry.Id, entry.Label, Mathf.Max(0, level));
+            else if (!string.IsNullOrEmpty(editText))
+                featureStatus = "Enter a whole number of 0 or greater.";
+        }
+
+        private void DrawUpgradeLevelControl(Rect rect, UpgradeEntry entry, int currentLevel, bool active)
+        {
+            string controlName = UpgradeLevelControlPrefix + entry.Id;
+            if (editingUpgradeLevelId != entry.Id)
+            {
+                Color previous = GUI.color;
+                GUI.color = active ? Color.white : new Color(1f, 1f, 1f, 0.76f);
+                if (DrawActionButton(rect, currentLevel.ToString(), UIThemeStyleRender.Accent))
+                {
+                    editingUpgradeLevelId = entry.Id;
+                    editingUpgradeLevelText = currentLevel.ToString();
+                    editingUpgradeLevelStartedFrame = Time.frameCount;
+                    GUI.SetNextControlName(controlName);
+                    GUI.FocusControl(controlName);
+                }
+                GUI.color = previous;
+                return;
+            }
+
+            Event e = Event.current;
+            GUI.SetNextControlName(controlName);
+            editingUpgradeLevelText = GUI.TextField(
+                rect,
+                editingUpgradeLevelText ?? "",
+                10,
+                modernFieldStyle);
+
+            // Keep only digits; the value itself is not limited by the ten visual pips.
+            string digits = "";
+            string raw = editingUpgradeLevelText ?? "";
+            for (int i = 0; i < raw.Length && digits.Length < 10; i++)
+            {
+                char c = raw[i];
+                if (c >= '0' && c <= '9')
+                    digits += c;
+            }
+            if (digits != raw)
+                editingUpgradeLevelText = digits;
+
+            bool commit = e != null && e.type == EventType.KeyDown &&
+                (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter);
+            bool cancel = e != null && e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape;
+            bool clickedAway = e != null && e.type == EventType.MouseDown && !rect.Contains(e.mousePosition);
+
+            if (!commit && !cancel && clickedAway)
+                commit = true;
+            else if (!commit && !cancel &&
+                     Time.frameCount > editingUpgradeLevelStartedFrame &&
+                     GUI.GetNameOfFocusedControl() != controlName)
+                commit = true;
+
+            if (cancel)
+            {
+                editingUpgradeLevelId = -1;
+                editingUpgradeLevelText = "";
+                GUI.FocusControl(null);
+                if (e != null)
+                    e.Use();
+                return;
+            }
+
+            if (commit)
+            {
+                int requestedLevel;
+                if (int.TryParse(editingUpgradeLevelText, out requestedLevel))
+                    SetUpgradeLevel(entry.Id, entry.Label, Mathf.Max(0, requestedLevel));
+                else
+                    featureStatus = "Enter a whole number of 0 or greater.";
+
+                editingUpgradeLevelId = -1;
+                editingUpgradeLevelText = "";
+                GUI.FocusControl(null);
+                if (e != null && e.type == EventType.KeyDown)
+                    e.Use();
+            }
+        }
+
+        private void SetUpgradeLevel(int upgradeId, string label, int targetLevel)
+        {
+            targetLevel = Mathf.Max(0, targetLevel);
+            RefreshLocalPlayer(true);
+            if (localPlayer == null || string.IsNullOrEmpty(localSteamId))
+            {
+                featureStatus = "Local player not found.";
+                return;
+            }
+
+            PunManager pun = PunManager.instance;
+            if (pun == null)
+            {
+                featureStatus = "PunManager has not been initialized yet.";
+                return;
+            }
+
+            if (upgradeId < 0 || upgradeId >= UpgradeMethodNames.Length)
+            {
+                featureStatus = "Unknown upgrade.";
+                return;
+            }
+
+            int currentLevel = GetAppliedUpgradeCount(upgradeId);
+            int delta = targetLevel - currentLevel;
+            if (delta == 0)
+            {
+                featureStatus = label + " is already at level " + targetLevel + ".";
+                return;
+            }
+
+            System.Reflection.MethodInfo method = GetCachedUpgradeMethod(
+                pun.GetType(), UpgradeMethodNames[upgradeId]);
+            if (method == null)
+            {
+                featureStatus = "The current game version does not contain method " +
+                    UpgradeMethodNames[upgradeId] + ".";
+                return;
+            }
+
+            System.Reflection.ParameterInfo[] parameters = method.GetParameters();
+            int direction = delta > 0 ? 1 : -1;
+            int steps = Mathf.Abs(delta);
+            if (parameters.Length == 1 && parameters[0].ParameterType == typeof(string) && direction < 0)
+            {
+                featureStatus = "This game version does not support decreasing " + label + ".";
+                return;
+            }
+            if (parameters.Length == 2 &&
+                (parameters[0].ParameterType != typeof(string) || parameters[1].ParameterType != typeof(int)))
+            {
+                featureStatus = "Unsupported method signature for " + UpgradeMethodNames[upgradeId] + ".";
+                return;
+            }
+            if (parameters.Length == 1 && parameters[0].ParameterType != typeof(string))
+            {
+                featureStatus = "Unsupported method signature for " + UpgradeMethodNames[upgradeId] + ".";
+                return;
+            }
+            if (parameters.Length != 0 && parameters.Length != 1 && parameters.Length != 2)
+            {
+                featureStatus = "Unsupported method signature for " + UpgradeMethodNames[upgradeId] + ".";
+                return;
+            }
+
+            try
+            {
+                if (parameters.Length == 2)
+                {
+                    // The game's amount overload accepts signed deltas; send the
+                    // whole difference once so large requested values do not cause
+                    // hundreds or thousands of sequential RPCs.
+                    method.Invoke(pun, new object[] { localSteamId, delta });
+                }
+                else
+                {
+                    // Compatibility path for older one-step overloads. These do not
+                    // accept an amount, so they must be invoked once per level.
+                    const int SafeLegacyStepLimit = 1000;
+                    if (steps > SafeLegacyStepLimit)
+                    {
+                        featureStatus = "This game version only supports one-step upgrades; " +
+                            "the requested change is too large for a safe batch.";
+                        return;
+                    }
+
+                    for (int i = 0; i < steps; i++)
+                    {
+                        object[] args;
+                        if (parameters.Length == 1)
+                            args = new object[] { localSteamId };
+                        else
+                        {
+                            if (direction < 0)
+                            {
+                                featureStatus = "This game version does not support decreasing " + label + ".";
+                                return;
+                            }
+                            args = new object[0];
+                        }
+
+                        method.Invoke(pun, args);
+                    }
+                }
+
+                featureStatus = "Set " + label + " to level " + targetLevel + ".";
+            }
+            catch (System.Reflection.TargetInvocationException ex)
+            {
+                Exception inner = ex.InnerException ?? ex;
+                featureStatus = "Set " + label + " failed: " + inner.Message;
+            }
+            catch (Exception ex)
+            {
+                featureStatus = "Set " + label + " failed: " + ex.Message;
+            }
         }
 
         // Small square button with a drawn "+" or "-" (rectangles, so it never depends on the font).
@@ -365,7 +589,7 @@ namespace RepoInsighware
                 GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Clamp01(hb * 0.14f + pb * 0.24f));
                 GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
 
-                GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.30f, 0.80f, Mathf.Max(hb, pb)));
+                GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.14f, 0.42f, Mathf.Max(hb, pb)));
                 GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), Texture2D.whiteTexture);
 
                 // Glyph.

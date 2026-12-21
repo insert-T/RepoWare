@@ -30,9 +30,9 @@ namespace RepoInsighware
         private const float WatermarkX = 14f;        // distance from the left screen edge
         private const float WatermarkY = 14f;        // distance from the top screen edge
 
-        private const float WmHeight = 26f;
-        private const float WmBadgeSize = 18f;
-        private const float WmPadding = 4f;
+        private const float WmHeight = 34f;
+        private const float WmBadgeSize = 26f;
+        private const float WmPadding = 5f;
         private const float WmTextGap = 8f;
         private const float WmTextTail = 12f;
         // Text intensity (before the global opacity setting). Lower = quieter.
@@ -94,15 +94,22 @@ namespace RepoInsighware
             GUI.color = new Color(1f, 1f, 1f, opacity);
             UIThemeStyleRender.DrawNineSlice(box, wmBackground, 10);
 
-            // Badge tile and monogram.
+            // Product mark: same high-resolution, rounded asset used by the menu header.
             Rect badge = new Rect(x + WmPadding, y + (WmHeight - WmBadgeSize) * 0.5f, WmBadgeSize, WmBadgeSize);
+            Texture2D productIcon = ProductIconAsset.Get();
             GUI.color = new Color(1f, 1f, 1f, opacity);
-            GUI.DrawTexture(badge, wmBadge, ScaleMode.StretchToFill, true);
-
-            Color header = UIThemeStyleRender.TextHeader;
-            wmBadgeStyle.normal.textColor = new Color(header.r, header.g, header.b, WmBadgeTextAlpha * opacity);
-            GUI.color = Color.white;
-            GUI.Label(badge, "IW", wmBadgeStyle);
+            if (productIcon != null)
+            {
+                GUI.DrawTexture(badge, productIcon, ScaleMode.StretchToFill, true);
+            }
+            else
+            {
+                GUI.DrawTexture(badge, wmBadge, ScaleMode.StretchToFill, true);
+                Color header = UIThemeStyleRender.TextHeader;
+                wmBadgeStyle.normal.textColor = new Color(header.r, header.g, header.b, WmBadgeTextAlpha * opacity);
+                GUI.color = Color.white;
+                GUI.Label(badge, "IW", wmBadgeStyle);
+            }
 
             // Brand name.
             GUI.color = Color.white;

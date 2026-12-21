@@ -92,6 +92,14 @@ namespace RepoInsighware
         private GUIStyle modernSliderStyle;
         private GUIStyle modernSliderThumbStyle;
         private GUIStyle expiryStyle;
+        private GUIStyle sliderValueStyle;
+
+        // Single camera-level backdrop capture for the liquid-glass window.
+        private LiquidGlassBlur liquidGlassBlur;
+        private Camera liquidGlassCamera;
+        private float liquidGlassRequestedAt = -1f;
+        private bool liquidGlassWarningLogged;
+        private bool ownsLiquidGlassComponent;
 
         private Texture2D selfCardBackground;
 
@@ -806,6 +814,7 @@ namespace RepoInsighware
         private void Update()
         {
             float dt = Time.unscaledDeltaTime;
+            UpdateLiquidGlassBlur();
             Anim.Tick(dt);
             ExtrasTick(dt);
 
@@ -1234,6 +1243,24 @@ namespace RepoInsighware
             Color previousGuiColor = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, menuOpacity * alpha);
 
+            if (liquidGlassBlur != null)
+            {
+                // Supply the current screen-space bounds; the capture is cropped
+                // to this window and drawn from MainWindow before its controls.
+                liquidGlassBlur.Configure(animatedRect, true, menuOpacity);
+
+                if (!liquidGlassWarningLogged &&
+                    liquidGlassRequestedAt >= 0f &&
+                    Time.unscaledTime - liquidGlassRequestedAt > 2f &&
+                    !liquidGlassBlur.HasRecentCapture)
+                {
+                    liquidGlassWarningLogged = true;
+                    Debug.LogWarning(
+                        "[IW] Liquid Glass blur is unavailable on the active render path. " +
+                        "The menu remains usable; no simulated blur is being substituted.");
+                }
+            }
+
             animatedRect = GUI.Window(
                 4711,
                 animatedRect,
@@ -1244,10 +1271,9 @@ namespace RepoInsighware
 
             GUI.color = previousGuiColor;
 
-            // Preserve the user's dragged position while the animation only affects the visual pass.
-            if (Anim.MenuProgress > 0.999f)
-                mainWindowRect = animatedRect;
-
+            // The custom drag handler updates mainWindowRect directly and already
+            // clamps its target. Do not copy the stale GUI.Window return value back;
+            // doing so caused the old edge snap/jitter.
             ClampWindowToScreen();
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
@@ -1255,8 +1281,100 @@ namespace RepoInsighware
             DrawCustomCursor();
         }
 
+        private void UpdateLiquidGlassBlur()
+        {
+            if (!showMenu)
+            {
+                // Remove the image-effect hook while closed so the game camera
+                // pays no ongoing blit/readback cost for an invisible menu.
+                ReleaseLiquidGlassBlur();
+                liquidGlassRequestedAt = -1f;
+                liquidGlassWarningLogged = false;
+                return;
+            }
+
+            if (liquidGlassRequestedAt < 0f)
+                liquidGlassRequestedAt = Time.unscaledTime;
+
+            Camera activeCamera = Camera.main;
+            if (activeCamera == null)
+            {
+                ReleaseLiquidGlassBlur();
+                if (!liquidGlassWarningLogged && Time.unscaledTime - liquidGlassRequestedAt > 2f)
+                {
+                    liquidGlassWarningLogged = true;
+                    Debug.LogWarning("[IW] Liquid Glass blur is unavailable: no active main camera was found.");
+                }
+                return;
+            }
+
+            if (activeCamera != liquidGlassCamera)
+            {
+                if (liquidGlassCamera == null)
+                {
+                    liquidGlassWarningLogged = false;
+                    liquidGlassRequestedAt = Time.unscaledTime;
+                }
+
+                if (liquidGlassBlur != null)
+                    liquidGlassBlur.Configure(mainWindowRect, false, 0f);
+
+                if (ownsLiquidGlassComponent && liquidGlassBlur != null)
+                {
+                    if (Application.isPlaying)
+                        Destroy(liquidGlassBlur);
+                    else
+                        DestroyImmediate(liquidGlassBlur);
+                }
+
+                liquidGlassCamera = activeCamera;
+                liquidGlassBlur = activeCamera.GetComponent<LiquidGlassBlur>();
+                ownsLiquidGlassComponent = liquidGlassBlur == null;
+                if (ownsLiquidGlassComponent)
+                {
+                    try
+                    {
+                        liquidGlassBlur = activeCamera.gameObject.AddComponent<LiquidGlassBlur>();
+                    }
+                    catch (Exception ex)
+                    {
+                        ownsLiquidGlassComponent = false;
+                        liquidGlassBlur = null;
+                        if (!liquidGlassWarningLogged)
+                        {
+                            liquidGlassWarningLogged = true;
+                            Debug.LogWarning("[IW] Could not attach Liquid Glass camera capture: " + ex.Message);
+                        }
+                    }
+                }
+            }
+
+            if (liquidGlassBlur != null)
+                liquidGlassBlur.Configure(mainWindowRect, true, menuOpacity);
+        }
+
+        private void ReleaseLiquidGlassBlur()
+        {
+            if (liquidGlassBlur != null)
+            {
+                liquidGlassBlur.Configure(mainWindowRect, false, 0f);
+                if (ownsLiquidGlassComponent)
+                {
+                    if (Application.isPlaying)
+                        Destroy(liquidGlassBlur);
+                    else
+                        DestroyImmediate(liquidGlassBlur);
+                }
+            }
+
+            liquidGlassBlur = null;
+            liquidGlassCamera = null;
+            ownsLiquidGlassComponent = false;
+        }
+
         private void OnDestroy()
         {
+            ReleaseLiquidGlassBlur();
             FlushUiCfg();
             DisableNoclip(false);
             RestoreContinuousFeatures();
@@ -1324,6 +1442,7 @@ namespace RepoInsighware
             EspWorldIcons.Release();
             ESPStyle.Release();
             Watermarkss.WmReleaseResources();
+            ProductIconAsset.Release();
             medkitNameStyle = null;
             medkitDetailStyle = null;
             medkitHintStyle = null;
@@ -1396,6 +1515,11 @@ namespace RepoInsighware
             float inheritedWindowAlpha = Mathf.Clamp01(inheritedWindowColor.a);
             Color inheritedUiTint = new Color(1f, 1f, 1f, inheritedWindowAlpha);
 
+            // Draw the crop of the blurred camera underlay first, inside this
+            // window callback. Controls and labels are then rendered above it.
+            if (liquidGlassBlur != null)
+                liquidGlassBlur.DrawWindow(new Rect(0f, 0f, width, height), inheritedWindowAlpha);
+
             // Window surface: rounded, 9-sliced, tinted by the active colour scheme. The
             // GUI.Window style background is disabled, so Menu Opacity controls this surface.
             if (windowBackground != null)
@@ -1403,22 +1527,32 @@ namespace RepoInsighware
                 float surfaceAlpha = Mathf.Clamp01(menuOpacity / 0.96f) * inheritedWindowAlpha;
                 GUI.color = new Color(1f, 1f, 1f, surfaceAlpha);
                 DrawRoundedSurface(new Rect(0f, 0f, width, height), windowBackground);
+
+                // A restrained upper specular edge and inner keyline provide the
+                // liquid-glass read without a neon outline.
+                GUI.color = new Color(1f, 1f, 1f, 0.12f * inheritedWindowAlpha);
+                GUI.DrawTexture(
+                    new Rect(16f, 1f, Mathf.Max(0f, width - 32f), 1f),
+                    Texture2D.whiteTexture,
+                    ScaleMode.StretchToFill,
+                    true);
+                GUI.color = new Color(1f, 1f, 1f, 0.035f * inheritedWindowAlpha);
+                GUI.DrawTexture(
+                    new Rect(1f, 12f, 1f, Mathf.Max(0f, height - 24f)),
+                    Texture2D.whiteTexture,
+                    ScaleMode.StretchToFill,
+                    true);
             }
 
             GUI.color = inheritedUiTint;
 
             UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
 
-            // Header: brand tile, gradient wordmark and an unobtrusive license chip.
-            if (panelBackground != null)
-            {
-                GUI.color = new Color(1f, 1f, 1f, 0.78f * inheritedWindowAlpha);
-                DrawRoundedSurface(new Rect(14f, 8f, 32f, 30f), panelBackground);
-                GUI.color = inheritedUiTint;
-            }
-
+            // Header: transparent iOS-style product mark, gradient wordmark and
+            // an unobtrusive license chip. No bright tile is placed behind the
+            // transparent corner mask, so the menu surface shows through cleanly.
             ProductBrandStyle.DrawIcon(
-                new Rect(18f, 10f, 24f, 24f),
+                new Rect(16f, 9f, 28f, 28f),
                 "IW",
                 UIThemeStyleRender.TextHeader
             );
@@ -1561,7 +1695,7 @@ namespace RepoInsighware
             DrawRailTooltip();
             GUI.color = inheritedWindowColor;
 
-            GUI.DragWindow(new Rect(0f, 0f, width, 43f));
+            DragMainWindow(new Rect(0f, 0f, width, 43f));
         }
 
         // ------------------------------------------------------------
@@ -2041,8 +2175,8 @@ namespace RepoInsighware
             // List well.
             Rect listArea = new Rect(card.x + 12f, card.y + 54f, card.width - 24f, MedkitListHeight);
             Color previous = GUI.color;
-            GUI.color = new Color(0.05f, 0.06f, 0.08f, 0.78f);
-            GUI.DrawTexture(listArea, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            GUI.color = new Color(1f, 1f, 1f, 0.86f);
+            DrawRoundedSurface(listArea, fieldBackground);
             GUI.color = previous;
             DrawCardDivider(new Rect(listArea.x, listArea.y, listArea.width, 1f));
             DrawCardDivider(new Rect(listArea.x, listArea.yMax - 1f, listArea.width, 1f));
@@ -2106,9 +2240,8 @@ namespace RepoInsighware
 
                         if (selected || hover)
                         {
-                            GUI.color = new Color(
-                                accent.r, accent.g, accent.b, selected ? 0.20f : 0.08f);
-                            GUI.DrawTexture(row, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                            GUI.color = new Color(1f, 1f, 1f, selected ? 0.48f : 0.22f);
+                            DrawRoundedSurface(row, selected ? buttonActiveBackground : buttonHoverBackground);
                         }
 
                         if (selected)
@@ -2119,11 +2252,11 @@ namespace RepoInsighware
                                 Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
                         }
 
-                        // Medkit glyph: dark tile with a green cross.
+                        // Monochrome medkit glyph on a small glass tile.
                         Rect tile = new Rect(row.x + 9f, row.y + 5f, 16f, 16f);
-                        GUI.color = new Color(0.10f, 0.22f, 0.15f, 1f);
-                        GUI.DrawTexture(tile, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
-                        GUI.color = new Color(0.36f, 0.88f, 0.52f, 1f);
+                        GUI.color = new Color(0.16f, 0.16f, 0.17f, 0.92f);
+                        DrawRoundedSurface(tile, buttonBackground);
+                        GUI.color = new Color(0.92f, 0.92f, 0.94f, 1f);
                         GUI.DrawTexture(new Rect(tile.x + 3f, tile.y + 6.5f, 10f, 3f),
                             Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
                         GUI.DrawTexture(new Rect(tile.x + 6.5f, tile.y + 3f, 3f, 10f),
@@ -4788,8 +4921,8 @@ namespace RepoInsighware
             }
             else
             {
-                GUI.color = new Color(0.03f, 0.04f, 0.055f, 0.95f);
-                GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                GUI.color = new Color(0.035f, 0.035f, 0.039f, 0.92f);
+                DrawRoundedSurface(rect, panelBackground);
             }
 
             if (spawnPreviewTexture != null && spawnPreviewHasModel)
@@ -6803,7 +6936,7 @@ namespace RepoInsighware
                 area.x,
                 cardTop,
                 area.width,
-                214f
+                184f
             );
 
             DrawCard(valCard, "VALUABLES");
@@ -6843,14 +6976,15 @@ namespace RepoInsighware
                 ApplyValuablePriceMultiplier();
             }
 
+            float priceActionWidth = (valCard.width - 30f) * 0.5f;
             if (DrawActionButton(
                 new Rect(
                     valCard.x + 12f,
                     valCard.y + 88f,
-                    valCard.width - 24f,
+                    priceActionWidth,
                     24f
                 ),
-                "Set All Prices to 0",
+                "Set Prices to 0",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
@@ -6859,12 +6993,12 @@ namespace RepoInsighware
 
             if (DrawActionButton(
                 new Rect(
-                    valCard.x + 12f,
-                    valCard.y + 116f,
-                    valCard.width - 24f,
+                    valCard.x + 18f + priceActionWidth,
+                    valCard.y + 88f,
+                    priceActionWidth,
                     24f
                 ),
-                "Set All Prices to Max",
+                "Set Prices to Max",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
@@ -6874,7 +7008,7 @@ namespace RepoInsighware
             if (DrawActionButton(
                 new Rect(
                     valCard.x + 12f,
-                    valCard.y + 144f,
+                    valCard.y + 116f,
                     valCard.width - 24f,
                     24f
                 ),
@@ -6886,23 +7020,23 @@ namespace RepoInsighware
             }
 
             DrawRestrictionNote(
-                new Rect(valCard.x + 12f, valCard.y + 171f, valCard.width - 24f, 12f),
+                new Rect(valCard.x + 12f, valCard.y + 143f, valCard.width - 24f, 12f),
                 "Price changes: host / solo only."
             );
 
             GUI.Label(
                 new Rect(
                     valCard.x + 12f,
-                    valCard.y + 184f,
+                    valCard.y + 156f,
                     valCard.width - 24f,
-                    26f
+                    22f
                 ),
                 "Multiplier applies to current prices. Slider: x0.1 to x10.",
                 bodyStyle
             );
 
             // MONEY
-            float moneyY = cardTop + 226f;
+            float moneyY = cardTop + 196f;
 
             Rect moneyCard = new Rect(
                 area.x,
@@ -7756,6 +7890,20 @@ namespace RepoInsighware
             );
         }
 
+        private void DrawSliderValueChip(Rect rect, string value)
+        {
+            Event e = Event.current;
+            if (e != null && e.type == EventType.Repaint && statusBackground != null)
+            {
+                Color previous = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 0.88f);
+                DrawRoundedSurface(rect, statusBackground);
+                GUI.color = previous;
+            }
+
+            GUI.Label(rect, value, sliderValueStyle ?? featureStatusStyle);
+        }
+
         private void DrawSlider(
             Rect area,
             float y,
@@ -7780,10 +7928,9 @@ namespace RepoInsighware
                 modernSliderThumbStyle
             );
 
-            GUI.Label(
-                new Rect(area.x + area.width - 50f, area.y + y, 50f, 22f),
-                value.ToString(format),
-                featureStatusStyle
+            DrawSliderValueChip(
+                new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
+                value.ToString(format)
             );
         }
 
@@ -7812,10 +7959,9 @@ namespace RepoInsighware
 
             value = Mathf.RoundToInt(slider);
 
-            GUI.Label(
-                new Rect(area.x + area.width - 50f, area.y + y, 50f, 22f),
-                value.ToString(),
-                featureStatusStyle
+            DrawSliderValueChip(
+                new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
+                value.ToString()
             );
         }
 
@@ -7899,8 +8045,26 @@ namespace RepoInsighware
 
         // Action button that can be disabled: a disabled button is drawn greyed out,
         // shows no hover/press feedback and never reports a click.
+        private static Color MonochromeAccent(Color color)
+        {
+            if (UIThemeStyleRender.SchemeIndex != UIThemeStyleRender.SchemeMono)
+                return color;
+
+            bool chromatic = Mathf.Abs(color.r - color.g) > 0.06f ||
+                            Mathf.Abs(color.g - color.b) > 0.06f;
+            if (!chromatic)
+                return color;
+
+            // Semantic actions (including resets) remain distinct by value and
+            // label, but never introduce a red/green hue into the monochrome UI.
+            float gray = Mathf.Clamp01(color.r * 0.2126f + color.g * 0.7152f + color.b * 0.0722f);
+            gray = Mathf.Clamp(gray, 0.48f, 0.76f);
+            return new Color(gray, gray, gray, color.a);
+        }
+
         private bool DrawActionButton(Rect rect, string label, Color accent, bool enabled)
         {
+            accent = MonochromeAccent(accent);
             if (enabled)
                 return DrawActionButton(rect, label, accent);
 
@@ -7935,6 +8099,7 @@ namespace RepoInsighware
 
         private bool DrawActionButton(Rect rect, string label, Color accent)
         {
+            accent = MonochromeAccent(accent);
             Event e = Event.current;
             bool hover = e != null && rect.Contains(e.mousePosition);
             bool clicked = false;
@@ -7966,6 +8131,16 @@ namespace RepoInsighware
                     DrawRoundedSurface(rect, buttonActiveBackground);
                 }
 
+                // A single soft specular line reads as glass while keeping the
+                // text and the action hierarchy crisp.
+                GUI.color = new Color(1f, 1f, 1f, 0.09f + hoverBlend * 0.08f);
+                GUI.DrawTexture(
+                    new Rect(rect.x + RadiusControl, rect.y + 1f,
+                        Mathf.Max(0f, rect.width - RadiusControl * 2f), 1f),
+                    Texture2D.whiteTexture,
+                    ScaleMode.StretchToFill,
+                    true);
+
                 // Accent wash and hairline ring keep the button's own colour (danger, success, ...).
                 float accentAlpha = Mathf.Clamp01(hoverBlend * 0.075f + pressBlend * 0.18f);
                 if (accentAlpha > 0.001f)
@@ -7983,7 +8158,7 @@ namespace RepoInsighware
 
                 // Underline is inset by the corner radius so it never pokes outside the curve.
                 GUI.color = new Color(accent.r, accent.g, accent.b,
-                    Mathf.Lerp(0.27f, 0.42f, Mathf.Max(hoverBlend, pressBlend * 0.6f)));
+                    Mathf.Lerp(0.13f, 0.28f, Mathf.Max(hoverBlend, pressBlend * 0.6f)));
                 GUI.DrawTexture(
                     new Rect(rect.x + RadiusControl, rect.yMax - 2f, Mathf.Max(0f, rect.width - RadiusControl * 2f), 2f),
                     Texture2D.whiteTexture,
@@ -8249,6 +8424,11 @@ namespace RepoInsighware
                 float panelAlpha = Mathf.Clamp01(menuOpacity / 0.96f);
                 GUI.color = new Color(1f, 1f, 1f, panelAlpha);
                 DrawRoundedSurface(rect, panelBackground);
+
+                // Quiet glass rim keeps cards legible against the blurred window
+                // without outlining every control like a neon panel.
+                GUI.color = new Color(1f, 1f, 1f, 0.045f + hoverEase * 0.035f);
+                DrawRoundedSurface(rect, surfaceRingCard);
             }
 
             if (hoverBlend > 0.001f)
@@ -8273,7 +8453,7 @@ namespace RepoInsighware
                 accent.r,
                 accent.g,
                 accent.b,
-                Mathf.Lerp(0.52f, 0.70f, hoverEase)
+                    Mathf.Lerp(0.30f, 0.46f, hoverEase)
             );
             GUI.DrawTexture(
                 new Rect(rect.x + 12f, rect.y + 28f, Mathf.Lerp(24f, 32f, hoverEase), 1.5f),
@@ -8341,6 +8521,9 @@ namespace RepoInsighware
             }
             else
             {
+                if (activeTab == TAB_UPGRADES)
+                    FinishUpgradeLevelEdit(true);
+
                 // Preserve a smooth closing fade, but finish in about 0.12 seconds.
                 menuTargetVisible = false;
                 menuCloseProgress = 1f;
@@ -8377,29 +8560,34 @@ namespace RepoInsighware
             windowPositionInitialized = true;
         }
 
+        private Vector2 ClampWindowPosition(Vector2 position)
+        {
+            float width = Mathf.Max(1f, mainWindowRect.width);
+            float height = Mathf.Max(1f, mainWindowRect.height);
+            float sideOverflow = Mathf.Min(110f, Mathf.Max(0f, width - 80f));
+            float bottomOverflow = Mathf.Min(110f, Mathf.Max(0f, height - 80f));
+
+            float minX = -sideOverflow;
+            float maxX = Screen.width - width + sideOverflow;
+            if (maxX < minX)
+                minX = maxX = (Screen.width - width) * 0.5f;
+
+            // Keep the top edge and title bar on-screen; allow only a controlled
+            // amount of the window to pass below the bottom edge.
+            float minY = 0f;
+            float maxY = Mathf.Max(minY, Screen.height - height + bottomOverflow);
+
+            return new Vector2(
+                Mathf.Clamp(position.x, minX, maxX),
+                Mathf.Clamp(position.y, minY, maxY));
+        }
+
         private void ClampWindowToScreen()
         {
-            float maxX = Mathf.Max(
-                10f,
-                Screen.width - mainWindowRect.width - 10f
-            );
-
-            float maxY = Mathf.Max(
-                10f,
-                Screen.height - mainWindowRect.height - 10f
-            );
-
-            mainWindowRect.x = Mathf.Clamp(
-                mainWindowRect.x,
-                10f,
-                maxX
-            );
-
-            mainWindowRect.y = Mathf.Clamp(
-                mainWindowRect.y,
-                10f,
-                maxY
-            );
+            Vector2 clamped = ClampWindowPosition(
+                new Vector2(mainWindowRect.x, mainWindowRect.y));
+            mainWindowRect.x = clamped.x;
+            mainWindowRect.y = clamped.y;
         }
 
         private bool cursorStateSaved;
@@ -8702,6 +8890,14 @@ namespace RepoInsighware
                 margin = new RectOffset(0, 0, 0, 0)
             };
             featureStatusStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            sliderValueStyle = new GUIStyle(featureStatusStyle)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 9,
+                fontStyle = FontStyle.Bold
+            };
+            sliderValueStyle.normal.textColor = UIThemeStyleRender.TextHeader;
 
             bodyStyle = new GUIStyle(GUI.skin.label)
             {

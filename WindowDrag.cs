@@ -2,13 +2,10 @@
 //
 // Replaces GUI.DragWindow for the main menu window.
 //
-// Why: GUI.DragWindow moves the window by the raw mouse delta and only hands the new
-// rect back at the end of the call. The old code then clamped mainWindowRect AFTER
-// GUI.Window, so for a frame the window was drawn outside the screen and then snapped
-// back (visible jitter at the edges).
-//
-// Now the drag position is clamped to the screen at the moment it is computed, so the
-// window can never leave the allowed area and there is nothing to snap back.
+// GUI.Window's built-in drag path plus a second clamp after GUI.Window caused the
+// returned rect to fight the stored position at the screen edges. This handler owns
+// the drag position and follows the pointer directly, clamping to soft bounds: the
+// window may extend slightly past the left/right/bottom edges, but never vanishes.
 //
 // Usage inside MainWindow(), in place of GUI.DragWindow(...):
 //     DragMainWindow(new Rect(0f, 0f, width, 43f));
@@ -23,6 +20,7 @@ namespace RepoInsighware
     public partial class MainController
     {
         private Vector2 windowDragOffset;
+        private Vector2 windowDragTarget;
 
         private void DragMainWindow(Rect handle)
         {
@@ -44,6 +42,7 @@ namespace RepoInsighware
                         GUIUtility.hotControl = id;
                         Vector2 m = GUIUtility.GUIToScreenPoint(e.mousePosition);
                         windowDragOffset = m - new Vector2(mainWindowRect.x, mainWindowRect.y);
+                        windowDragTarget = new Vector2(mainWindowRect.x, mainWindowRect.y);
                         e.Use();
                     }
                     break;
@@ -52,9 +51,12 @@ namespace RepoInsighware
                     if (GUIUtility.hotControl == id)
                     {
                         Vector2 m = GUIUtility.GUIToScreenPoint(e.mousePosition);
-                        mainWindowRect.x = m.x - windowDragOffset.x;
-                        mainWindowRect.y = m.y - windowDragOffset.y;
-                        ClampWindowToScreen();                  // clamp at the source
+                        // Follow the pointer directly. Time-based smoothing made the
+                        // window trail the cursor and compounded stutter when the blur
+                        // capture updated; GUI drag events already arrive per frame.
+                        windowDragTarget = ClampWindowPosition(m - windowDragOffset);
+                        mainWindowRect.x = windowDragTarget.x;
+                        mainWindowRect.y = windowDragTarget.y;
                         e.Use();
                     }
                     break;
@@ -62,6 +64,10 @@ namespace RepoInsighware
                 case EventType.MouseUp:
                     if (GUIUtility.hotControl == id)
                     {
+                        // Finish exactly under the cursor so there is no final snap.
+                        mainWindowRect.x = windowDragTarget.x;
+                        mainWindowRect.y = windowDragTarget.y;
+                        ClampWindowToScreen();
                         GUIUtility.hotControl = 0;
                         e.Use();
                     }

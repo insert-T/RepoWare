@@ -334,9 +334,9 @@ namespace RepoInsighware
         {
             switch (kind)
             {
-                case ToastOn: return new Color(0.36f, 0.86f, 0.56f, 1f);
-                case ToastOff: return new Color(0.62f, 0.65f, 0.72f, 1f);
-                case ToastWarn: return new Color(1f, 0.72f, 0.28f, 1f);
+                case ToastOn: return new Color(0.94f, 0.94f, 0.96f, 1f);
+                case ToastOff: return new Color(0.58f, 0.58f, 0.62f, 1f);
+                case ToastWarn: return new Color(0.76f, 0.76f, 0.79f, 1f);
             }
 
             return UIThemeStyleRender.Accent;
@@ -400,7 +400,7 @@ namespace RepoInsighware
                 }
                 else
                 {
-                    GUI.color = new Color(0.05f, 0.06f, 0.09f, 0.92f * a);
+                    GUI.color = new Color(0.05f, 0.05f, 0.055f, 0.92f * a);
                     GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
                 }
 

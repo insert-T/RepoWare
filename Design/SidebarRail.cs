@@ -371,6 +371,9 @@ namespace RepoInsighware
             if (activeTab == entry.Id)
                 return;
 
+            if (activeTab == TAB_UPGRADES)
+                FinishUpgradeLevelEdit(true);
+
             long perfSwitch = System.Diagnostics.Stopwatch.GetTimestamp();
             Anim.PlayTabTransition();
             activeTab = entry.Id;

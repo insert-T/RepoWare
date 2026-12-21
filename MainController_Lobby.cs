@@ -317,10 +317,10 @@ namespace RepoInsighware
             Color previous = GUI.color;
             Color accent = UIThemeStyleRender.Accent;
 
-            GUI.color = new Color(1f, 1f, 1f, 0.035f);
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
-            GUI.color = new Color(accent.r, accent.g, accent.b, 0.55f);
-            GUI.DrawTexture(new Rect(r.x, r.y, 2f, r.height), Texture2D.whiteTexture);
+            GUI.color = new Color(1f, 1f, 1f, 0.72f);
+            DrawRoundedSurface(r, buttonBackground);
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.42f);
+            GUI.DrawTexture(new Rect(r.x + 1f, r.y + 6f, 2f, r.height - 12f), Texture2D.whiteTexture);
 
             GUI.color = Color.white;
             GUI.Label(new Rect(r.x + 9f, r.y + 3f, r.width - 12f, 14f), caption, featureStatusStyle ?? bodyStyle);
@@ -400,8 +400,13 @@ namespace RepoInsighware
                 float hb = Anim.HoverProgress(r, "lobrow:" + row.Actor + ":" + row.Name, hover, Anim.KindCardHover);
                 Color previous = GUI.color;
 
-                GUI.color = new Color(1f, 1f, 1f, 0.035f + 0.03f * hb);
-                GUI.DrawTexture(r, Texture2D.whiteTexture);
+                GUI.color = new Color(1f, 1f, 1f, 0.54f + 0.12f * hb);
+                DrawRoundedSurface(r, buttonBackground);
+                if (hb > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hb * 0.45f);
+                    DrawRoundedSurface(r, buttonHoverBackground);
+                }
 
                 if (row.Local)
                 {
@@ -412,9 +417,9 @@ namespace RepoInsighware
                 // Actor badge.
                 Rect badge = new Rect(c.BadgeX, r.y + 5f, 34f, 18f);
                 GUI.color = row.Host
-                    ? new Color(accent.r, accent.g, accent.b, 0.22f)
-                    : new Color(1f, 1f, 1f, 0.07f);
-                GUI.DrawTexture(badge, Texture2D.whiteTexture);
+                    ? new Color(1f, 1f, 1f, 0.70f)
+                    : new Color(1f, 1f, 1f, 0.42f);
+                DrawRoundedSurface(badge, row.Host ? buttonActiveBackground : buttonBackground);
                 GUI.color = Color.white;
                 GUI.Label(badge, row.Actor > 0 ? "#" + row.Actor : "-", lobbyBadgeStyle);
 
@@ -543,13 +548,13 @@ namespace RepoInsighware
                     DrawRoundedSurface(rect, buttonActiveBackground);
                 }
 
-                GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Clamp01(hb * 0.14f + pb * 0.24f));
-                GUI.DrawTexture(rect, Texture2D.whiteTexture);
+                GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Clamp01(hb * 0.08f + pb * 0.14f));
+                DrawRoundedSurface(rect, surfaceFillControl);
 
                 GUI.color = enabled
-                    ? new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.30f, 0.80f, Mathf.Max(hb, pb)))
-                    : new Color(0.5f, 0.52f, 0.57f, 0.40f);
-                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), Texture2D.whiteTexture);
+                    ? new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.14f, 0.42f, Mathf.Max(hb, pb)))
+                    : new Color(0.62f, 0.62f, 0.65f, 0.40f);
+                GUI.DrawTexture(new Rect(rect.x + 5f, rect.yMax - 2f, Mathf.Max(0f, rect.width - 10f), 1f), Texture2D.whiteTexture);
 
                 GUI.color = enabled ? Color.white : new Color(1f, 1f, 1f, 0.45f);
                 GUI.Label(new Rect(rect.x, rect.y, rect.width, rect.height - 1f), label, lobbyBadgeStyle);

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using System.Text;
@@ -101,28 +101,30 @@ namespace Insightware.Styles
                     p.BgTop = Rgba(0.050f, 0.050f, 0.054f, 0.97f);
                     p.BgBottom = Rgba(0.032f, 0.032f, 0.036f, 0.97f);
                     p.Keyline = Rgba(0.90f, 0.90f, 0.93f);
-                    p.WindowA = Rgba(0.035f, 0.035f, 0.038f, 0.98f);
-                    p.WindowB = Rgba(0.024f, 0.024f, 0.027f, 0.98f);
-                    p.PanelA = Rgba(0.064f, 0.064f, 0.068f, 0.99f);
-                    p.PanelB = Rgba(0.048f, 0.048f, 0.052f, 0.99f);
-                    p.HoverA = Rgba(0.094f, 0.094f, 0.100f, 0.99f);
-                    p.FieldA = Rgba(0.030f, 0.030f, 0.033f);
-                    p.FieldFocus = Rgba(0.056f, 0.056f, 0.060f);
-                    p.ButtonA = Rgba(0.074f, 0.074f, 0.080f, 0.99f);
-                    p.ButtonHover = Rgba(0.108f, 0.108f, 0.116f);
-                    p.ButtonActive = Rgba(0.150f, 0.150f, 0.160f);
-                    p.ToggleA = Rgba(0.046f, 0.046f, 0.050f);
-                    p.ToggleOnBg = Rgba(0.086f, 0.086f, 0.092f);
-                    p.StatusA = Rgba(0.050f, 0.050f, 0.054f, 0.96f);
+                    // Smoked monochrome glass: the camera blur remains visible through
+                    // layered surfaces, while the near-black tint protects text contrast.
+                    p.WindowA = Rgba(0.025f, 0.025f, 0.028f, 0.62f);
+                    p.WindowB = Rgba(0.020f, 0.020f, 0.023f, 0.78f);
+                    p.PanelA = Rgba(0.075f, 0.075f, 0.080f, 0.66f);
+                    p.PanelB = Rgba(0.052f, 0.052f, 0.057f, 0.68f);
+                    p.HoverA = Rgba(0.135f, 0.135f, 0.142f, 0.82f);
+                    p.FieldA = Rgba(0.025f, 0.025f, 0.028f, 0.82f);
+                    p.FieldFocus = Rgba(0.105f, 0.105f, 0.112f, 0.90f);
+                    p.ButtonA = Rgba(0.070f, 0.070f, 0.076f, 0.78f);
+                    p.ButtonHover = Rgba(0.145f, 0.145f, 0.152f, 0.86f);
+                    p.ButtonActive = Rgba(0.205f, 0.205f, 0.215f, 0.92f);
+                    p.ToggleA = Rgba(0.035f, 0.035f, 0.039f, 0.82f);
+                    p.ToggleOnBg = Rgba(0.13f, 0.13f, 0.14f, 0.86f);
+                    p.StatusA = Rgba(0.040f, 0.040f, 0.044f, 0.78f);
                     p.SwitchOff = Rgba(0.20f, 0.20f, 0.215f);
                     p.SwitchOn = Rgba(0.93f, 0.93f, 0.94f, 0.96f);
                     p.SwitchKnob = Rgba(0.86f, 0.86f, 0.88f);
                     p.SwitchKnobOn = Rgba(0.055f, 0.055f, 0.060f);
                     p.SliderTrack = Rgba(0.17f, 0.17f, 0.18f);
                     p.SliderTrackEdge = Rgba(0.14f, 0.14f, 0.15f);
-                    p.ScrollTrack = Rgba(0.22f, 0.22f, 0.23f, 0.30f);
-                    p.ScrollThumb = Rgba(0.58f, 0.58f, 0.61f, 0.88f);
-                    p.ScrollThumbHover = Rgba(0.90f, 0.90f, 0.92f, 0.98f);
+                    p.ScrollTrack = Rgba(0.30f, 0.30f, 0.32f, 0.16f);
+                    p.ScrollThumb = Rgba(0.62f, 0.62f, 0.65f, 0.70f);
+                    p.ScrollThumbHover = Rgba(0.94f, 0.94f, 0.96f, 0.96f);
                     break;
 
                 case SchemeViolet:
@@ -217,6 +219,7 @@ namespace Insightware.Styles
         private static int themeVersion;
 
         private const string SchemePrefKey = "Insightware.UI.Scheme";
+        private const string LiquidGlassMonoMigrationKey = "Insightware.UI.LiquidGlassMonoV1";
 
         /// <summary>Active palette. Read this from drawing code instead of hard-coding colours.</summary>
         public static ThemePalette Palette
@@ -272,12 +275,26 @@ namespace Insightware.Styles
         {
             try
             {
+                // Apply the approved monochrome Liquid Glass direction once when
+                // upgrading from older menu builds, then continue respecting the
+                // user's palette choice on subsequent launches.
+                if (PlayerPrefs.GetInt(LiquidGlassMonoMigrationKey, 0) == 0)
+                {
+                    SetScheme(SchemeMono, false);
+                    PlayerPrefs.SetInt(SchemePrefKey, SchemeMono);
+                    PlayerPrefs.SetInt(LiquidGlassMonoMigrationKey, 1);
+                    PlayerPrefs.Save();
+                    return;
+                }
+
                 if (PlayerPrefs.HasKey(SchemePrefKey))
                     SetScheme(PlayerPrefs.GetInt(SchemePrefKey, SchemeMono), false);
+                else
+                    SetScheme(SchemeMono, false);
             }
             catch (Exception)
             {
-                // Keep the default scheme.
+                SetScheme(SchemeMono, false);
             }
         }
 
@@ -304,12 +321,13 @@ namespace Insightware.Styles
         public static Color TextHeader { get { return currentPalette.TextHeader; } }
         public static Color TextMuted { get { return currentPalette.TextMuted; } }
 
-        // Semantic state colours are scheme independent.
+        // Semantic states stay monochrome: distinguish them with contrast and
+        // wording rather than adding green/red accents to the glass palette.
         public static readonly Color ToggleOn =
-            new Color(0.24f, 0.78f, 0.56f, 1f);
+            new Color(0.90f, 0.90f, 0.92f, 1f);
 
         public static readonly Color ToggleOff =
-            new Color(0.88f, 0.36f, 0.41f, 1f);
+            new Color(0.62f, 0.62f, 0.65f, 1f);
 
         private static GUIStyle panelStyle;
         private static GUIStyle headerStyle;
@@ -1503,7 +1521,7 @@ namespace Insightware.Styles
                     GUI.skin.verticalScrollbar
                 )
                 {
-                    fixedWidth = 6f,
+                    fixedWidth = 5f,
                     margin =
                         new RectOffset(
                             1,
@@ -1531,7 +1549,7 @@ namespace Insightware.Styles
                     GUI.skin.verticalScrollbarThumb
                 )
                 {
-                    fixedWidth = 6f,
+                    fixedWidth = 5f,
                     margin =
                         new RectOffset(
                             0,
@@ -1559,7 +1577,7 @@ namespace Insightware.Styles
                     GUI.skin.horizontalScrollbar
                 )
                 {
-                    fixedHeight = 6f,
+                    fixedHeight = 5f,
                     margin =
                         new RectOffset(
                             0,
@@ -1587,7 +1605,7 @@ namespace Insightware.Styles
                     GUI.skin.horizontalScrollbarThumb
                 )
                 {
-                    fixedHeight = 6f,
+                    fixedHeight = 5f,
                     margin =
                         new RectOffset(
                             0,
@@ -3765,7 +3783,7 @@ namespace Insightware.Styles
 
     public static class ProductBrandStyle
     {
-        private static Texture2D _iconTexture;
+        private static Texture2D _fallbackTexture;
         private static GUIStyle _iconStyle;
 
         public static void DrawIcon(
@@ -3773,77 +3791,50 @@ namespace Insightware.Styles
             string text = "IW",
             Color? textColor = null)
         {
-            if (_iconTexture == null)
+            Texture2D productIcon = ProductIconAsset.Get();
+            Color old = GUI.color;
+            GUI.color = Color.white;
+
+            if (productIcon != null)
             {
-                _iconTexture =
-                    UIThemeStyleRender.CreateRoundedTexture(
-                        48,
-                        48,
-                        8,
-                        UIThemeStyleRender.Palette.TileFill,
-                        UIThemeStyleRender.Palette.TileBorder
-                    );
+                // The source artwork is pre-rendered at 1024px with a smooth
+                // iOS-style squircle alpha mask; keep its colours unmodified.
+                GUI.DrawTexture(rect, productIcon, ScaleMode.StretchToFill, true);
+                GUI.color = old;
+                return;
             }
 
+            // Safe fallback if the embedded asset is missing or cannot be decoded.
+            if (_fallbackTexture == null)
+            {
+                _fallbackTexture = UIThemeStyleRender.CreateRoundedTexture(
+                    48, 48, 8,
+                    UIThemeStyleRender.Palette.TileFill,
+                    UIThemeStyleRender.Palette.TileBorder);
+            }
             if (_iconStyle == null)
             {
-                _iconStyle =
-                    new GUIStyle(
-                        GUI.skin.label
-                    )
-                    {
-                        alignment =
-                            TextAnchor.MiddleCenter,
-
-                        fontSize = 12,
-
-                        fontStyle =
-                            FontStyle.Bold,
-
-                        padding =
-                            new RectOffset(
-                                0,
-                                0,
-                                0,
-                                0
-                            ),
-
-                        margin =
-                            new RectOffset(
-                                0,
-                                0,
-                                0,
-                                0
-                            )
-                    };
+                _iconStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 12,
+                    fontStyle = FontStyle.Bold,
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
             }
 
-            _iconStyle.normal.textColor =
-                textColor ?? UIThemeStyleRender.TextHeader;
-
-            Color old =
-                GUI.color;
-
-            GUI.color =
-                Color.white;
-
-            UIThemeStyleRender.DrawNineSlice(rect, _iconTexture, 9);
-
-            GUI.Label(
-                rect,
-                text ?? string.Empty,
-                _iconStyle
-            );
-
-            GUI.color =
-                old;
+            _iconStyle.normal.textColor = textColor ?? UIThemeStyleRender.TextHeader;
+            UIThemeStyleRender.DrawNineSlice(rect, _fallbackTexture, 9);
+            GUI.Label(rect, text ?? string.Empty, _iconStyle);
+            GUI.color = old;
         }
 
         public static void ClearCache()
         {
-            UIThemeStyleRender.ForgetNineSliceTexture(_iconTexture);
-            UIThemeStyleRender.DestroyTextureSafely(_iconTexture);
-            _iconTexture = null;
+            UIThemeStyleRender.ForgetNineSliceTexture(_fallbackTexture);
+            UIThemeStyleRender.DestroyTextureSafely(_fallbackTexture);
+            _fallbackTexture = null;
             _iconStyle = null;
         }
     }
