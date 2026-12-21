@@ -1,0 +1,1323 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using UnityEngine;
+using Insightware.Styles;
+using S = Sentinel_Cicada_Cerbe.SCC;
+using C = Sentinel_Cicada_Cerbe.SccCheckpointState;
+
+namespace Insightware
+{
+    /// <summary>
+    /// Insightware license runtime v4 (lifetime + timed keys, HWID binding, GitHub storage).
+    ///
+    /// GitHub layout
+    ///   LICENSE repo  (public, written ONLY by the admin panel)
+    ///       registry.dat : signed (RSA-2048 / SHA-256) list of key records.
+    ///                      Only SHA-256 hashes of keys are stored, never the keys.
+    ///           IWREG|2|SEQ|UPDATED_UNIX
+    ///           R|ID|MODE|DURATION_SEC|FIXED_UNIX|FLAGS|CREATED_UNIX|PREFIX
+    ///           #SIG|base64
+    ///       MODE  L = lifetime
+    ///             D = timed, the countdown STARTS AT FIRST ACTIVATION
+    ///                 (FIXED_UNIX, if > 0, is an "activate before" deadline)
+    ///             F = timed, absolute expiry FIXED_UNIX
+    ///       FLAGS R = revoked, - = normal
+    ///   BINDINGS repo (public, the only repo the embedded token can write)
+    ///       b/BID.txt : IWB1|HWID_HASH|ACTIVATED_UNIX   (one file per key)
+    ///
+    /// Why this is safer than a shared licenses.txt:
+    ///   * Creating a binding file is atomic: the first device wins, a second
+    ///     one gets HTTP 422. No SHA races, no rewriting a shared file.
+    ///   * Duration, expiry, revocation live in the SIGNED registry. The token
+    ///     inside the DLL cannot forge or extend a license, it can only create
+    ///     binding files.
+    ///   * "Now" comes from GitHub's HTTP Date header, not from the PC clock,
+    ///     and a rollback guard + replay guard (SEQ) protect the offline cache.
+    ///   * Temporary GitHub outages no longer log people out: a verified
+    ///     license keeps working for OFFLINE_GRACE_HOURS.
+    ///
+    /// Public API is unchanged: Attach, Initialize, IsAuthorized, LicenseKey,
+    /// LicenseExpiresAtUtc, GetExpiryLabel, GetMaskedLicense.
+    /// </summary>
+    public sealed class AutentifGIT : MonoBehaviour
+    {
+        // ------------------------------------------------------------
+        // CONFIGURATION
+        // ------------------------------------------------------------
+        private const string GITHUB_OWNER = "insert-T";
+        private const string LICENSE_REPO = "Insightware-License";
+        private const string BINDINGS_REPO = "Insightware-Bindings";
+        private const string BRANCH = "main";
+        private const string REGISTRY_PATH = "registry.dat";
+        private const string BINDINGS_DIR = "b";
+
+        // Paste both values from PAN1 > Setup > "Client constants".
+        private static readonly string REGISTRY_PUBLIC_MODULUS = "2fGaQj1nGC+lxvMK3ZwQdiWrpdTEeivyKaRUGyps/odErqpDNB0CZg5lo0N1k9i1ePZFa9msIMKu/BnI6QFl/CkmchZwp3akwi53qlBpjOT+9ZsORJNUW9m19Y1j42At69yuC952A0Vt/TwGzh23epd2gA4UxrAdbsOVbfUKWIH7UDNMyNIW7CFqCDgnlVVpjfioxrxyU2Sol4vd1KjJ6Rfk3fSNK7UC7lDffaIGjG3eDzxFSROZFMI4q+drkFuDOxoHsksWJMhCzVCjnfLKpITWrmK5v9IKmUnsQOyyqwQSfDptDV27Q4H3h+kIEUPRu0yCqv7L0XsC5gSqMNLHRw==";
+        private static readonly string REGISTRY_PUBLIC_EXPONENT = "AQAB";
+
+        // Optional. Packed (IWENC1) FINE-GRAINED token with Contents read/write on
+        // Insightware-Bindings ONLY. Empty = manual activation: the player sends
+        // the HWID shown in the window and you bind it in PAN1.
+        private static readonly string BLOB = "IWENC1:AfCwgkKhnTJNib/WkjeqszTrSzK6v+SZPraeDyLUvGD1irL1zOoD6qsBFPTs+S+3rqm4IBVQP9Ev01pbOSXHk0n1uMqXaMzA+Wv1A9ZwO5mU3JkRc2am4FiTiztveGALEPl70oc0nh22hMkT5lS2tCxK4B4s8M5IPYRoxGVDBTjSdb6ZBtIjkdrVVNF9a0jYMw==";
+
+        private const string CREDENTIAL_SEED_A = "Insightware";
+        private const string CREDENTIAL_SEED_B = "LicenseRuntime";
+        private const string CREDENTIAL_SEED_C = "2026-v1";
+
+        private const string PREFS_KEY = "Insightware.Authorization.License.v4";
+        private const string OLD_PREFS_V3 = "Insightware.Authorization.License.v3";
+        private const string OLD_PREFS_V2 = "Insightware.Authorization.License.v2";
+
+        private const int PBKDF2_ITERATIONS = 120000;
+        private const int REQUEST_TIMEOUT_MS = 15000;
+        private const float RECHECK_SECONDS = 30f;          // revocation poll
+        private const long OFFLINE_GRACE_SECONDS = 72L * 3600L;
+        private const long CLOCK_TOLERANCE_SECONDS = 600L;
+        private const long PERSIST_INTERVAL_SECONDS = 3600L;
+        private const long MAX_UNIX = 253402300799L;
+
+        private static readonly byte[] STORAGE_SALT =
+        {
+            0x49, 0x57, 0x2A, 0x91, 0x17, 0x5C, 0xD3, 0x68, 0xA4, 0x20, 0x7E, 0xB1, 0x0F, 0x4A, 0xCC, 0x35,
+            0x61, 0xD8, 0x2B, 0x90, 0xEE, 0x14, 0x73, 0x5A, 0xC7, 0x31, 0x8D, 0x46, 0xB0, 0x29, 0xFA, 0x63
+        };
+
+        // ------------------------------------------------------------
+        // PUBLIC STATE
+        // ------------------------------------------------------------
+        public bool IsAuthorized { get; private set; }
+        public string LicenseKey { get; private set; } = "";
+        /// <summary>Unix seconds (UTC). 0 = lifetime.</summary>
+        public long LicenseExpiresAtUtc { get; private set; }
+        public bool IsLifetime { get { return IsAuthorized && LicenseExpiresAtUtc <= 0L; } }
+        public bool IsOfflineSession { get; private set; }
+        public string HardwareId { get { return hwid ?? ""; } }
+
+        // ------------------------------------------------------------
+        // PRIVATE STATE
+        // ------------------------------------------------------------
+        private static string hwid;          // new binding hash (main-thread computed)
+        private static string legacyHwid;    // pre-v4 binding hash, still accepted
+        private static byte[] storageEncKey, storageMacKey;
+        private static readonly object keyLock = new object();
+
+        private bool initialized, checking, showWindow;
+        private bool sccScheduleStarted;
+        private volatile bool cryptoReady;
+        private string licenseInput = "", statusMessage = "";
+        private bool statusError;
+        private Rect windowRect = new Rect(0f, 0f, 450f, 318f);
+
+        // trusted clock
+        private bool anchorSet;
+        private long anchorServerUnix;
+        private float anchorRealtime;
+
+        // persisted snapshot
+        private long pLastVerified, pLastSeen, pSeq, pExpiry = -1L;
+        private string pKey = "";
+
+        private string cachedLabel = "";
+        private float labelRefreshAt;
+
+        private enum Verdict { Valid, Invalid, Network }
+
+        private sealed class Outcome
+        {
+            public volatile bool Done;
+            public Verdict Verdict = Verdict.Network;
+            public string Message = "";
+            public long ExpiresAt, ServerNow, ActivatedAt, Seq;
+        }
+
+        private sealed class Http
+        {
+            public int Status;
+            public string Text = "";
+            public string Error;
+            public long ServerUnix;
+        }
+
+        private sealed class Record
+        {
+            public string Mode = "L";
+            public long Duration, Fixed, Created;
+            public bool Revoked;
+        }
+
+        private sealed class Binding
+        {
+            public string Hwid = "";
+            public long At;
+        }
+
+        // ============================================================
+        // LIFECYCLE
+        // ============================================================
+        public static AutentifGIT Attach(GameObject host)
+        {
+            if (host == null) throw new ArgumentNullException("host");
+            AutentifGIT existing = host.GetComponent<AutentifGIT>();
+            return existing != null ? existing : host.AddComponent<AutentifGIT>();
+        }
+
+        public void Initialize()
+        {
+            if (initialized) return;
+            initialized = true;
+            CenterWindow();
+
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            ServicePointManager.Expect100Continue = false;
+
+            // Unity APIs (SystemInfo) must be touched on the main thread.
+            if (string.IsNullOrEmpty(hwid))
+            {
+                hwid = Sha256Hex("Insightware|HWID4|" + ReadHardwareFingerprint());
+                legacyHwid = Sha256Hex("Insightware|HWID|" + ReadLegacyHardwareId());
+            }
+
+            // Start the local SCC session context. SCC stores only derived references.
+            try { S.B("InsightwareSN", hwid); }
+            catch (Exception ex) { Debug.LogWarning("[SCC] Session initialization failed: " + ex.Message); }
+
+            // PBKDF2 is expensive: derive local-storage keys off the game thread.
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { DeriveStorageKeys(); } catch (Exception ex) { Debug.LogWarning("[Insightware/Auth] crypto warm-up: " + ex.Message); }
+                cryptoReady = true;
+            });
+
+            StartCoroutine(Boot());
+        }
+
+        private IEnumerator Boot()
+        {
+            while (!cryptoReady) yield return null;
+
+            PlayerPrefs.DeleteKey(OLD_PREFS_V3);
+            PlayerPrefs.DeleteKey(OLD_PREFS_V2);
+
+            string saved = LoadStored();
+            if (string.IsNullOrEmpty(saved))
+            {
+                ShowWindow("Enter your license key (lifetime or timed).", false);
+                StartCoroutine(RecheckLoop());
+                StartSccSchedule();
+                yield break;
+            }
+
+            checking = true;
+            SetStatus("Checking saved license...", false);
+            Outcome o = null;
+            yield return StartCoroutine(RunVerify(saved, delegate (Outcome r) { o = r; }));
+            checking = false;
+
+            if (o.Verdict == Verdict.Valid) Accept(saved, o);
+            else if (o.Verdict == Verdict.Invalid)
+            {
+                ClearStored();
+                ShowWindow(o.Message, true);
+            }
+            else if (!TryOfflineGrace(saved, o.Message))
+            {
+                ShowWindow("Could not verify the license online. " + Short(o.Message), true);
+            }
+
+            StartCoroutine(RecheckLoop());
+            StartSccSchedule();
+        }
+
+        // Start the SCC assessments only after Boot has completed its initial setup.
+        private void StartSccSchedule()
+        {
+            if (sccScheduleStarted)
+                return;
+
+            sccScheduleStarted = true;
+
+            try
+            {
+                S.T();
+                StartCoroutine(SccScheduleRoutine());
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[SCC] Schedule initialization failed: " + ex.Message);
+            }
+        }
+
+        // SCC owns the deadlines; this Unity coroutine only polls on the main thread
+        // so Unity logging is never called from a worker thread.
+        private IEnumerator SccScheduleRoutine()
+        {
+            WaitForSecondsRealtime wait = new WaitForSecondsRealtime(0.25f);
+
+            while (!S.Z())
+            {
+                yield return wait;
+
+                string report = S.U();
+                if (!string.IsNullOrEmpty(report))
+                    Debug.Log(report);
+            }
+        }
+
+        private IEnumerator RecheckLoop()
+        {
+            WaitForSecondsRealtime wait = new WaitForSecondsRealtime(RECHECK_SECONDS);
+            while (true)
+            {
+                yield return wait;
+                if (!IsAuthorized || checking || string.IsNullOrEmpty(LicenseKey)) continue;
+
+                checking = true;
+                string key = LicenseKey;
+                Outcome o = null;
+                yield return StartCoroutine(RunVerify(key, delegate (Outcome r) { o = r; }));
+                checking = false;
+
+                if (o.Verdict == Verdict.Valid) { Accept(key, o); continue; }
+
+                if (o.Verdict == Verdict.Invalid)
+                {
+                    Debug.LogWarning("[Insightware/Auth] License rejected: " + o.Message);
+                    ClearStored();
+                    ShowWindow(o.Message, true);
+                    continue;
+                }
+
+                // Network problem: keep running inside the offline grace window.
+                if (!InsideGrace())
+                    ShowWindow("License could not be re-verified for a long time. Connect to the internet.", true);
+            }
+        }
+
+        private void Update()
+        {
+            if (IsAuthorized && Input.GetKeyDown(KeyCode.F9))
+            {
+                showWindow = !showWindow;
+                licenseInput = "";
+                statusError = false;
+                statusMessage = showWindow ? "Enter a new key. The current key stays active until the new one verifies." : "";
+                if (showWindow) CenterWindow();
+            }
+
+            // Expiry is enforced every frame against the trusted clock.
+            if (IsAuthorized && LicenseExpiresAtUtc > 0L && LicenseExpiresAtUtc <= TrustedNow())
+            {
+                ClearStored();
+                ShowWindow("This license has expired.", true);
+            }
+        }
+
+        // ============================================================
+        // TRUSTED TIME
+        // ============================================================
+        private static long LocalUnix()
+        {
+            return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        }
+
+        private long TrustedNow()
+        {
+            if (anchorSet)
+                return anchorServerUnix + (long)(Time.realtimeSinceStartup - anchorRealtime);
+            return Math.Max(LocalUnix(), pLastSeen);
+        }
+
+        private void SetAnchor(long serverUnix)
+        {
+            anchorSet = true;
+            anchorServerUnix = serverUnix;
+            anchorRealtime = Time.realtimeSinceStartup;
+        }
+
+        // ============================================================
+        // AUTHORIZATION STATE
+        // ============================================================
+        private void Accept(string key, Outcome o)
+        {
+            SetAnchor(o.ServerNow);
+            IsOfflineSession = false;
+            IsAuthorized = true;
+            S.P("CP07", C.Passed);
+            LicenseKey = key;
+            LicenseExpiresAtUtc = Math.Max(0L, o.ExpiresAt);
+            showWindow = false;
+            statusMessage = "";
+            statusError = false;
+            cachedLabel = "";
+
+            bool changed = pKey != key || pExpiry != LicenseExpiresAtUtc || pSeq != o.Seq ||
+                           o.ServerNow - pLastVerified >= PERSIST_INTERVAL_SECONDS;
+            if (changed && SaveStored(key, LicenseExpiresAtUtc, o.ServerNow, o.ServerNow, o.Seq))
+            {
+                pKey = key; pExpiry = LicenseExpiresAtUtc;
+                pLastVerified = o.ServerNow; pLastSeen = o.ServerNow; pSeq = o.Seq;
+            }
+
+            // If Boot has already completed, report a changed session state immediately.
+            if (sccScheduleStarted)
+            {
+                try
+                {
+                    string report = S.R();
+                    if (!string.IsNullOrEmpty(report)) Debug.Log(report);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[SCC] Summary unavailable: " + ex.Message);
+                }
+            }
+        }
+
+        private bool InsideGrace()
+        {
+            if (LocalUnix() + CLOCK_TOLERANCE_SECONDS < pLastSeen) return false; // clock rolled back
+            long now = TrustedNow();
+            if (LicenseExpiresAtUtc > 0L && LicenseExpiresAtUtc <= now) return false;
+            return pLastVerified > 0L && now - pLastVerified <= OFFLINE_GRACE_SECONDS;
+        }
+
+        private bool TryOfflineGrace(string key, string reason)
+        {
+            long now = Math.Max(LocalUnix(), pLastSeen);
+            bool clockOk = LocalUnix() + CLOCK_TOLERANCE_SECONDS >= pLastSeen;
+            bool notExpired = !(pExpiry > 0L && pExpiry <= now);
+            bool fresh = pLastVerified > 0L && now - pLastVerified <= OFFLINE_GRACE_SECONDS;
+            if (!clockOk || !notExpired || !fresh) return false;
+
+            SetAnchor(now);
+            IsOfflineSession = true;
+            IsAuthorized = true;
+            S.P("CP08", C.Passed);
+            LicenseKey = key;
+            LicenseExpiresAtUtc = Math.Max(0L, pExpiry);
+            showWindow = false;
+            Debug.LogWarning("[Insightware/Auth] Offline grace session: " + Short(reason));
+
+            // If Boot has already completed, report a changed session state immediately.
+            if (sccScheduleStarted)
+            {
+                try
+                {
+                    string report = S.R();
+                    if (!string.IsNullOrEmpty(report)) Debug.Log(report);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[SCC] Summary unavailable: " + ex.Message);
+                }
+            }
+
+            return true;
+        }
+
+        private void ShowWindow(string message, bool isError)
+        {
+            IsAuthorized = false;
+            LicenseKey = "";
+            LicenseExpiresAtUtc = 0L;
+            IsOfflineSession = false;
+            showWindow = true;
+            SetStatus(message, isError);
+            CenterWindow();
+        }
+
+        private void SetStatus(string message, bool isError)
+        {
+            statusMessage = message ?? "";
+            statusError = isError;
+        }
+
+        private void ClearStored()
+        {
+            PlayerPrefs.DeleteKey(PREFS_KEY);
+            PlayerPrefs.Save();
+            pKey = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L;
+            // pLastSeen is kept in memory so the rollback guard survives a re-login.
+            IsAuthorized = false;
+            LicenseKey = "";
+            LicenseExpiresAtUtc = 0L;
+            cachedLabel = "";
+        }
+
+        // ============================================================
+        // LABELS (MainController.TranslateExpiryLabel understands these words)
+        // ============================================================
+        public string GetExpiryLabel()
+        {
+            if (!IsAuthorized) return "";
+            string offline = IsOfflineSession ? " (offline)" : "";
+            if (LicenseExpiresAtUtc <= 0L) return "Ключ бессрочный" + offline;
+
+            float t = Time.unscaledTime;
+            if (!string.IsNullOrEmpty(cachedLabel) && t < labelRefreshAt) return cachedLabel;
+
+            long left = LicenseExpiresAtUtc - TrustedNow();
+            if (left < 0L) left = 0L;
+            long days = left / 86400L, hours = (left % 86400L) / 3600L, mins = (left % 3600L) / 60L;
+
+            if (days > 3L)
+            {
+                DateTime local = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                    .AddSeconds(LicenseExpiresAtUtc).ToLocalTime();
+                cachedLabel = "Ключ действителен до " + local.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+            }
+            else if (days >= 1L)
+                cachedLabel = "Осталось " + days.ToString(CultureInfo.InvariantCulture) + " дней " +
+                              hours.ToString(CultureInfo.InvariantCulture) + " часов";
+            else if (hours >= 1L)
+                cachedLabel = "Осталось " + hours.ToString(CultureInfo.InvariantCulture) + " часов " +
+                              mins.ToString(CultureInfo.InvariantCulture) + " минут";
+            else
+                cachedLabel = "Осталось " + mins.ToString(CultureInfo.InvariantCulture) + " минут";
+
+            cachedLabel += offline;
+            labelRefreshAt = t + 1f;
+            return cachedLabel;
+        }
+
+        public string GetMaskedLicense()
+        {
+            if (!IsAuthorized || string.IsNullOrEmpty(LicenseKey)) return "License — not authorized";
+            string[] p = LicenseKey.Split('-');
+            return p.Length < 2 ? "License — ••••" : "License — " + p[0] + "-" + p[1] + "-••••-••••-••••";
+        }
+
+        // ============================================================
+        // VERIFICATION (worker thread)
+        // ============================================================
+        private IEnumerator RunVerify(string key, Action<Outcome> callback)
+        {
+            Outcome o = new Outcome();
+            long knownSeq = pSeq;
+            string normalized = NormalizeKey(key);
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { VerifyWorker(normalized, knownSeq, o); }
+                catch (Exception ex) { o.Verdict = Verdict.Network; o.Message = ex.Message; }
+                finally { o.Done = true; }
+            });
+
+            float deadline = Time.realtimeSinceStartup + 45f;
+            while (!o.Done && Time.realtimeSinceStartup < deadline) yield return null;
+
+            if (!o.Done) { o.Verdict = Verdict.Network; o.Message = "GitHub request timed out."; }
+            callback(o);
+        }
+
+        private static void Fail(Outcome o, Verdict v, string message)
+        {
+            o.Verdict = v;
+            o.Message = message;
+        }
+
+        private static void VerifyWorker(string key, long knownSeq, Outcome o)
+        {
+            // SCC records which stages of this verification attempt actually ran.
+            try { S.V(); S.K(key); }
+            catch { /* SCC diagnostics must never change the license verdict. */ }
+
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+
+            if (!IsValidFormat(key))
+            {
+                S.P("CP03", C.Unavailable);
+                S.P("CP04", C.Unavailable);
+                Fail(o, Verdict.Invalid, "Invalid license format.");
+                return;
+            }
+            if (!PublicKeyConfigured())
+            {
+                S.P("CP03", C.Unavailable);
+                S.P("CP04", C.Unavailable);
+                Fail(o, Verdict.Invalid, "Client is not configured: registry public key is missing.");
+                return;
+            }
+
+            string id = Sha256Hex("IWK1|" + key);
+            string bid = Sha256Hex("IWB1|" + key);
+            string token = GetGitHubCredential();
+            long serverNow = 0L;
+
+            // ---- 1. signed registry record ---------------------------------
+            Record rec = null;
+            bool parsedOnce = false;
+            bool registrySignatureVerified = false;
+            bool registryParseRejected = false;
+            string lastError = "Registry unavailable.";
+            long seq = 0L;
+
+            for (int pass = 0; pass < 2 && rec == null; pass++)
+            {
+                Http h = FetchRegistry(pass == 1, token);
+                if (h.ServerUnix > 0L) serverNow = h.ServerUnix;
+                if (!string.IsNullOrEmpty(h.Error) || h.Status != 200) { lastError = h.Error ?? ("HTTP " + h.Status); continue; }
+
+                Dictionary<string, Record> map;
+                string perr;
+                if (!TryReadRegistry(h.Text, out seq, out map, out perr))
+                {
+                    registryParseRejected = true;
+                    S.P("CP03", C.Failed);
+                    lastError = perr;
+                    continue;
+                }
+
+                registrySignatureVerified = true;
+                S.P("CP03", C.Passed);
+
+                if (seq < knownSeq) { lastError = "Registry is older than the last one seen (stale cache)."; continue; }
+
+                parsedOnce = true;
+                map.TryGetValue(id, out rec); // not found on pass 0 => retry through the fresh API
+                if (rec != null)
+                    S.P("CP04", C.Passed);
+            }
+
+            if (rec == null)
+            {
+                if (!registrySignatureVerified)
+                {
+                    S.P("CP03", registryParseRejected
+                        ? C.Failed
+                        : C.Unavailable);
+                }
+
+                S.P("CP04", parsedOnce
+                    ? C.Failed
+                    : C.Unavailable);
+
+                if (parsedOnce) Fail(o, Verdict.Invalid, "This license key does not exist.");
+                else Fail(o, Verdict.Network, lastError);
+                return;
+            }
+
+            if (serverNow <= 0L) serverNow = LocalUnix();
+            if (rec.Revoked)
+            {
+                S.P("CP04", C.Failed);
+                Fail(o, Verdict.Invalid, "This license has been revoked.");
+                return;
+            }
+
+            // ---- 2. HWID binding -------------------------------------------
+            Binding bind = null;
+            bool netFail = false;
+            for (int pass = 0; pass < 2 && bind == null; pass++)
+            {
+                Http h = FetchBinding(bid, pass == 1, token);
+                if (h.ServerUnix > 0L) serverNow = h.ServerUnix;
+                if (h.Status == 404) continue;
+                if (h.Status == 200 && string.IsNullOrEmpty(h.Error))
+                {
+                    bind = ParseBinding(h.Text);
+                    if (bind == null)
+                    {
+                        S.P("CP05", C.Failed);
+                        Fail(o, Verdict.Invalid, "The binding record is corrupted. Ask the seller to reset it.");
+                        return;
+                    }
+                    continue;
+                }
+                netFail = true;
+                lastError = h.Error ?? ("HTTP " + h.Status);
+            }
+
+            if (bind == null)
+            {
+                if (netFail)
+                {
+                    S.P("CP05", C.Unavailable);
+                    Fail(o, Verdict.Network, lastError);
+                    return;
+                }
+
+                // Unbound key => first activation.
+                if (rec.Mode == "D" && rec.Fixed > 0L && serverNow >= rec.Fixed)
+                {
+                    S.P("CP06", C.Failed);
+                    Fail(o, Verdict.Invalid, "This key was not activated before its deadline.");
+                    return;
+                }
+                if (rec.Mode == "F" && rec.Fixed > 0L && serverNow >= rec.Fixed)
+                {
+                    S.P("CP06", C.Failed);
+                    Fail(o, Verdict.Invalid, "This license has expired.");
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(token))
+                {
+                    S.P("CP05", C.Unavailable);
+                    Fail(o, Verdict.Invalid, "Manual activation: send this HWID to the seller, then try again.\n" + hwid);
+                    return;
+                }
+
+                Http c = CreateBinding(token, bid, hwid, serverNow);
+                if (c.ServerUnix > 0L) serverNow = c.ServerUnix;
+                if (c.Status == 200 || c.Status == 201)
+                    bind = new Binding { Hwid = hwid, At = serverNow };
+                else if (c.Status == 422) // somebody created it first: read the winner
+                {
+                    Http again = FetchBinding(bid, true, token);
+                    bind = again.Status == 200 ? ParseBinding(again.Text) : null;
+                    if (bind == null)
+                    {
+                        S.P("CP05", again.Status == 200
+                            ? C.Failed
+                            : C.Unavailable);
+                        Fail(o, Verdict.Network, "Could not read the binding after a conflict.");
+                        return;
+                    }
+                }
+                else
+                {
+                    S.P("CP05", C.Unavailable);
+                    Fail(o, Verdict.Network, ExplainGitHub(c));
+                    return;
+                }
+            }
+
+            if (!SameHwid(bind.Hwid))
+            {
+                S.P("CP05", C.Failed);
+                Fail(o, Verdict.Invalid, "This license is bound to another device.");
+                return;
+            }
+
+            S.P("CP05", C.Passed);
+
+            // ---- 3. expiry --------------------------------------------------
+            long expires = 0L;
+            if (rec.Mode == "F")
+            {
+                if (rec.Fixed <= 0L)
+                {
+                    S.P("CP06", C.Failed);
+                    Fail(o, Verdict.Invalid, "The license record is invalid.");
+                    return;
+                }
+                expires = rec.Fixed;
+            }
+            else if (rec.Mode == "D")
+            {
+                if (rec.Duration <= 0L)
+                {
+                    S.P("CP06", C.Failed);
+                    Fail(o, Verdict.Invalid, "The license record is invalid.");
+                    return;
+                }
+                if (bind.At > serverNow + 300L)
+                {
+                    S.P("CP06", C.Failed);
+                    Fail(o, Verdict.Invalid, "The activation time is invalid. Ask the seller to reset the binding.");
+                    return;
+                }
+                expires = bind.At + rec.Duration;
+            }
+            else if (rec.Mode != "L")
+            {
+                S.P("CP06", C.Failed);
+                Fail(o, Verdict.Invalid, "Unknown license type.");
+                return;
+            }
+
+            if (expires > 0L && expires <= serverNow)
+            {
+                S.P("CP06", C.Failed);
+                Fail(o, Verdict.Invalid, "This license has expired.");
+                return;
+            }
+
+            S.P("CP06", C.Passed);
+            o.Verdict = Verdict.Valid;
+            o.ExpiresAt = expires;
+            o.ServerNow = serverNow;
+            o.ActivatedAt = bind.At;
+            o.Seq = seq;
+        }
+
+        private static bool SameHwid(string stored)
+        {
+            string s = (stored ?? "").Trim().ToLowerInvariant();
+            return s == hwid || s == legacyHwid;
+        }
+
+        // ============================================================
+        // REGISTRY + BINDING PARSING
+        // ============================================================
+        private static bool PublicKeyConfigured()
+        {
+            return !string.IsNullOrEmpty(REGISTRY_PUBLIC_MODULUS) &&
+                   REGISTRY_PUBLIC_MODULUS.IndexOf("REPLACE_WITH", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        private static bool TryReadRegistry(string text, out long seq, out Dictionary<string, Record> map, out string error)
+        {
+            seq = 0L;
+            map = new Dictionary<string, Record>(StringComparer.OrdinalIgnoreCase);
+            error = "";
+
+            const string marker = "\n#SIG|";
+            string t = (text ?? "").Replace("\r", "");
+            int idx = t.LastIndexOf(marker, StringComparison.Ordinal);
+            if (idx < 0) { error = "Registry has no signature."; return false; }
+
+            string payload = t.Substring(0, idx);
+            try
+            {
+                byte[] sig = Convert.FromBase64String(t.Substring(idx + marker.Length).Trim());
+                RSAParameters p = new RSAParameters();
+                p.Modulus = Convert.FromBase64String(REGISTRY_PUBLIC_MODULUS);
+                p.Exponent = Convert.FromBase64String(REGISTRY_PUBLIC_EXPONENT);
+                using (RSA rsa = RSA.Create())
+                {
+                    rsa.ImportParameters(p);
+                    if (!rsa.VerifyData(Encoding.UTF8.GetBytes(payload), sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+                    { error = "Registry signature is invalid."; return false; }
+                }
+            }
+            catch (Exception ex) { error = "Registry signature check failed: " + ex.Message; return false; }
+
+            string[] lines = payload.Split('\n');
+            string[] head = lines[0].Split('|');
+            if (head.Length < 3 || head[0] != "IWREG" || head[1] != "2" ||
+                !long.TryParse(head[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out seq))
+            { error = "Unsupported registry version."; return false; }
+
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string[] f = lines[i].Split('|');
+                if (f.Length < 8 || f[0] != "R" || f[1].Length != 64) continue;
+
+                Record r = new Record();
+                r.Mode = f[2];
+                long.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out r.Duration);
+                long.TryParse(f[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out r.Fixed);
+                long.TryParse(f[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out r.Created);
+                r.Revoked = f[5].IndexOf('R') >= 0;
+                if (r.Duration < 0L || r.Duration > MAX_UNIX || r.Fixed < 0L || r.Fixed > MAX_UNIX) continue;
+                map[f[1]] = r;
+            }
+            return true;
+        }
+
+        private static Binding ParseBinding(string text)
+        {
+            string[] f = (text ?? "").Trim().Split('|');
+            long at;
+            if (f.Length < 3 || f[0] != "IWB1" || f[1].Length != 64 ||
+                !long.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out at) || at < 0L || at > MAX_UNIX)
+                return null;
+            return new Binding { Hwid = f[1].ToLowerInvariant(), At = at };
+        }
+
+        // ============================================================
+        // GITHUB IO
+        // ============================================================
+        private static Http FetchRegistry(bool fresh, string token)
+        {
+            if (!fresh)
+                return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/" + BRANCH + "/" +
+                            REGISTRY_PATH + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
+
+            return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/contents/" + REGISTRY_PATH +
+                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+        }
+
+        private static Http FetchBinding(string bid, bool fresh, string token)
+        {
+            string file = BINDINGS_DIR + "/" + bid + ".txt";
+            if (!fresh)
+                return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/" + BRANCH + "/" +
+                            file + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
+
+            return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/contents/" + file +
+                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+        }
+
+        private static Http CreateBinding(string token, string bid, string hardware, long activatedAt)
+        {
+            string content = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                "IWB1|" + hardware + "|" + activatedAt.ToString(CultureInfo.InvariantCulture)));
+            // No "sha" field: GitHub refuses to overwrite an existing file (HTTP 422).
+            string json = "{\"message\":\"bind\",\"content\":\"" + content + "\",\"branch\":\"" + BRANCH + "\"}";
+            return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/contents/" + BINDINGS_DIR + "/" + bid + ".txt",
+                        "PUT", token, json, "application/vnd.github+json");
+        }
+
+        private static string ExplainGitHub(Http h)
+        {
+            if (h.Status == 401) return "GitHub rejected the embedded token (401). Repack a fresh token in PAN1.";
+            if (h.Status == 403) return "GitHub denied the request (403): rate limit or the token lacks Contents write on " + BINDINGS_REPO + ".";
+            if (h.Status == 404) return "GitHub returned 404: check that " + BINDINGS_REPO + " exists and the token can access it.";
+            return h.Error ?? ("GitHub HTTP " + h.Status);
+        }
+
+        private static Http Send(string url, string method, string token, string body, string accept)
+        {
+            Http result = new Http();
+            HttpWebRequest request = null;
+            try
+            {
+                request = (HttpWebRequest)WebRequest.Create(url);
+                request.Method = method;
+                request.Accept = accept ?? "text/plain, */*";
+                request.UserAgent = "Insightware-License-Client/4";
+                request.Timeout = REQUEST_TIMEOUT_MS;
+                request.ReadWriteTimeout = REQUEST_TIMEOUT_MS;
+                request.KeepAlive = false;
+                request.AllowAutoRedirect = true;
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                request.Headers["Cache-Control"] = "no-cache";
+                request.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+                if (!string.IsNullOrEmpty(token))
+                    request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+
+                if (body != null)
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(body);
+                    request.ContentType = "application/json";
+                    request.ContentLength = bytes.Length;
+                    using (Stream s = request.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                }
+
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    ReadResponse(response, result);
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse response = ex.Response as HttpWebResponse;
+                if (response != null)
+                {
+                    try { ReadResponse(response, result); }
+                    catch { }
+                    finally { try { response.Close(); } catch { } }
+                    result.Error = "HTTP " + result.Status;
+                }
+                else result.Error = ex.Message;
+            }
+            catch (Exception ex) { result.Error = ex.Message; }
+            finally { if (request != null) { try { request.Abort(); } catch { } } }
+            return result;
+        }
+
+        private static void ReadResponse(HttpWebResponse response, Http result)
+        {
+            result.Status = (int)response.StatusCode;
+            string date = response.Headers["Date"];
+            DateTime parsed;
+            if (!string.IsNullOrEmpty(date) &&
+                DateTime.TryParse(date, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out parsed))
+                result.ServerUnix = (long)(parsed - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+
+            using (Stream s = response.GetResponseStream())
+            using (StreamReader r = new StreamReader(s, Encoding.UTF8, true))
+                result.Text = r.ReadToEnd() ?? "";
+
+            if (result.Status < 200 || result.Status >= 300) result.Error = "HTTP " + result.Status;
+        }
+
+        // ============================================================
+        // KEY HELPERS
+        // ============================================================
+        private static string NormalizeKey(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            string key = value.Trim('\uFEFF', ' ', '\t', '\r', '\n').ToUpperInvariant();
+            key = key.Replace(" ", "").Replace("\r", "").Replace("\n", "").Replace("\t", "");
+
+            // Accept the compact form PREFIXXXXXXXXXXXXXXXXX (2-4 letters + 16 chars).
+            if (key.IndexOf('-') < 0 && key.Length >= 18 && key.Length <= 20)
+            {
+                int prefixLen = key.Length - 16;
+                bool letters = true;
+                for (int i = 0; i < prefixLen; i++) if (key[i] < 'A' || key[i] > 'Z') letters = false;
+                if (letters)
+                {
+                    string p = key.Substring(prefixLen);
+                    key = key.Substring(0, prefixLen) + "-" + p.Substring(0, 4) + "-" + p.Substring(4, 4) + "-" +
+                          p.Substring(8, 4) + "-" + p.Substring(12, 4);
+                }
+            }
+            return key;
+        }
+
+        private static bool IsValidFormat(string value)
+        {
+            string[] g = NormalizeKey(value).Split('-');
+            if (g.Length != 5 || g[0].Length < 2 || g[0].Length > 4) return false;
+            for (int i = 0; i < g[0].Length; i++) if (g[0][i] < 'A' || g[0][i] > 'Z') return false;
+            for (int i = 1; i < 5; i++)
+            {
+                if (g[i].Length != 4) return false;
+                for (int j = 0; j < 4; j++)
+                {
+                    char c = g[i][j];
+                    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+                }
+            }
+            return true;
+        }
+
+        private static string Sha256Hex(string value)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] b = sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? ""));
+                StringBuilder sb = new StringBuilder(64);
+                for (int i = 0; i < b.Length; i++) sb.Append(b[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string Short(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length > 140 ? s.Substring(0, 140) + "..." : s;
+        }
+
+        // ============================================================
+        // HARDWARE ID
+        // ============================================================
+        // v4: MachineGuid + Unity device id + CPU. Independent of the user name,
+        // the Windows build number and drive layout, so ordinary Windows updates
+        // no longer break a bound license.
+        private static string ReadHardwareFingerprint()
+        {
+            string guid = "", device = "", cpu = "";
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
+                    if (k != null) guid = Convert.ToString(k.GetValue("MachineGuid")) ?? "";
+            }
+            catch { }
+#endif
+            try { device = SystemInfo.deviceUniqueIdentifier ?? ""; } catch { }
+            try { cpu = SystemInfo.processorType ?? ""; } catch { }
+            string all = guid + "|" + device + "|" + cpu;
+            return all == "||" ? "unknown-device" : all;
+        }
+
+        // Exact algorithm of the previous version, so already-bound keys keep working.
+        private static string ReadLegacyHardwareId()
+        {
+            try
+            {
+                DriveInfo[] drives = DriveInfo.GetDrives();
+                long totalSize = 0L;
+                for (int i = 0; i < drives.Length; i++)
+                    if (drives[i].DriveType == DriveType.Fixed) totalSize = drives[i].TotalSize;
+
+                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string userPart = profile.Length > 9 ? profile.Substring(9) : profile;
+                string raw = userPart + Environment.OSVersion.VersionString + totalSize.ToString() +
+                             "TrydygaAutyaga1488TypicaSykaKaktakKamaz1";
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
+                    StringBuilder sb = new StringBuilder(64);
+                    for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return "unknown-hwid"; }
+        }
+
+        // ============================================================
+        // LOCAL ENCRYPTED STORAGE (AES-256-CBC + HMAC, key derived from the HWID)
+        // ============================================================
+        private static void DeriveStorageKeys()
+        {
+            lock (keyLock)
+            {
+                if (storageEncKey != null) return;
+                byte[] password = Encoding.UTF8.GetBytes("Insightware|LocalLicense|" + hwid + "|v4|" + Convert.ToBase64String(STORAGE_SALT));
+                using (Rfc2898DeriveBytes d = new Rfc2898DeriveBytes(password, STORAGE_SALT, PBKDF2_ITERATIONS))
+                {
+                    storageEncKey = d.GetBytes(32);
+                    storageMacKey = d.GetBytes(32);
+                }
+            }
+        }
+
+        private bool SaveStored(string key, long expiry, long verified, long seen, long seq)
+        {
+            try
+            {
+                DeriveStorageKeys();
+                string plain = string.Join("\n", new string[]
+                {
+                    key,
+                    expiry.ToString(CultureInfo.InvariantCulture),
+                    verified.ToString(CultureInfo.InvariantCulture),
+                    seen.ToString(CultureInfo.InvariantCulture),
+                    seq.ToString(CultureInfo.InvariantCulture)
+                });
+
+                byte[] iv = new byte[16];
+                using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(iv);
+
+                byte[] cipher;
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
+                    aes.Key = storageEncKey; aes.IV = iv;
+                    byte[] data = Encoding.UTF8.GetBytes(plain);
+                    using (ICryptoTransform t = aes.CreateEncryptor()) cipher = t.TransformFinalBlock(data, 0, data.Length);
+                }
+
+                byte[] payload = new byte[1 + 16 + cipher.Length];
+                payload[0] = 0x04;
+                Buffer.BlockCopy(iv, 0, payload, 1, 16);
+                Buffer.BlockCopy(cipher, 0, payload, 17, cipher.Length);
+
+                byte[] mac;
+                using (HMACSHA256 h = new HMACSHA256(storageMacKey)) mac = h.ComputeHash(payload);
+
+                byte[] all = new byte[payload.Length + mac.Length];
+                Buffer.BlockCopy(payload, 0, all, 0, payload.Length);
+                Buffer.BlockCopy(mac, 0, all, payload.Length, mac.Length);
+
+                PlayerPrefs.SetString(PREFS_KEY, Convert.ToBase64String(all));
+                PlayerPrefs.Save();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[Insightware/Auth] Could not save the local license: " + ex.Message);
+                return false;
+            }
+        }
+
+        private string LoadStored()
+        {
+            string encoded = PlayerPrefs.GetString(PREFS_KEY, "");
+            if (string.IsNullOrWhiteSpace(encoded)) return "";
+
+            try
+            {
+                DeriveStorageKeys();
+                byte[] all = Convert.FromBase64String(encoded);
+                if (all.Length < 1 + 16 + 16 + 32 || all[0] != 0x04) throw new CryptographicException("format");
+
+                int payloadLen = all.Length - 32;
+                byte[] payload = new byte[payloadLen], mac = new byte[32];
+                Buffer.BlockCopy(all, 0, payload, 0, payloadLen);
+                Buffer.BlockCopy(all, payloadLen, mac, 0, 32);
+
+                byte[] calc;
+                using (HMACSHA256 h = new HMACSHA256(storageMacKey)) calc = h.ComputeHash(payload);
+                if (!FixedTimeEquals(mac, calc)) throw new CryptographicException("mac");
+
+                byte[] iv = new byte[16];
+                Buffer.BlockCopy(payload, 1, iv, 0, 16);
+                byte[] cipher = new byte[payloadLen - 17];
+                Buffer.BlockCopy(payload, 17, cipher, 0, cipher.Length);
+
+                byte[] plain;
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
+                    aes.Key = storageEncKey; aes.IV = iv;
+                    using (ICryptoTransform t = aes.CreateDecryptor()) plain = t.TransformFinalBlock(cipher, 0, cipher.Length);
+                }
+
+                string[] f = Encoding.UTF8.GetString(plain).Split('\n');
+                string key = NormalizeKey(f[0]);
+                if (f.Length < 5 || !IsValidFormat(key)) throw new CryptographicException("payload");
+
+                long expiry, verified, seen, seq;
+                if (!long.TryParse(f[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out expiry) ||
+                    !long.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out verified) ||
+                    !long.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out seen) ||
+                    !long.TryParse(f[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out seq))
+                    throw new CryptographicException("numbers");
+
+                pKey = key; pExpiry = expiry; pLastVerified = verified; pLastSeen = seen; pSeq = seq;
+                return key;
+            }
+            catch
+            {
+                PlayerPrefs.DeleteKey(PREFS_KEY);
+                PlayerPrefs.Save();
+                return "";
+            }
+        }
+
+        private static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        // ============================================================
+        // EMBEDDED TOKEN (IWENC1, produced by PAN1 > Setup > Credential packer)
+        // ============================================================
+        private static string GetGitHubCredential()
+        {
+            const string prefix = "IWENC1:";
+            string blob = BLOB;
+            if (string.IsNullOrEmpty(blob) || blob.IndexOf("REPLACE_WITH", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "";
+
+            try
+            {
+                if (blob.StartsWith(prefix, StringComparison.Ordinal)) blob = blob.Substring(prefix.Length);
+                byte[] data = Convert.FromBase64String(blob);
+                if (data.Length < 1 + 16 + 32) return "";
+
+                int payloadLen = data.Length - 32;
+                byte[] payload = new byte[payloadLen], mac = new byte[32];
+                Buffer.BlockCopy(data, 0, payload, 0, payloadLen);
+                Buffer.BlockCopy(data, payloadLen, mac, 0, 32);
+
+                using (HMACSHA256 h = new HMACSHA256(CredentialKey("mac")))
+                    if (!FixedTimeEquals(mac, h.ComputeHash(payload))) return "";
+                if (payload[0] != 0x01) return "";
+
+                byte[] iv = new byte[16];
+                Buffer.BlockCopy(payload, 1, iv, 0, 16);
+                byte[] cipher = new byte[payloadLen - 17];
+                Buffer.BlockCopy(payload, 17, cipher, 0, cipher.Length);
+
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Mode = CipherMode.CBC; aes.Padding = PaddingMode.PKCS7;
+                    aes.Key = CredentialKey("enc"); aes.IV = iv;
+                    using (ICryptoTransform t = aes.CreateDecryptor())
+                        return Encoding.UTF8.GetString(t.TransformFinalBlock(cipher, 0, cipher.Length)).Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        private static byte[] CredentialKey(string purpose)
+        {
+            using (SHA256 sha = SHA256.Create())
+                return sha.ComputeHash(Encoding.UTF8.GetBytes(
+                    CREDENTIAL_SEED_A + "|" + CREDENTIAL_SEED_B + "|" + CREDENTIAL_SEED_C + "|" + purpose));
+        }
+
+        // ============================================================
+        // AUTHORIZE WINDOW
+        // ============================================================
+        private void CenterWindow()
+        {
+            windowRect = new Rect((Screen.width - 450f) * 0.5f, (Screen.height - 318f) * 0.5f, 450f, 318f);
+        }
+
+        private void OnGUI()
+        {
+            if (!showWindow || Screen.width <= 0 || Screen.height <= 0) return;
+
+            windowRect.x = (Screen.width - windowRect.width) * 0.5f;
+            windowRect.y = (Screen.height - windowRect.height) * 0.5f;
+
+            Color oc = GUI.color, occ = GUI.contentColor, obc = GUI.backgroundColor;
+            int od = GUI.depth;
+            try
+            {
+                GUI.depth = -20000;
+                GUI.color = new Color(0f, 0f, 0f, 0.48f);
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                windowRect = GUILayout.Window(9101, windowRect, DrawWindow, "", UIThemeStyleRender.Window());
+            }
+            finally { GUI.color = oc; GUI.contentColor = occ; GUI.backgroundColor = obc; GUI.depth = od; }
+        }
+
+        private static GUIStyle MakeLabel(int size, FontStyle style, TextAnchor anchor, Color color, bool wrap)
+        {
+            GUIStyle s = new GUIStyle(UIThemeStyleRender.Label);
+            s.fontSize = size; s.fontStyle = style; s.alignment = anchor; s.wordWrap = wrap;
+            s.padding = new RectOffset(0, 0, 0, 0); s.margin = new RectOffset(0, 0, 0, 0);
+            s.normal.textColor = color;
+            return s;
+        }
+
+        private void DrawWindow(int id)
+        {
+            UIThemeStyleRender.EnsureInitialized();
+            Color muted = UIThemeStyleRender.TextMuted;
+
+            GUILayout.BeginVertical();
+            GUILayout.Space(10f);
+            GUILayout.Label("Authorize", MakeLabel(18, FontStyle.Bold, TextAnchor.MiddleCenter, UIThemeStyleRender.TextHeader, false), GUILayout.Height(25f));
+            GUILayout.Label("Insightware License Access", MakeLabel(10, FontStyle.Normal, TextAnchor.MiddleCenter, muted, false), GUILayout.Height(17f));
+            GUILayout.Space(8f);
+
+            GUILayout.Label("Lifetime and timed keys are supported. A timed key starts counting down when you activate it.",
+                MakeLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, muted, true), GUILayout.Height(30f));
+
+            string shownHwid = string.IsNullOrEmpty(hwid) ? "..." : hwid.Substring(0, 12) + "..." + hwid.Substring(hwid.Length - 6);
+            GUILayout.Label("HWID  " + shownHwid, MakeLabel(9, FontStyle.Normal, TextAnchor.MiddleLeft, muted, false), GUILayout.Height(16f));
+
+            GUILayout.Space(4f);
+            GUI.SetNextControlName("InsightwareLicenseInput");
+            licenseInput = GUILayout.TextField(licenseInput ?? "", GUI.skin.textField, GUILayout.Height(34f));
+            GUILayout.Space(6f);
+
+            if (!string.IsNullOrEmpty(statusMessage))
+            {
+                Color c = statusError ? new Color(0.90f, 0.42f, 0.46f, 0.95f) : muted;
+                GUILayout.Label(statusMessage, MakeLabel(9, FontStyle.Normal, TextAnchor.MiddleCenter, c, true), GUILayout.Height(42f));
+            }
+
+            GUILayout.FlexibleSpace();
+
+            GUILayout.BeginHorizontal();
+            if (UIThemeStyleRender.DrawButton("Paste key", 26f)) licenseInput = GUIUtility.systemCopyBuffer ?? "";
+            if (UIThemeStyleRender.DrawButton("Copy HWID", 26f)) GUIUtility.systemCopyBuffer = hwid ?? "";
+            GUILayout.EndHorizontal();
+            GUILayout.Space(4f);
+
+            bool valid = IsValidFormat(licenseInput);
+            GUI.enabled = !checking && valid;
+            if (UIThemeStyleRender.DrawButton(checking ? "Checking..." : "Authorize", 34f)) Submit();
+            GUI.enabled = true;
+
+            GUILayout.Space(6f);
+            GUILayout.EndVertical();
+            GUI.DragWindow(new Rect(0f, 0f, windowRect.width, 28f));
+        }
+
+        private void Submit()
+        {
+            if (checking) return;
+            string key = NormalizeKey(licenseInput);
+            if (!IsValidFormat(key)) { SetStatus("Invalid license format.", true); return; }
+            StartCoroutine(SubmitRoutine(key));
+        }
+
+        private IEnumerator SubmitRoutine(string key)
+        {
+            checking = true;
+            SetStatus("Checking license...", false);
+            Outcome o = null;
+            yield return StartCoroutine(RunVerify(key, delegate (Outcome r) { o = r; }));
+            checking = false;
+
+            if (o.Verdict == Verdict.Valid) { Accept(key, o); yield break; }
+            SetStatus(o.Verdict == Verdict.Network
+                ? "Could not reach GitHub: " + Short(o.Message)
+                : o.Message, true);
+        }
+    }
+}

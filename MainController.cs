@@ -1,0 +1,8895 @@
+using HarmonyLib;
+using Photon.Pun;
+using Insightware;
+using RepoInsighware.Design;
+using System;
+using System.CodeDom.Compiler;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Insightware.Styles;
+
+namespace RepoInsighware
+{
+    public partial class MainController : MonoBehaviour
+    {
+        // ============================================================
+        // GLOBAL / UI
+        // ============================================================
+
+        public static MainController Instance { get; private set; }
+
+        // Revalidate ownership in case another assembly creates a controller after Awake.
+        private bool guiDuplicateScanDone;
+        private bool guiDuplicateFound;
+
+        // License authorization shared with the timed/lifetime Insightware runtime.
+        private AutentifGIT authorization;
+
+        private bool showMenu;
+        private Rect mainWindowRect = new Rect(220f, 95f, 900f, 610f);
+        private int activeTab;
+        private bool windowPositionInitialized;
+        private Vector2 contentScroll;
+
+        // Animation targets stay here as UI state; all animation math and tween caches live in Anim.cs.
+        private bool menuTargetVisible;
+
+        // Close quickly but keep a short fade so the menu does not pop out.
+        private const float MenuCloseDuration = 0.12f;
+        private float menuCloseProgress = 1f;
+
+        private GUIStyle brandStyle;
+        private GUIStyle keyStyle;
+        private GUIStyle buttonStyle;
+        private GUIStyle versionStyle;
+        private GUIStyle featureStatusStyle;
+        private GUIStyle bodyStyle;
+        private GUIStyle sectionStyle;
+        private GUIStyle sidebarStyle;
+        private GUIStyle sidebarSelectedStyle;
+        private Texture2D categorySelfIcon;
+        private Texture2D categoryPlayersIcon;
+        private Texture2D categoryVisualIcon;
+        private Texture2D categoryWorldIcon;
+        private Texture2D categoryMiscIcon;
+        private GUIStyle espLabelStyle;
+        private GUIStyle espItemLabelStyle;
+        private GUIStyle watermarkLiveStyle;
+        private GUIStyle watermarkIconStyle;
+        private GUIStyle watermarkBrandStyle;
+        private GUIStyle watermarkRepoStyle;
+
+        private Texture2D sidebarBg;
+        private Texture2D sidebarSelectedBg;
+
+        // Professional compact design system. Kept local to MainController so
+        // feature logic and external patch/accessor code remain untouched.
+        private Texture2D windowBackground;
+        private Texture2D panelBackground;
+        private Texture2D panelHoverBackground;
+        private Texture2D fieldBackground;
+        private Texture2D fieldFocusBackground;
+        private Texture2D buttonBackground;
+        private Texture2D buttonHoverBackground;
+        private Texture2D buttonActiveBackground;
+        private Texture2D toggleBackground;
+        private Texture2D toggleOnBackground;
+        private Texture2D toggleTrackOffBackground;
+        private Texture2D toggleTrackOnBackground;
+        private Texture2D toggleThumbBackground;
+        private Texture2D sliderTrack;
+        private Texture2D sliderThumb;
+        private Texture2D sliderThumbHover;
+        private Texture2D sliderThumbActive;
+        private Texture2D statusBackground;
+
+        private GUIStyle modernWindowStyle;
+        private GUIStyle modernFieldStyle;
+        private GUIStyle modernSliderStyle;
+        private GUIStyle modernSliderThumbStyle;
+        private GUIStyle expiryStyle;
+
+        private Texture2D selfCardBackground;
+
+        private bool stylesInitialized;
+
+
+        // ============================================================
+        // UI SETTINGS
+        // ============================================================
+
+        private bool showWatermark = true;
+        private float watermarkOpacity = 0.74f;
+        private float menuOpacity = 0.96f;
+
+        // ============================================================
+        // EXTRACTION / COLLECTOR SETTINGS
+        // ============================================================
+
+        private int collectorRequiredCount = 4;
+
+        public int CollectorRequiredCount => Mathf.Max(1, collectorRequiredCount);
+
+        // The required count always follows the game's real number of collection
+        // points, so the ExtractionCompletedAllCheck patch behaves like vanilla.
+        internal static int GetCollectorRequiredCount(MainController controller)
+        {
+            RoundDirector director = RoundDirector.instance;
+            if (director != null)
+            {
+                try
+                {
+                    FieldInfo totalField = GetCachedField(typeof(RoundDirector), "extractionPoints");
+                    if (totalField != null)
+                        return Mathf.Max(1, Convert.ToInt32(totalField.GetValue(director)));
+                }
+                catch { }
+            }
+
+            return controller != null ? controller.CollectorRequiredCount : 4;
+        }
+
+        // ============================================================
+        // HEALTH
+        // ============================================================
+
+        private bool invincible;
+
+        // ============================================================
+        // MOVEMENT
+        // ============================================================
+
+        private bool infiniteStamina;
+        private bool infiniteJumps;
+        private bool noTumble;
+        private bool noFallDamage;
+        private float walkSpeedMultiplier = 1f;
+        private float crouchSpeedMultiplier = 1f;
+        private float sprintSpeedMultiplier = 1f;
+        private float jumpForceMultiplier = 1f;
+        private float gravityMultiplier = 1f;
+        private static KeyCode ManualTumbleKey { get { return keybindCapturing ? KeyCode.None : bindTumbleKey; } }
+
+        // ============================================================
+        // GRAB
+        // ============================================================
+
+        private bool unlimitedGrabDistance;
+        private bool highStrength;
+        private bool noOverload;
+
+        // ============================================================
+        // UPGRADES / MEDKITS
+        // ============================================================
+
+        private readonly Dictionary<string, MethodInfo> cachedUpgradeMethods =
+            new Dictionary<string, MethodInfo>(StringComparer.Ordinal);
+
+        // Medkit picker (Self tab): every unused medkit currently in the level,
+        // nearest first, refreshed while the Self tab is open.
+        private sealed class MedkitEntry
+        {
+            public ItemHealthPack Pack;
+            public string Name;
+            public float HealAmount;
+            public float Distance;
+        }
+
+        private readonly List<MedkitEntry> medkitEntries = new List<MedkitEntry>();
+        private ItemHealthPack selectedMedkit;
+        private Vector2 medkitListScroll;
+        private float medkitRefreshTimer;
+        private GUIStyle medkitNameStyle;
+        private GUIStyle medkitDetailStyle;
+        private GUIStyle medkitHintStyle;
+
+        // ============================================================
+        // ENEMIES
+        // ============================================================
+
+        private bool espMonsters;
+        private bool enemyNoHoldTime;
+        private bool enemyNoAggro;
+        private int selectedEnemySetupIndex;
+        private float enemyCatalogTimer;
+        private readonly List<EnemySetup> enemySpawnEntries = new List<EnemySetup>(32);
+        private static FieldInfo enemyParentEnemyField;
+
+        // ============================================================
+        // PLAYERS
+        // ============================================================
+
+        private bool espPlayers;
+        private bool playerChams;
+        private bool playerChamsThinOutline;
+        private int selectedPlayerIndex;
+        private float playerRefreshTimer;
+        private readonly List<PlayerAvatar> playerEntries = new List<PlayerAvatar>(8);
+        private Vector2 playerListScroll;
+
+        // Chams settings (logic lives in RepoFunctions.cs -> CHAMS).
+        private bool playerChamsShowVisible = true;
+        private float playerChamsOpacity = 0.55f;
+        // Maximum world-space distance for remote-player chams. Kept independent
+        // from monster/item ESP ranges so their controls never affect one another.
+        private float playerChamsMaxDistance = 2000f;
+        private Color playerChamsHiddenColor = new Color(1f, 0.28f, 0.34f, 1f);
+        private Color playerChamsVisibleColor = new Color(0.22f, 0.72f, 1f, 1f);
+
+        // Independent world chams. Defaults are deliberately disabled so existing
+        // users retain the same visuals and performance until they enable the features.
+        private bool monsterChams;
+        private bool monsterChamsThinOutline;
+        private bool monsterChamsShowVisible = true;
+        private float monsterChamsOpacity = 0.72f;
+        private float monsterChamsMaxDistance = 1500f;
+        private Color monsterChamsHiddenColor = new Color(1f, 0.20f, 0.10f, 1f);
+        private Color monsterChamsVisibleColor = new Color(1f, 0.68f, 0.16f, 1f);
+
+        private bool itemChams;
+        private bool itemChamsShowVisible = true;
+        private float itemChamsOpacity = 0.68f;
+        private float itemChamsMaxDistance = 1000f;
+        private Color itemChamsHiddenColor = new Color(0.70f, 0.25f, 1f, 1f);
+        private Color itemChamsVisibleColor = new Color(0.18f, 1f, 0.66f, 1f);
+
+        private CommandBuffer playerChamsCommandBuffer;
+        private Camera playerChamsCamera;
+        private Material playerChamsHiddenMaterial;
+        private Material playerChamsVisibleMaterial;
+
+        // ============================================================
+        // VISUAL / ESP
+        // ============================================================
+
+        private bool espShowName = true;
+        private bool espShowDistance = true;
+        private float espMaxDistance = 250f;
+        private float espHeightOffset = 0.3f;
+        private int espFontSize = 14;
+
+        private bool espItems;
+        private bool espItemShowName = true;
+        private bool espItemShowValue = true;
+        private bool espItemShowDistance;
+        // Off: regular items; on: valuable objects only.
+        private bool espItemValuablesOnly;
+        private float espItemMaxDistance = 25f;
+        private int espItemFontSize = 12;
+        private int espItemMaxLabels = 35;
+        private float itemEspScanTimer;
+
+        private static FieldInfo itemNameField;
+        private static FieldInfo itemInstanceNameField;
+        private static FieldInfo itemValueField;
+        private static MethodInfo itemGetValueMethod;
+        private static FieldInfo itemValueMinField;
+        private static FieldInfo itemValueMaxField;
+        private static FieldInfo valuableDollarValueCurrentField;
+        private static FieldInfo valuableDollarValueOriginalField;
+        private static FieldInfo valuableDollarValueOverrideField;
+        private static FieldInfo valuableDollarValueSetField;
+        private static FieldInfo valuableValuePresetField;
+
+        private sealed class ItemEspTarget
+        {
+            public GameObject Root;
+            public Transform Anchor;
+            public Rigidbody Body;
+            public Renderer[] Renderers;
+            public ValuableObject Valuable;
+            public ItemAttributes Attributes;
+            public string Name;
+            public float Value;
+            public float Distance;
+        }
+
+        private readonly List<ItemEspTarget> itemEspTargets = new List<ItemEspTarget>(64);
+
+        // ============================================================
+        // OVERVIEW
+        // ============================================================
+
+        private bool betterVision;
+        private bool customFov;
+        private float customFovValue = 75f;
+        private bool infiniteDeadHeadBattery;
+        private Camera trackedCamera;
+        private float trackedCameraOriginalFov;
+        private float trackedCameraOriginalFarClip;
+        private bool trackedCameraOriginalFog;
+        private bool cameraStateCaptured;
+
+        // ============================================================
+        // FLASHLIGHT
+        // ============================================================
+
+        private bool flashlightIntensityEnabled;
+        private bool flashlightAngleEnabled;
+        private bool flashlightCrawl;
+        private float flashlightIntensityMultiplier = 2f;
+        private float flashlightAngle = 70f;
+        private float flashlightRefreshTimer;
+
+        private sealed class FlashlightState
+        {
+            public float Intensity;
+            public float Angle;
+        }
+
+        private readonly Dictionary<FlashlightController, FlashlightState> flashlightStates =
+            new Dictionary<FlashlightController, FlashlightState>();
+
+        private readonly List<FlashlightController> flashlightControllers =
+            new List<FlashlightController>(8);
+
+        // ============================================================
+        // VALUABLES
+        // ============================================================
+
+        private bool valuableNoDamage;
+        private float valuablePriceMultiplier = 1f;
+
+        // ============================================================
+        // COLLECTION / TRUCK / COSMETICS ESP
+        // ============================================================
+
+        private bool espExtractionPoints;
+        private bool espTruck;
+        private bool espCosmeticBoxes;
+
+        private static FieldInfo extractionPointListField;
+        private static FieldInfo cosmeticWorldObjectsField;
+        private static FieldInfo roundDirectorExtractionField;
+
+        // ============================================================
+        // EXTRACTION POINTS AUTO
+        // ============================================================
+
+        private bool autoDiscoverExtractionPoints;
+        private bool autoCompleteExtractionPoints;
+        private float extractionAutoTimer;
+        private readonly List<ExtractionPoint> discoveredExtractionPoints = new List<ExtractionPoint>(16);
+
+        // ============================================================
+        // WEAPONS
+        // ============================================================
+
+        private bool maxWeaponBattery;
+        private bool weaponLaser;
+        private bool gunRapidFire;
+        private float gunRapidFireCooldown = 0.15f;
+        private bool gunExtraBullets;
+        private int gunBulletCount = 3;
+        private bool gunSilentShots;
+        private bool gunNoMisfire;
+
+        // ============================================================
+        // DAMAGE MULTIPLIER
+        // ============================================================
+
+        private bool damageMultiplierEnabled;
+        private float damageMultiplierValue = 2f;
+
+        // ============================================================
+        // ITEM SPAWN
+        // ============================================================
+
+        private int selectedItemSpawnIndex;
+        private sealed class ItemSpawnCatalogRecord
+        {
+            public Item Item;
+            public string Label;
+            public string ResourcePath;
+            public string SearchText;
+            public bool HasLocalPrefab;
+        }
+
+        private readonly List<object> itemSpawnEntries = new List<object>(256);
+        private readonly List<string> itemSpawnLabels = new List<string>(256);
+        private readonly List<ItemSpawnCatalogRecord> itemSpawnCatalogRecords =
+            new List<ItemSpawnCatalogRecord>(256);
+        private static FieldInfo statsItemDictionaryField;
+        private Vector2 itemSpawnScroll;
+        private bool itemCatalogInitialized;
+        private bool itemSpawnSortDescending;
+        private GUIStyle itemSpawnPathStyle;
+
+        // ============================================================
+        // VALUABLE SPAWNER
+        // ============================================================
+
+        private int selectedValuableIndex;
+        private bool valuableCatalogInitialized;
+        private readonly List<PrefabRef> valuableSpawnEntries = new List<PrefabRef>(64);
+        private readonly List<string> valuableSpawnLabels = new List<string>(64);
+        private Vector2 valuableSpawnScroll;
+        private string itemSpawnSearch = "";
+        private string valuableSpawnSearch = "";
+        private string enemySpawnSearch = "";
+        private readonly List<int> spawnFilterBuffer = new List<int>(128);
+        private GUIStyle spawnSearchHintStyle;
+        private GUIStyle spawnSearchCountStyle;
+        private Texture2D spawnSearchIcon;
+
+        // Live 3D preview rendered from the game's own item / valuable / cosmetic prefabs.
+        // It is isolated on a private layer and never used by the real spawn path.
+        private const int SpawnPreviewLayer = 31;
+        private static readonly Vector3 SpawnPreviewWorldOrigin = new Vector3(50000f, 50000f, 50000f);
+        private GameObject spawnPreviewRoot;
+        private GameObject spawnPreviewModelObject;
+        private Transform spawnPreviewModel;
+        private Camera spawnPreviewCamera;
+        private Light spawnPreviewKeyLight;
+        private Light spawnPreviewFillLight;
+        private RenderTexture spawnPreviewTexture;
+        private object spawnPreviewSelectionSource;
+        private int spawnPreviewSelectionSection = -1;
+        private bool spawnPreviewSelectionDirty = true;
+        private Vector3 spawnPreviewBaseScale = Vector3.one;
+        private Quaternion spawnPreviewBaseRotation = Quaternion.identity;
+        private float spawnPreviewRotation;
+        private string spawnPreviewName = "Select an entry";
+        private string spawnPreviewKind = "GAME ASSET";
+        private string spawnPreviewStatus = "Select an entry to see its in-game model.";
+        private bool spawnPreviewHasModel;
+
+        // Spawn browser state: one compact catalog view with stable source indices.
+        private const int SpawnSectionItems = 0;
+        private const int SpawnSectionValuables = 1;
+        private const int SpawnSectionCosmeticBoxes = 2;
+        private int spawnActiveSection = SpawnSectionItems;
+        private bool spawnSortDescending;
+        private readonly List<int> spawnCatalogIndexBuffer = new List<int>(256);
+
+        // ============================================================
+        // COSMETIC BOX SPAWNER
+        // ============================================================
+
+        private int selectedCosmeticBoxIndex;
+        private static readonly string[] cosmeticBoxLabels =
+        {
+            "Common",
+            "Uncommon",
+            "Rare",
+            "Ultra Rare"
+        };
+
+        // ============================================================
+        // COSMETIC CATALOG / MANAGER
+        // ============================================================
+
+        private sealed class CosmeticCatalogEntry
+        {
+            public int Id;
+            public object Asset;
+            public string Name;
+            public string Category;
+            public string Type;
+            public int TypeValue;
+            public int Rarity;
+        }
+
+        private readonly List<CosmeticCatalogEntry> cosmeticCatalogEntries =
+            new List<CosmeticCatalogEntry>(640);
+
+        private readonly List<CosmeticCatalogEntry> cosmeticAllCatalogEntries =
+            new List<CosmeticCatalogEntry>(640);
+
+        // Render only one rarity by default so opening Cosmetics does not
+        // instantiate hundreds of textures at once. ALL is still available
+        // as an explicit filter when the user really wants the full catalog.
+        private int cosmeticRarityFilter = 1;
+
+        private static readonly string[] cosmeticRarityFilterLabels =
+        {
+            "ALL",
+            "COMMON",
+            "UNCOMMON",
+            "RARE",
+            "ULTRA RARE"
+        };
+
+        private readonly Dictionary<int, Texture2D> cosmeticIconCache =
+            new Dictionary<int, Texture2D>();
+
+        private readonly HashSet<int> cosmeticIconMissing =
+            new HashSet<int>();
+
+        private float cosmeticCatalogTimer;
+
+        // ============================================================
+        // MONEY CONTROLS
+        // ============================================================
+
+        private string addMoneyInput = "1000";
+        private string removeMoneyInput = "1000";
+
+        // ============================================================
+        // TAX TOKEN CONTROLS
+        // ============================================================
+
+        private string taxTokenAmountInput = "1";
+        private static readonly string[] taxTokenLabels =
+        {
+            "Common",
+            "Uncommon",
+            "Rare",
+            "Ultra Rare"
+        };
+
+
+        // ============================================================
+        // FREE SHOP
+        // ============================================================
+
+        private bool freeShop;
+        private bool shopBuyWithoutFunds;
+
+
+        // ============================================================
+        // LEVEL / MAP FILTER
+        // ============================================================
+        // Inline editor for the "Levels Completed" value (click the number to edit).
+        private bool completedLevelsEditing;
+        private string completedLevelsEditText = "";
+        private const string CompletedLevelsFieldName = "iwLevelCompletedField";
+        // R.E.P.O. has no fixed final level. Keep a high practical UI cap and avoid int.MaxValue overflow.
+        private const int MaxCompletedLevels = 250;
+        private int requestedCompletedLevels;
+        private bool completedLevelsInitialized;
+        private int requestedMoonLevel;
+        private bool moonLevelInitialized;
+        private bool mapFilterEnabled;
+        private int selectedMapIndex;
+        private readonly HashSet<int> bannedMapIndexes = new HashSet<int>();
+        private readonly List<object> levelEntries = new List<object>(64);
+        private readonly List<string> levelLabels = new List<string>(64);
+        private float levelCatalogTimer;
+        private Vector2 levelHorizontalScroll;
+        // Widths are measured once per distinct label to keep IMGUI allocation-light.
+        private readonly List<float> levelButtonWidths = new List<float>(64);
+        private readonly Dictionary<string, float> levelButtonWidthCache =
+            new Dictionary<string, float>(StringComparer.Ordinal);
+
+        // ============================================================
+        // SPAWN / HOST CACHE
+        // ============================================================
+
+        private float featureTickTimer;
+        private float hostRefreshTimer;
+        private float upgradeAutoTimer;
+        private bool cachedHostOrSolo;
+        private bool hostCacheReady;
+        private PlayerAvatar localPlayer;
+        private string localSteamId = string.Empty;
+        private static FieldInfo playerIsLocalField;
+        private static readonly Dictionary<string, FieldInfo> InternalFieldCache =
+            new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+
+        internal static FieldInfo GetCachedField(Type type, string name)
+        {
+            if (type == null || string.IsNullOrEmpty(name))
+                return null;
+
+            string key = type.FullName + "::" + name;
+            FieldInfo f;
+
+            if (InternalFieldCache.TryGetValue(key, out f))
+                return f;
+
+            f = FindInstanceFieldInHierarchy(type, name);
+            InternalFieldCache[key] = f;
+            return f;
+        }
+
+        // ============================================================
+        // TAB DEFINITIONS
+        // ============================================================
+
+        private const int TAB_SELF = 0;
+        private const int TAB_UPGRADES = 1;
+        private const int TAB_MOVEMENT = 2;
+        private const int TAB_PLAYER = 3;
+        private const int TAB_ESP = 4;
+        private const int TAB_OVERVIEW = 5;
+        // Id 6 is intentionally unused: the former World tab now lives inside the Level tab.
+        private const int TAB_SPAWN = 7;
+        private const int TAB_ENEMIES = 8;
+        private const int TAB_ECONOMY = 9;
+        private const int TAB_LEVEL = 10;
+        private const int TAB_COSMETICS = 11;
+        private const int TAB_SETTINGS = 12;
+        private const int TAB_COLLECTORS = 13;
+        private const int TAB_SPOOFING = 14;
+        private const int TAB_LOBBY = 15;
+
+        private struct TabDefinition
+        {
+            public int Id;
+            public string Category;
+            public string Title;
+
+            public TabDefinition(int id, string category, string title)
+            {
+                Id = id;
+                Category = category;
+                Title = title;
+            }
+        }
+
+        private static readonly TabDefinition[] sidebarTabs =
+        {
+            new TabDefinition(TAB_SELF,     "SELF",    "Self"),
+            new TabDefinition(TAB_UPGRADES, "SELF",    "Upgrades"),
+            new TabDefinition(TAB_MOVEMENT, "SELF",    "Movement"),
+
+            new TabDefinition(TAB_PLAYER,   "LOBBY",   "Players"),
+            new TabDefinition(TAB_SPOOFING, "LOBBY",   "Spoofing"),
+            new TabDefinition(TAB_LOBBY,    "LOBBY",   "Lobby"),
+
+            new TabDefinition(TAB_ESP,      "VISUAL",  "ESP"),
+            new TabDefinition(TAB_OVERVIEW, "VISUAL",  "Overview"),
+
+            new TabDefinition(TAB_SPAWN,    "WORLD",   "Spawn"),
+            new TabDefinition(TAB_ENEMIES,  "WORLD",   "Enemies"),
+            new TabDefinition(TAB_ECONOMY,  "WORLD",   "Economy"),
+            new TabDefinition(TAB_COLLECTORS, "WORLD", "Collectors"),
+            new TabDefinition(TAB_LEVEL,    "WORLD",   "Level"),
+
+            new TabDefinition(TAB_COSMETICS, "MISC",   "Cosmetics"),
+            new TabDefinition(TAB_SETTINGS, "MISC",    "Settings")
+        };
+
+        private sealed class UpgradeEntry
+        {
+            public readonly string Label;
+            public readonly string ButtonLabel;
+            public readonly int Id;
+
+            public UpgradeEntry(int id, string label)
+            {
+                Id = id;
+                Label = label;
+                ButtonLabel = "+1 " + label;
+            }
+        }
+
+        private static readonly UpgradeEntry[] upgradeEntries =
+        {
+            new UpgradeEntry(0, "Health"),
+            new UpgradeEntry(1, "Energy"),
+            new UpgradeEntry(2, "Extra Jump"),
+            new UpgradeEntry(3, "Map Player Count"),
+            new UpgradeEntry(4, "Tumble Launch"),
+            new UpgradeEntry(5, "Tumble Climb"),
+            new UpgradeEntry(6, "Death Head Battery"),
+            new UpgradeEntry(7, "Tumble Wings"),
+            new UpgradeEntry(8, "Sprint Speed"),
+            new UpgradeEntry(9, "Crouch Rest"),
+            new UpgradeEntry(10, "Grab Strength"),
+            new UpgradeEntry(11, "Throw Strength"),
+            new UpgradeEntry(12, "Grab Range")
+        };
+
+        // ============================================================
+        // LIFECYCLE
+        // ============================================================
+
+        // Logs once at startup which reflected game members no longer exist. Members that the
+        // code reads by name fail silently after a game update; this makes it visible at once.
+        private static void LogGameCompatReport()
+        {
+            try
+            {
+                System.Text.StringBuilder missing = new System.Text.StringBuilder();
+                Action<Type, string[]> check = (type, names) =>
+                {
+                    if (type == null) return;
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        if (InsightwareReflectionCache.MemberDeclaredWalk(type, names[i]) == null)
+                            missing.Append("\n  ").Append(type.Name).Append('.').Append(names[i]);
+                    }
+                };
+
+                check(typeof(EnemyParent), new[] { "Enemy", "enemyName" });
+                check(typeof(PlayerAvatar), new[] { "deadSet", "tumble", "playerName" });
+                check(typeof(FlashlightController), new[] { "baseIntensity" });
+                check(typeof(SpectateCamera), new[] { "headEnergy", "headEnergyEnough" });
+                check(typeof(MetaManager), new[] { "cosmeticAssets", "cosmeticTypeAssets", "cosmeticUnlocks", "cosmeticEquipped", "cosmeticHistory" });
+                check(typeof(RoundDirector), new[] { "extractionPointList" });
+                check(typeof(ValuableObject), new[] { "dollarValueCurrent", "dollarValueOriginal" });
+
+                if (missing.Length > 0)
+                    UnityEngine.Debug.LogWarning("[GameCompat] members not found (game update?):" + missing);
+                else
+                    UnityEngine.Debug.Log("[GameCompat] all reflected members found.");
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[GameCompat] check failed: " + ex.Message);
+            }
+        }
+
+        // A second copy of this component can exist even when it was loaded from
+        // another assembly: static Instance fields are not shared between DLLs.
+        // Keep the first active scene instance and prevent every other copy from
+        // running its own OnGUI pass.
+        private bool TryFindEarlierMainController(out MonoBehaviour existingController)
+        {
+            existingController = null;
+
+            MonoBehaviour[] allBehaviours = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+            int thisId = GetInstanceID();
+            string controllerTypeName = typeof(MainController).FullName;
+
+            for (int i = 0; i < allBehaviours.Length; i++)
+            {
+                MonoBehaviour candidate = allBehaviours[i];
+                if (candidate == null || candidate == this)
+                    continue;
+
+                Type candidateType = candidate.GetType();
+                if (candidateType == null || candidateType.FullName != controllerTypeName)
+                    continue;
+
+                GameObject candidateObject = candidate.gameObject;
+                if (candidateObject == null || !candidateObject.activeInHierarchy || !candidate.enabled)
+                    continue;
+
+                // Ignore prefab/assets outside a loaded scene.
+                if (!candidateObject.scene.IsValid())
+                    continue;
+
+                // Pick a stable winner independently of Awake invocation order.
+                if (candidate.GetInstanceID() < thisId)
+                {
+                    existingController = candidate;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void Awake()
+        {
+            if (Instance != null && Instance != this)
+            {
+                Debug.LogWarning(
+                    "[IW] Duplicate MainController disabled. ID: " + GetInstanceID()
+                );
+                enabled = false;
+                return;
+            }
+
+            MonoBehaviour existingController;
+            if (TryFindEarlierMainController(out existingController))
+            {
+                Debug.LogWarning(
+                    "[IW] Cross-assembly duplicate MainController disabled. ID: " +
+                    GetInstanceID() + "; existing ID: " + existingController.GetInstanceID() +
+                    "; existing assembly: " + existingController.GetType().Assembly.FullName
+                );
+                enabled = false;
+                return;
+            }
+
+            LogGameCompatReport();
+            Instance = this;
+            authorization = AutentifGIT.Attach(gameObject);
+            authorization.Initialize();
+            showMenu = false;
+            menuTargetVisible = false;
+            Anim.Reset();
+            Anim.SetMenuTarget(false);
+            activeTab = TAB_SELF;
+
+            // Saved colour scheme and sidebar collapse state (SidebarRail.cs).
+            UIThemeStyleRender.LoadSavedScheme();
+            LoadRailPref();
+            featureTickTimer = 0f;
+            hostRefreshTimer = 0f;
+            playerRefreshTimer = 0f;
+            enemyCatalogTimer = 0f;
+            levelCatalogTimer = 0f;
+            extractionAutoTimer = 0f;
+
+            InitializeNoclipPatches();
+        }
+
+        private void Update()
+        {
+            float dt = Time.unscaledDeltaTime;
+            Anim.Tick(dt);
+            ExtrasTick(dt);
+
+
+            if (!menuTargetVisible && showMenu)
+            {
+                // Use a dedicated, short closing timer instead of the slower
+                // general-purpose menu tween from Anim.cs.
+                menuCloseProgress = Mathf.MoveTowards(
+                    menuCloseProgress,
+                    0f,
+                    dt / MenuCloseDuration
+                );
+
+                if (menuCloseProgress <= 0.001f)
+                {
+                    showMenu = false;
+                    UIThemeStyleRender.NotifyWindowClosed();
+                    RestoreCursorState();
+                }
+            }
+
+            if (HotkeyAllowed(bindMenuKey) && Input.GetKeyDown(bindMenuKey))
+            {
+                SetMenuVisible(!menuTargetVisible);
+                return;
+            }
+
+            // Do not run menu-controlled features until the license is authorized.
+            if (authorization == null || !authorization.IsAuthorized)
+            {
+                if (showMenu || menuTargetVisible)
+                    SetMenuVisible(false);
+
+                CleanupSpawnPreview();
+
+                // Revocation must stop all active and Harmony-driven features, not just hide the menu.
+                DisableLicensedFeatures();
+                DisableNoclip(false);
+                RestoreContinuousFeatures();
+                espMonsters = false;
+                espItems = false;
+                espPlayers = false;
+                espExtractionPoints = false;
+                espTruck = false;
+                espCosmeticBoxes = false;
+                return;
+            }
+
+            if (showMenu && activeTab == TAB_SPAWN)
+                UpdateSpawnPreview(dt);
+            else if (spawnPreviewRoot != null || spawnPreviewCamera != null || spawnPreviewTexture != null)
+                CleanupSpawnPreview();
+
+            NameSpoofTick();
+            MenuBrandTick();
+            LobbyForceStartTick();
+
+            if (HotkeyAllowed(bindNoclipKey) && Input.GetKeyDown(bindNoclipKey))
+                SetNoclipEnabled(!noclipEnabled);
+
+            if (noclipEnabled)
+                NoclipUpdate();
+
+            if (showMenu)
+            {
+                // The native cursor stays hidden while the menu is visible;
+                // DrawCustomCursor renders the replacement from Cursor.cs.
+                Cursor.visible = false;
+                Cursor.lockState = CursorLockMode.None;
+            }
+
+            RefreshLocalPlayer(false);
+            RefreshHostState(false);
+
+            if (espItems)
+            {
+                itemEspScanTimer -= Time.unscaledDeltaTime;
+
+                if (itemEspScanTimer <= 0f)
+                {
+                    itemEspScanTimer = 0.50f;
+                    RefreshItemEspTargets();
+                }
+            }
+            else if (itemEspTargets.Count > 0)
+            {
+                itemEspTargets.Clear();
+            }
+
+            if (espPlayers || playerChams ||
+                activeTab == TAB_OVERVIEW ||
+                activeTab == TAB_PLAYER ||
+                activeTab == TAB_ESP ||
+                activeTab == TAB_ECONOMY)
+            {
+                playerRefreshTimer -= Time.unscaledDeltaTime;
+
+                if (playerRefreshTimer <= 0f)
+                {
+                    playerRefreshTimer = 0.50f;
+                    RefreshPlayers();
+                }
+            }
+
+            if (showMenu && activeTab == TAB_SELF)
+            {
+                medkitRefreshTimer -= Time.unscaledDeltaTime;
+
+                if (medkitRefreshTimer <= 0f)
+                {
+                    medkitRefreshTimer = 0.75f;
+                    RefreshMedkitList();
+                }
+            }
+
+            if (activeTab == TAB_ENEMIES)
+            {
+                enemyCatalogTimer -= Time.unscaledDeltaTime;
+
+                if (enemyCatalogTimer <= 0f)
+                {
+                    enemyCatalogTimer = 1.0f;
+                    RefreshEnemySpawnCatalog();
+                }
+            }
+
+
+            if (activeTab == TAB_LEVEL)
+            {
+                levelCatalogTimer -= Time.unscaledDeltaTime;
+
+                if (levelCatalogTimer <= 0f)
+                {
+                    levelCatalogTimer = 1.5f;
+                    RefreshLevelCatalog();
+                }
+            }
+
+            if (autoDiscoverExtractionPoints || autoCompleteExtractionPoints)
+            {
+                extractionAutoTimer -= Time.unscaledDeltaTime;
+
+                if (extractionAutoTimer <= 0f)
+                {
+                    extractionAutoTimer = 2.0f;
+                    ProcessExtractionPoints();
+                }
+            }
+
+            bool continuous =
+                invincible ||
+                unlimitedGrabDistance ||
+                highStrength ||
+                noOverload ||
+                infiniteDeadHeadBattery ||
+                betterVision ||
+                customFov ||
+                playerChams ||
+                monsterChams ||
+                itemChams ||
+                flashlightIntensityEnabled ||
+                flashlightAngleEnabled ||
+                flashlightCrawl;
+
+            if (!continuous)
+            {
+                if (cameraStateCaptured)
+                    RestoreCameraState();
+
+                if (flashlightStates.Count > 0)
+                    CleanupFlashlights();
+
+                return;
+            }
+
+            featureTickTimer -= Time.unscaledDeltaTime;
+
+            if (featureTickTimer > 0f)
+                return;
+
+            featureTickTimer = 0.05f;
+
+            RefreshLocalPlayer(false);
+            RefreshHostState(false);
+            ApplyContinuousFeatures();
+        }
+
+        private void DisableLicensedFeatures()
+        {
+            // Clear feature flags read by Harmony patches. Without this, toggles
+            // that were enabled before revocation can keep running after the UI closes.
+            invincible = false;
+            infiniteStamina = false;
+            infiniteJumps = false;
+            noTumble = false;
+            noFallDamage = false;
+            walkSpeedMultiplier = 1f;
+            crouchSpeedMultiplier = 1f;
+            sprintSpeedMultiplier = 1f;
+            jumpForceMultiplier = 1f;
+            gravityMultiplier = 1f;
+
+            unlimitedGrabDistance = false;
+            highStrength = false;
+            noOverload = false;
+            enemyNoHoldTime = false;
+            enemyNoAggro = false;
+
+            espMonsters = false;
+            espPlayers = false;
+            espItems = false;
+            espExtractionPoints = false;
+            espTruck = false;
+            espCosmeticBoxes = false;
+            DisableWorldVisuals();
+            DisableLevelGeneration();
+            playerChams = false;
+            playerChamsThinOutline = false;
+            monsterChams = false;
+            monsterChamsThinOutline = false;
+            itemChams = false;
+
+            betterVision = false;
+            customFov = false;
+            infiniteDeadHeadBattery = false;
+            flashlightIntensityEnabled = false;
+            flashlightAngleEnabled = false;
+            flashlightCrawl = false;
+
+            valuableNoDamage = false;
+            valuablePriceMultiplier = 1f;
+            autoDiscoverExtractionPoints = false;
+            autoCompleteExtractionPoints = false;
+            maxWeaponBattery = false;
+            weaponLaser = false;
+            gunRapidFire = false;
+            gunExtraBullets = false;
+            gunSilentShots = false;
+            gunNoMisfire = false;
+            damageMultiplierEnabled = false;
+            freeShop = false;
+            shopBuyWithoutFunds = false;
+            mapFilterEnabled = false;
+
+            CleanupPlayerChams();
+            CleanupWorldChams();
+            if (cameraStateCaptured)
+                RestoreCameraState();
+            if (flashlightStates.Count > 0)
+                CleanupFlashlights();
+        }
+
+        private void LateUpdate()
+        {
+            if (noclipEnabled)
+                NoclipLateUpdate();
+
+            // The game camera can overwrite fieldOfView during its own Update/LateUpdate.
+            // Re-apply our camera settings immediately before rendering so the Overview
+            // FOV control remains effective every frame.
+            if (customFov || betterVision || playerChams || playerChamsThinOutline ||
+                monsterChams || monsterChamsThinOutline || itemChams)
+                ApplyCameraFeatures();
+
+            // Re-record chams after the game has animated characters this frame.
+            UpdatePlayerChams();
+            UpdateWorldChams();
+        }
+
+        private static string TranslateExpiryLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label))
+                return label;
+
+            // Translate known Russian license-expiry wording while preserving
+            // the actual date, duration, and values returned by authorization.
+            string[,] replacements =
+            {
+                { "Срок действия ключа", "Key validity" },
+                { "Действительность ключа", "Key validity" },
+                { "Ключ действителен до", "Key valid until" },
+                { "Ключ действителен", "Key valid" },
+                { "Действителен до", "Valid until" },
+                { "Действительна до", "Valid until" },
+                { "Истекает через", "Expires in" },
+                { "Осталось", "Remaining" },
+                { "Бессрочный", "Lifetime" },
+                { "бессрочный", "Lifetime" },
+                { "Неограниченно", "Unlimited" },
+                { "неограниченно", "Unlimited" },
+                { "дней", "days" },
+                { "Дней", "days" },
+                { "день", "day" },
+                { "День", "day" },
+                { "дня", "days" },
+                { "Дня", "days" },
+                { "часов", "hours" },
+                { "Часов", "hours" },
+                { "час", "hour" },
+                { "Час", "hour" },
+                { "минут", "minutes" },
+                { "Минут", "minutes" },
+                { "минуты", "minutes" },
+                { "Минуты", "minutes" },
+                { "минута", "minute" },
+                { "Минута", "minute" }
+            };
+
+            string translated = label;
+            for (int i = 0; i < replacements.GetLength(0); i++)
+                translated = translated.Replace(replacements[i, 0], replacements[i, 1]);
+
+            return translated;
+        }
+
+        private void OnGUI()
+        {
+            // This gate also covers duplicates created by a second assembly copy.
+            if (Instance != this)
+                return;
+
+            // A controller can be injected after another assembly's controller has
+            // completed Awake. Validate once on the first GUI event, then let the
+            // lowest instance ID own the single IMGUI window without per-frame scans.
+            if (!guiDuplicateScanDone)
+            {
+                guiDuplicateScanDone = true;
+                MonoBehaviour earlierController;
+                guiDuplicateFound = TryFindEarlierMainController(out earlierController);
+                if (guiDuplicateFound)
+                {
+                    Debug.LogWarning(
+                        "[IW] Duplicate MainController detected during OnGUI; this menu pass was suppressed. ID: " +
+                        GetInstanceID() + "; existing ID: " + earlierController.GetInstanceID() +
+                        "; assembly: " + earlierController.GetType().Assembly.FullName
+                    );
+                    enabled = false;
+                }
+            }
+
+            if (guiDuplicateFound)
+                return;
+
+            GUI.depth = -10000;
+            Event current = Event.current;
+
+            // Colour-scheme changes are applied here, before any style is touched in this event.
+            ApplyPendingTheme();
+
+            if (showMenu ||
+                espMonsters ||
+                espItems ||
+                espPlayers ||
+                espExtractionPoints ||
+                espTruck ||
+                espCosmeticBoxes)
+            {
+                EnsureStyles();
+            }
+
+            if (current != null && current.type == EventType.Repaint)
+            {
+                if (showWatermark)
+                    Watermarkss.DrawProfessionalWatermark(watermarkOpacity);
+
+                if (espMonsters)
+                {
+                    EnsureEspLabelStyle(false);
+
+                    if (espLabelStyle != null &&
+                        espLabelStyle.fontSize != espFontSize)
+                    {
+                        EnsureEspLabelStyle(true);
+                    }
+
+                    DrawMonsterEspOverlay();
+                }
+
+                if (espItems)
+                {
+                    EnsureEspItemLabelStyle(false);
+
+                    if (espItemLabelStyle != null &&
+                        espItemLabelStyle.fontSize != espItemFontSize)
+                    {
+                        EnsureEspItemLabelStyle(true);
+                    }
+
+                    DrawItemEspOverlay();
+                }
+
+                if (espPlayers)
+                    DrawPlayerEspOverlay();
+
+                if (espExtractionPoints)
+                    DrawExtractionEspOverlay();
+
+                if (espTruck)
+                    DrawTruckEspOverlay();
+
+                if (espCosmeticBoxes)
+                    DrawCosmeticBoxEspOverlay();
+
+                DrawVisualWorldOverlay();
+            }
+
+            if (!showMenu)
+            {
+                DrawToasts();
+                return;
+            }
+
+            Rect targetRect = mainWindowRect;
+            float progress = Mathf.Clamp01(
+                menuTargetVisible ? Anim.MenuProgress : menuCloseProgress
+            );
+            float ease = Anim.EaseOutCubic(progress);
+
+            Rect animatedRect = targetRect;
+            // Keep the existing entrance motion; closing fades quickly in place.
+            animatedRect.x += menuTargetVisible ? Mathf.Lerp(-10f, 0f, ease) : 0f;
+            animatedRect.y += menuTargetVisible ? Mathf.Lerp(16f, 0f, ease) : 0f;
+
+            float alpha = menuTargetVisible ? ease : progress;
+            Color previousGuiColor = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, menuOpacity * alpha);
+
+            animatedRect = GUI.Window(
+                4711,
+                animatedRect,
+                MainWindow,
+                GUIContent.none,
+                modernWindowStyle != null ? modernWindowStyle : UIThemeStyleRender.Window()
+            );
+
+            GUI.color = previousGuiColor;
+
+            // Preserve the user's dragged position while the animation only affects the visual pass.
+            if (Anim.MenuProgress > 0.999f)
+                mainWindowRect = animatedRect;
+
+            ClampWindowToScreen();
+
+            // Toasts stay above the menu; the custom cursor is the final overlay.
+            DrawToasts();
+            DrawCustomCursor();
+        }
+
+        private void OnDestroy()
+        {
+            FlushUiCfg();
+            DisableNoclip(false);
+            RestoreContinuousFeatures();
+
+            espMonsters = false;
+            espItems = false;
+            espPlayers = false;
+            espExtractionPoints = false;
+            espTruck = false;
+            espCosmeticBoxes = false;
+            VisualWorldRelease();
+            LevelGenerationRelease();
+
+            itemEspTargets.Clear();
+
+            RestoreCursorState();
+            CleanupSpawnPreview();
+            CleanupPlayerChams();
+            CleanupWorldChams();
+            CleanupFlashlights();
+            RestoreCameraState();
+            CleanupOwnedUiTextures();
+            MenuBrandRelease();
+
+            if (Instance == this)
+            {
+                Anim.Reset();
+                Instance = null;
+            }
+
+            UIThemeStyleRender.NotifyWindowClosed();
+        }
+
+        private void CleanupOwnedUiTextures()
+        {
+            // All textures in this list are created by MainController; shared
+            // textures owned by UIThemeStyleRender are intentionally not touched.
+            ReleaseOwnedTexture(ref windowBackground);
+            ReleaseOwnedTexture(ref panelBackground);
+            ReleaseOwnedTexture(ref panelHoverBackground);
+            ReleaseOwnedTexture(ref fieldBackground);
+            ReleaseOwnedTexture(ref fieldFocusBackground);
+            ReleaseOwnedTexture(ref buttonBackground);
+            ReleaseOwnedTexture(ref buttonHoverBackground);
+            ReleaseOwnedTexture(ref buttonActiveBackground);
+            ReleaseOwnedTexture(ref toggleBackground);
+            ReleaseOwnedTexture(ref toggleOnBackground);
+            ReleaseOwnedTexture(ref toggleTrackOffBackground);
+            ReleaseOwnedTexture(ref toggleTrackOnBackground);
+            ReleaseOwnedTexture(ref toggleThumbBackground);
+            ReleaseOwnedTexture(ref sliderTrack);
+            ReleaseOwnedTexture(ref sliderThumb);
+            ReleaseOwnedTexture(ref sliderThumbHover);
+            ReleaseOwnedTexture(ref sliderThumbActive);
+            ReleaseOwnedTexture(ref statusBackground);
+            ReleaseOwnedTexture(ref categorySelfIcon);
+            ReleaseOwnedTexture(ref categoryPlayersIcon);
+            ReleaseOwnedTexture(ref categoryVisualIcon);
+            ReleaseOwnedTexture(ref categoryWorldIcon);
+            ReleaseOwnedTexture(ref categoryMiscIcon);
+            ReleaseOwnedTexture(ref toggleThumbOnBackground);
+            ReleaseCustomCursor();
+            ReleaseThemeSurfaceExtras();
+            NavIcons.Release();
+            EspWorldIcons.Release();
+            ESPStyle.Release();
+            Watermarkss.WmReleaseResources();
+            medkitNameStyle = null;
+            medkitDetailStyle = null;
+            medkitHintStyle = null;
+
+            // selfCardBackground aliases panelBackground and must not be destroyed twice.
+            selfCardBackground = null;
+            stylesInitialized = false;
+        }
+
+        private void ReleaseOwnedTexture(ref Texture2D texture)
+        {
+            if (texture == null)
+                return;
+
+            // Nine-slice draw styles hold a reference to the texture; drop them first.
+            UIThemeStyleRender.ForgetNineSliceTexture(texture);
+
+            if (Application.isPlaying)
+                Destroy(texture);
+            else
+                DestroyImmediate(texture);
+
+            texture = null;
+        }
+
+        // ============================================================
+        // MAIN WINDOW / SIDEBAR
+        // ============================================================
+
+        // Brand wordmark: palette gradient letter by letter. Rich-text colour tags do not reliably
+        // follow GUI.color, so the fade alpha is baked into the tags (quantised, rebuilt rarely).
+        private string headerBrandRich;
+        private int headerBrandStep = -1;
+        private int headerBrandTheme = -1;
+
+        private string GetHeaderBrandRich(float alpha)
+        {
+            int step = Mathf.RoundToInt(Mathf.Clamp01(alpha) * 24f);
+            int theme = UIThemeStyleRender.ThemeVersion;
+
+            if (headerBrandRich != null && headerBrandStep == step && headerBrandTheme == theme)
+                return headerBrandRich;
+
+            const string brand = "INSIGHTWARE";
+            UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(brand.Length * 26);
+
+            for (int i = 0; i < brand.Length; i++)
+            {
+                float t = brand.Length > 1 ? i / (float)(brand.Length - 1) : 0f;
+                Color c = Color.Lerp(pal.BrandFrom, pal.BrandTo, t);
+                c.a = step / 24f;
+                sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(c)).Append('>')
+                  .Append(brand[i]).Append("</color>");
+            }
+
+            headerBrandRich = sb.ToString();
+            headerBrandStep = step;
+            headerBrandTheme = theme;
+            return headerBrandRich;
+        }
+
+        private void MainWindow(int id)
+        {
+            EnsureStyles();
+
+            float width = mainWindowRect.width;
+            float height = mainWindowRect.height;
+            Color inheritedWindowColor = GUI.color;
+            float inheritedWindowAlpha = Mathf.Clamp01(inheritedWindowColor.a);
+            Color inheritedUiTint = new Color(1f, 1f, 1f, inheritedWindowAlpha);
+
+            // Window surface: rounded, 9-sliced, tinted by the active colour scheme. The
+            // GUI.Window style background is disabled, so Menu Opacity controls this surface.
+            if (windowBackground != null)
+            {
+                float surfaceAlpha = Mathf.Clamp01(menuOpacity / 0.96f) * inheritedWindowAlpha;
+                GUI.color = new Color(1f, 1f, 1f, surfaceAlpha);
+                DrawRoundedSurface(new Rect(0f, 0f, width, height), windowBackground);
+            }
+
+            GUI.color = inheritedUiTint;
+
+            UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
+
+            // Header: brand tile, gradient wordmark and an unobtrusive license chip.
+            if (panelBackground != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.78f * inheritedWindowAlpha);
+                DrawRoundedSurface(new Rect(14f, 8f, 32f, 30f), panelBackground);
+                GUI.color = inheritedUiTint;
+            }
+
+            ProductBrandStyle.DrawIcon(
+                new Rect(18f, 10f, 24f, 24f),
+                "IW",
+                UIThemeStyleRender.TextHeader
+            );
+
+            GUI.color = Color.white;
+            GUI.Label(
+                new Rect(53f, 7f, 235f, 20f),
+                GetHeaderBrandRich(inheritedWindowAlpha),
+                brandStyle
+            );
+            GUI.color = inheritedUiTint;
+
+            GUI.Label(
+                new Rect(54f, 25f, 300f, 12f),
+                "R.E.P.O.",
+                sectionStyle
+            );
+
+            if (authorization != null && authorization.IsAuthorized)
+            {
+                Rect expiryChip = new Rect(width - 303f, 9f, 285f, 27f);
+                Color previousExpiryColor = GUI.color;
+
+                if (statusBackground != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0.72f * inheritedWindowAlpha);
+                    DrawRoundedSurface(expiryChip, statusBackground);
+                }
+
+                GUI.color = new Color(1f, 1f, 1f, 0.86f * inheritedWindowAlpha);
+                GUI.Label(
+                    new Rect(expiryChip.x + 12f, expiryChip.y + 1f, expiryChip.width - 20f, expiryChip.height - 2f),
+                    TranslateExpiryLabel(authorization.GetExpiryLabel()),
+                    expiryStyle != null ? expiryStyle : keyStyle
+                );
+
+                GUI.color = previousExpiryColor;
+            }
+
+            DrawDivider(new Rect(16f, 43f, width - 32f, 1f));
+
+            // Static accent rail under the brand: quiet, follows the scheme accent.
+            GUI.color = new Color(pal.Accent.r, pal.Accent.g, pal.Accent.b, 0.72f * inheritedWindowAlpha);
+            GUI.DrawTexture(
+                new Rect(16f, 42f, 76f, 2f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true
+            );
+            GUI.color = inheritedUiTint;
+
+            // Collapsible navigation rail (SidebarRail.cs): its width is animated by Anim.Rail().
+            float sidebarX = 16f;
+            float sidebarW = DrawNavigationRail(height, inheritedWindowAlpha);
+            GUI.color = inheritedUiTint;
+
+            float contentX = sidebarX + sidebarW + 18f;
+            float contentY = 56f;
+            float contentW = Mathf.Max(300f, width - contentX - 18f);
+
+            Rect contentArea = new Rect(
+                contentX,
+                contentY,
+                contentW,
+                height - 72f
+            );
+
+            float contentHeight = GetContentHeight(activeTab, contentArea.width);
+            bool needsVerticalScroll = contentHeight > contentArea.height;
+
+            float pageWidth = Mathf.Max(
+                1f,
+                contentArea.width - (needsVerticalScroll ? 8f : 0f)
+            );
+
+            float scrollContentHeight = Mathf.Max(
+                contentHeight,
+                contentArea.height
+            );
+
+            UIThemeStyleRender.BeginRectScrollView(
+                contentArea,
+                ref contentScroll,
+                new Rect(0f, 0f, pageWidth, scrollContentHeight),
+                false,
+                needsVerticalScroll
+            );
+
+            float tabEase = Anim.EaseOutCubic(Anim.TabProgress);
+            float tabOffset = Mathf.Lerp(10f, 0f, tabEase);
+
+            Color previousContentColor = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Lerp(0.86f, 1f, tabEase));
+
+            GUI.BeginGroup(new Rect(0f, tabOffset, pageWidth, contentHeight + 12f));
+            Rect page = new Rect(0f, 0f, pageWidth, contentHeight);
+
+            // Visible slice of the page (page coordinates) so long tabs can skip off-screen work.
+            contentViewTop = contentScroll.y - 80f;
+            contentViewBottom = contentScroll.y + contentArea.height + 80f;
+
+            long perfDraw = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            try
+            {
+                switch (activeTab)
+                {
+                    case TAB_SELF: DrawSelfTab(page); break;
+                    case TAB_UPGRADES: DrawUpgradesTab(page); break;
+                    case TAB_MOVEMENT: DrawMovementTab(page); break;
+                    case TAB_PLAYER: DrawPlayerTab(page); break;
+                    case TAB_SPOOFING: DrawSpoofingTab(page); break;
+                    case TAB_LOBBY: DrawLobbyTab(page); break;
+                    case TAB_ESP: DrawEspTab(page); break;
+                    case TAB_OVERVIEW: DrawOverviewTab(page); break;
+                    case TAB_SPAWN: DrawSpawnTab(page); break;
+                    case TAB_ENEMIES: DrawEnemiesTab(page); break;
+                    case TAB_ECONOMY: DrawEconomyTab(page); break;
+                    case TAB_COLLECTORS: DrawCollectorsTab(page); break;
+                    case TAB_LEVEL: DrawLevelTab(page); break;
+                    case TAB_COSMETICS: DrawCosmeticsTab(page); break;
+                    case TAB_SETTINGS: DrawSettingsTab(page); break;
+                }
+            }
+            finally
+            {
+                GUI.EndGroup();
+                GUI.color = previousContentColor;
+                GUI.EndScrollView();
+            }
+
+            // Perf probe: always report very slow frames, and report any slow draw during
+            // the first frames after a tab switch.
+            PerfLog("draw tab " + activeTab, perfDraw, perfWatchFrames > 0 && perfWatchTab == activeTab ? 12.0 : 60.0);
+            if (perfWatchFrames > 0 && Event.current != null && Event.current.type == EventType.Repaint)
+                perfWatchFrames--;
+
+            // Rail tooltip (collapsed mode) is drawn last so it sits above the page content.
+            GUI.color = inheritedUiTint;
+            DrawRailTooltip();
+            GUI.color = inheritedWindowColor;
+
+            GUI.DragWindow(new Rect(0f, 0f, width, 43f));
+        }
+
+        // ------------------------------------------------------------
+        // Perf probe (writes "[Perf] ..." lines to the Unity/BepInEx log)
+        // ------------------------------------------------------------
+
+        private float contentViewTop;
+        private float contentViewBottom;
+        private int perfWatchTab = -1;
+        private int perfWatchFrames;
+        private float perfLastLogTime = -10f;
+
+        private void PerfLog(string label, long startTimestamp, double thresholdMs)
+        {
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - startTimestamp) * 1000.0 /
+                        System.Diagnostics.Stopwatch.Frequency;
+            if (ms < thresholdMs)
+                return;
+
+            // Do not flood the log: at most ~4 lines per second.
+            if (Time.realtimeSinceStartup - perfLastLogTime < 0.25f)
+                return;
+            perfLastLogTime = Time.realtimeSinceStartup;
+
+            UnityEngine.Debug.LogWarning("[Perf] " + label + ": " + ms.ToString("0.0") + " ms");
+        }
+
+        private Texture2D GetCategoryIcon(string category)
+        {
+            switch (category)
+            {
+                case "SELF": return categorySelfIcon;
+                case "LOBBY": return categoryPlayersIcon;
+                case "VISUAL": return categoryVisualIcon;
+                case "WORLD": return categoryWorldIcon;
+                case "MISC": return categoryMiscIcon;
+                default: return null;
+            }
+        }
+
+        private Texture2D CreateCategoryIconTexture(int kind)
+        {
+            // Detailed duotone vector icons (64px, anti-aliased, mipmapped).
+            // 0 SELF, 1 PLAYERS, 2 VISUAL, 3 WORLD, 4 MISC - same mapping as before.
+            return global::Insightware.Styles.InsightwareIconFactory.Create(kind, 64);
+        }
+
+        private float GetContentHeight(int tab, float width)
+        {
+            switch (tab)
+            {
+                case TAB_SELF:
+                    return 560f;
+
+                case TAB_UPGRADES:
+                    return GetUpgradesContentHeight(width);
+
+                case TAB_MOVEMENT:
+                    return 430f;
+
+                case TAB_PLAYER:
+                    return 460f;
+
+                case TAB_SPOOFING:
+                    return GetSpoofingContentHeight();
+
+                case TAB_LOBBY:
+                    return GetLobbyContentHeight();
+
+                case TAB_ENEMIES:
+                    {
+                        const int columns = 3;
+                        const float buttonHeight = 24f;
+                        const float rowGap = 5f;
+
+                        int count = enemySpawnEntries.Count;
+
+                        int rows = Mathf.Max(
+                            1,
+                            Mathf.CeilToInt(
+                                Mathf.Max(1, count) /
+                                (float)columns
+                            )
+                        );
+
+                        float spawnHeight =
+                            30f +
+                            35f +
+                            rows *
+                            (buttonHeight + rowGap) +
+                            8f;
+
+                        return
+                            49f +
+                            118f +
+                            8f +
+                            spawnHeight +
+                            8f +
+                            45f;
+                    }
+
+                case TAB_ESP:
+                    return GetEspTabContentHeight();
+
+                case TAB_OVERVIEW:
+                    return 400f + 12f + EspWorldVisualCardHeight;
+
+                case TAB_COLLECTORS:
+                    return 620f;
+
+                case TAB_COSMETICS:
+                    RefreshCosmeticCatalogIfNeeded();
+                    return GetCosmeticsContentHeight();
+
+                case TAB_SETTINGS:
+                    return 57f + SettingsInterfaceCardHeight + SettingsExtrasHeight + 10f + 28f + 39f;
+
+                case TAB_SPAWN:
+                    return 535f;
+
+                case TAB_ECONOMY:
+                    return 640f;
+
+                case TAB_LEVEL:
+                    // Progress, moon, map, selector and the item tools merged in from World.
+                    return 760f + LevelGenCardHeight + 12f + LevelRunCardHeight + 12f;
+
+                default:
+                    return 430f;
+            }
+        }
+
+        private void DrawPageHeader(
+            Rect area,
+            string title,
+            string subtitle)
+        {
+            GUI.Label(
+                new Rect(area.x, area.y, area.width - 10f, 24f),
+                title.ToUpperInvariant(),
+                UIThemeStyleRender.Header
+            );
+
+            GUI.Label(
+                new Rect(area.x, area.y + 25f, area.width - 10f, 18f),
+                subtitle,
+                bodyStyle
+            );
+
+            DrawDivider(new Rect(area.x, area.y + 45f, area.width, 1f));
+        }
+
+        // ============================================================
+        // SELF TAB
+        // ============================================================
+
+        private void DrawSelfTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Self",
+                "Local player: stats, grabbing, medkits, and weapons."
+            );
+
+            const float gap = 12f;
+
+            float cardTop = area.y + 49f;
+
+            float columnWidth =
+                (area.width - gap) * 0.5f;
+
+            // STATS
+            Rect statsCard = new Rect(
+                area.x,
+                cardTop,
+                columnWidth,
+                132f
+            );
+
+            DrawCard(statsCard, "STATS");
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 35f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "Immortality",
+                ref invincible
+            );
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 58f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "Infinite Stamina",
+                ref infiniteStamina
+            );
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 81f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "No Fall Damage",
+                ref noFallDamage
+            );
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 104f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "No Tumble",
+                ref noTumble
+            );
+
+            // GRAB
+            Rect grabCard = new Rect(
+                area.x + columnWidth + gap,
+                cardTop,
+                columnWidth,
+                132f
+            );
+
+            DrawCard(grabCard, "GRAB");
+
+            DrawToggle(
+                new Rect(
+                    grabCard.x + 12f,
+                    grabCard.y + 35f,
+                    grabCard.width - 24f,
+                    20f
+                ),
+                "High Strength",
+                ref highStrength
+            );
+
+            DrawToggle(
+                new Rect(
+                    grabCard.x + 12f,
+                    grabCard.y + 58f,
+                    grabCard.width - 24f,
+                    20f
+                ),
+                "Unlimited Range",
+                ref unlimitedGrabDistance
+            );
+
+            DrawToggle(
+                new Rect(
+                    grabCard.x + 12f,
+                    grabCard.y + 81f,
+                    grabCard.width - 24f,
+                    20f
+                ),
+                "No Overload",
+                ref noOverload
+            );
+
+            DrawRestrictionNote(
+                new Rect(grabCard.x + 12f, grabCard.y + 105f, grabCard.width - 24f, 12f),
+                "High Strength: host / solo only."
+            );
+
+            // SECOND ROW
+            float secondRowY = cardTop + 144f;
+
+            // MEDKITS — picker list; the use button is disabled when none exist.
+            Rect medkitCard = new Rect(
+                area.x,
+                secondRowY,
+                columnWidth,
+                304f
+            );
+
+            DrawMedkitCard(medkitCard);
+
+            // WEAPONS
+            Rect weaponCard = new Rect(
+                area.x + columnWidth + gap,
+                secondRowY,
+                columnWidth,
+                304f
+            );
+
+            DrawCard(weaponCard, "WEAPONS");
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 35f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Max Battery",
+                ref maxWeaponBattery
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 58f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Laser Sight",
+                ref weaponLaser
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 81f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Damage Multiplier",
+                ref damageMultiplierEnabled
+            );
+
+            Rect damageInner = new Rect(
+                weaponCard.x + 12f,
+                weaponCard.y + 106f,
+                weaponCard.width - 24f,
+                22f
+            );
+
+            DrawSlider(
+                damageInner,
+                0f,
+                "Damage x",
+                ref damageMultiplierValue,
+                0.5f,
+                10f,
+                "0.0x"
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 134f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Rapid Fire",
+                ref gunRapidFire
+            );
+
+            DrawSlider(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 158f,
+                    weaponCard.width - 24f,
+                    22f
+                ),
+                0f,
+                "Cooldown",
+                ref gunRapidFireCooldown,
+                0.05f,
+                1f,
+                "0.00s"
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 184f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Extra Bullets",
+                ref gunExtraBullets
+            );
+
+            DrawSliderInt(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 208f,
+                    weaponCard.width - 24f,
+                    22f
+                ),
+                0f,
+                "Bullets",
+                ref gunBulletCount,
+                1,
+                10
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 234f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "Silent Shots",
+                ref gunSilentShots
+            );
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 257f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "No Misfire",
+                ref gunNoMisfire
+            );
+
+            DrawCardDescription(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 280f,
+                    weaponCard.width - 24f,
+                    18f
+                ),
+                "Gun tweaks work only for host / solo."
+            );
+
+            float statusY = secondRowY - area.y + 304f + 8f;
+            DrawStatus(area, statusY);
+        }
+
+        // ============================================================
+        // MEDKIT PICKER
+        // ============================================================
+
+        private const float MedkitRowHeight = 26f;
+        private const float MedkitRowGap = 3f;
+        private const float MedkitListHeight = 128f;
+
+        private void DrawMedkitCard(Rect card)
+        {
+            DrawCard(card, "MEDKITS");
+
+            if (medkitNameStyle == null)
+            {
+                medkitNameStyle = new GUIStyle(bodyStyle);
+                medkitNameStyle.alignment = TextAnchor.MiddleLeft;
+                medkitNameStyle.wordWrap = false;
+                medkitNameStyle.clipping = TextClipping.Clip;
+            }
+
+            if (medkitDetailStyle == null)
+            {
+                medkitDetailStyle = new GUIStyle(featureStatusStyle ?? bodyStyle);
+                medkitDetailStyle.alignment = TextAnchor.MiddleRight;
+                medkitDetailStyle.wordWrap = false;
+                medkitDetailStyle.clipping = TextClipping.Clip;
+            }
+
+            if (medkitHintStyle == null)
+            {
+                medkitHintStyle = new GUIStyle(medkitDetailStyle);
+                medkitHintStyle.alignment = TextAnchor.MiddleCenter;
+            }
+
+            int count = medkitEntries.Count;
+            bool hasMedkits = count > 0;
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 34f, card.width - 24f, 16f),
+                hasMedkits ? "Available medkits: " + count : "No medkits available",
+                featureStatusStyle ?? bodyStyle
+            );
+
+            // List well.
+            Rect listArea = new Rect(card.x + 12f, card.y + 54f, card.width - 24f, MedkitListHeight);
+            Color previous = GUI.color;
+            GUI.color = new Color(0.05f, 0.06f, 0.08f, 0.78f);
+            GUI.DrawTexture(listArea, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            GUI.color = previous;
+            DrawCardDivider(new Rect(listArea.x, listArea.y, listArea.width, 1f));
+            DrawCardDivider(new Rect(listArea.x, listArea.yMax - 1f, listArea.width, 1f));
+
+            MedkitEntry selectedEntry = null;
+
+            if (!hasMedkits)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.45f);
+                GUI.Label(listArea, "Nothing to use right now.\nMedkits found in the level will appear here.",
+                    medkitHintStyle);
+                GUI.color = previous;
+            }
+            else
+            {
+                float contentHeight = count * (MedkitRowHeight + MedkitRowGap);
+                bool needsScroll = contentHeight > listArea.height;
+                float innerWidth = listArea.width - (needsScroll ? 16f : 0f);
+
+                medkitListScroll = GUI.BeginScrollView(
+                    listArea,
+                    medkitListScroll,
+                    new Rect(0f, 0f, innerWidth, contentHeight),
+                    false,
+                    needsScroll
+                );
+
+                Event current = Event.current;
+
+                for (int i = 0; i < count; i++)
+                {
+                    MedkitEntry entry = medkitEntries[i];
+                    if (entry == null || entry.Pack == null)
+                        continue;
+
+                    bool selected = entry.Pack == selectedMedkit;
+                    if (selected)
+                        selectedEntry = entry;
+
+                    Rect row = new Rect(
+                        0f,
+                        i * (MedkitRowHeight + MedkitRowGap) + 1f,
+                        innerWidth,
+                        MedkitRowHeight
+                    );
+
+                    bool hover = current != null && row.Contains(current.mousePosition);
+
+                    if (current != null && current.type == EventType.MouseDown &&
+                        current.button == 0 && hover)
+                    {
+                        selectedMedkit = entry.Pack;
+                        selected = true;
+                        selectedEntry = entry;
+                        current.Use();
+                    }
+
+                    if (current != null && current.type == EventType.Repaint)
+                    {
+                        Color accent = UIThemeStyleRender.Accent;
+
+                        if (selected || hover)
+                        {
+                            GUI.color = new Color(
+                                accent.r, accent.g, accent.b, selected ? 0.20f : 0.08f);
+                            GUI.DrawTexture(row, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                        }
+
+                        if (selected)
+                        {
+                            GUI.color = new Color(accent.r, accent.g, accent.b, 0.95f);
+                            GUI.DrawTexture(
+                                new Rect(row.x, row.y, 3f, row.height),
+                                Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                        }
+
+                        // Medkit glyph: dark tile with a green cross.
+                        Rect tile = new Rect(row.x + 9f, row.y + 5f, 16f, 16f);
+                        GUI.color = new Color(0.10f, 0.22f, 0.15f, 1f);
+                        GUI.DrawTexture(tile, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                        GUI.color = new Color(0.36f, 0.88f, 0.52f, 1f);
+                        GUI.DrawTexture(new Rect(tile.x + 3f, tile.y + 6.5f, 10f, 3f),
+                            Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                        GUI.DrawTexture(new Rect(tile.x + 6.5f, tile.y + 3f, 3f, 10f),
+                            Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+                        GUI.color = Color.white;
+
+                        string detail =
+                            (entry.HealAmount > 0.5f
+                                ? "+" + Mathf.RoundToInt(entry.HealAmount) + " HP  •  "
+                                : string.Empty) +
+                            Mathf.RoundToInt(entry.Distance) + "m";
+
+                        GUI.Label(
+                            new Rect(row.x + 32f, row.y, row.width - 130f, row.height),
+                            entry.Name,
+                            medkitNameStyle);
+                        GUI.Label(
+                            new Rect(row.xMax - 100f, row.y, 94f, row.height),
+                            detail,
+                            medkitDetailStyle);
+                    }
+                }
+
+                GUI.EndScrollView();
+                GUI.color = previous;
+            }
+
+            // Selection caption.
+            string caption = selectedEntry != null
+                ? "Selected: " + selectedEntry.Name +
+                  (selectedEntry.HealAmount > 0.5f
+                      ? "  (+" + Mathf.RoundToInt(selectedEntry.HealAmount) + " HP)"
+                      : string.Empty)
+                : (hasMedkits ? "Select a medkit from the list." : "—");
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 186f, card.width - 24f, 16f),
+                caption,
+                featureStatusStyle ?? bodyStyle
+            );
+
+            bool canUse = hasMedkits && selectedEntry != null;
+
+            if (DrawActionButton(
+                new Rect(card.x + 12f, card.y + 206f, card.width - 24f, 25f),
+                hasMedkits ? "Use Selected Medkit" : "No Medkits Available",
+                UIThemeStyleRender.Accent,
+                canUse))
+            {
+                UseSelectedMedkit();
+            }
+
+            if (DrawActionButton(
+                new Rect(card.x + 12f, card.y + 236f, card.width - 24f, 25f),
+                "Heal to maximum",
+                UIThemeStyleRender.Accent))
+            {
+                HealLocalPlayerToMax();
+            }
+
+            DrawCardDescription(
+                new Rect(card.x + 12f, card.y + 267f, card.width - 24f, 30f),
+                "Use Selected Medkit — consume the chosen medkit.\nHeal to maximum — restore HP to max."
+            );
+        }
+
+        // ============================================================
+        // UPGRADES TAB (full upgrade manager)
+        // ============================================================
+
+        private int GetAppliedUpgradeCount(int upgradeId)
+        {
+            try
+            {
+                StatsManager stats = StatsManager.instance;
+                if (stats == null)
+                    return 0;
+
+                RefreshLocalPlayer(false);
+                if (string.IsNullOrEmpty(localSteamId))
+                    return 0;
+
+                string upgradeName;
+                switch (upgradeId)
+                {
+                    case 0: upgradeName = "playerUpgradeHealth"; break;
+                    case 1: upgradeName = "playerUpgradeStamina"; break;
+                    case 2: upgradeName = "playerUpgradeExtraJump"; break;
+                    case 3: upgradeName = "playerUpgradeMapPlayerCount"; break;
+                    case 4: upgradeName = "playerUpgradeLaunch"; break;
+                    case 5: upgradeName = "playerUpgradeTumbleClimb"; break;
+                    case 6: upgradeName = "playerUpgradeDeathHeadBattery"; break;
+                    case 7: upgradeName = "playerUpgradeTumbleWings"; break;
+                    case 8: upgradeName = "playerUpgradeSpeed"; break;
+                    case 9: upgradeName = "playerUpgradeCrouchRest"; break;
+                    case 10: upgradeName = "playerUpgradeStrength"; break;
+                    case 11: upgradeName = "playerUpgradeThrow"; break;
+                    case 12: upgradeName = "playerUpgradeRange"; break;
+                    default: return 0;
+                }
+
+                Dictionary<string, int> upgrades = stats.FetchPlayerUpgrades(localSteamId);
+                if (upgrades == null)
+                    return 0;
+
+                int count;
+                return upgrades.TryGetValue(upgradeName, out count)
+                    ? Mathf.Max(0, count)
+                    : 0;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        // ============================================================
+        // MOVEMENT
+        // ============================================================
+
+        private void DrawMovementTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Movement",
+                "Speed, jumping, and physics."
+            );
+
+            float cardTop = area.y + 49f;
+
+            Rect moveCard = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                263f
+            );
+
+            DrawCard(moveCard, "MOVEMENT");
+
+            bool requestedNoclip = noclipEnabled;
+            DrawToggle(
+                new Rect(
+                    moveCard.x + 12f,
+                    moveCard.y + 35f,
+                    moveCard.width - 24f,
+                    20f
+                ),
+                NoclipToggleLabel,
+                ref requestedNoclip
+            );
+            if (requestedNoclip != noclipEnabled)
+                SetNoclipEnabled(requestedNoclip);
+
+            DrawToggle(
+                new Rect(
+                    moveCard.x + 12f,
+                    moveCard.y + 58f,
+                    moveCard.width - 24f,
+                    20f
+                ),
+                "Infinite Jumps",
+                ref infiniteJumps
+            );
+
+            Rect inner = new Rect(
+                moveCard.x + 12f,
+                moveCard.y + 84f,
+                moveCard.width - 24f,
+                174f
+            );
+
+            DrawSlider(inner, 0f, "Walking", ref walkSpeedMultiplier, 0.5f, 3f, "0.00x");
+            DrawSlider(inner, 26f, "Crawling", ref crouchSpeedMultiplier, 0.5f, 3f, "0.00x");
+            DrawSlider(inner, 52f, "Sprinting", ref sprintSpeedMultiplier, 0.5f, 3f, "0.00x");
+            DrawSlider(inner, 78f, "Jump Force", ref jumpForceMultiplier, 0.5f, 3f, "0.00x");
+            DrawSlider(inner, 104f, "Gravity", ref gravityMultiplier, 0.1f, 3f, "0.00x");
+            DrawSlider(inner, 130f, "Fly Speed", ref noclipSpeed, 2f, 35f, "0.0");
+
+            DrawCardDescription(
+                new Rect(inner.x, inner.y + 157f, inner.width, 14f),
+                "WASD: move  |  Space/Ctrl: up/down  |  Shift: boost"
+            );
+
+            float tumbleY = cardTop + 275f;
+
+            Rect tumbleCard = new Rect(
+                area.x,
+                tumbleY,
+                area.width,
+                78f
+            );
+
+            DrawCard(tumbleCard, "TUMBLE");
+
+            GUI.Label(
+                new Rect(
+                    tumbleCard.x + 12f,
+                    tumbleCard.y + 32f,
+                    tumbleCard.width - 24f,
+                    18f
+                ),
+                "Fall hotkey: G",
+                bodyStyle
+            );
+
+            if (DrawActionButton(
+                new Rect(
+                    tumbleCard.x + 12f,
+                    tumbleCard.y + 51f,
+                    tumbleCard.width - 24f,
+                    22f
+                ),
+                "Allow falling now (G)",
+                UIThemeStyleRender.Accent))
+            {
+                ApplyManualTumble();
+            }
+
+            float statusY = tumbleY - area.y + 78f + 8f;
+            DrawStatus(area, statusY);
+        }
+
+        // ============================================================
+        // PLAYER TAB — list of players with action buttons
+        // ============================================================
+
+        private void DrawPlayerTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Players",
+                "Player list and actions for each player."
+            );
+
+            float cardTop = area.y + 49f;
+            float cardHeight = Mathf.Max(
+                120f,
+                area.height - (cardTop - area.y) - 40f
+            );
+
+            Rect listCard = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                cardHeight
+            );
+
+            DrawCard(listCard, "PLAYER LIST");
+
+            if (playerEntries.Count == 0)
+            {
+                GUI.Label(
+                    new Rect(
+                        listCard.x + 12f,
+                        listCard.y + 51f,
+                        listCard.width - 24f,
+                        60f
+                    ),
+                    "No other players found.",
+                    bodyStyle
+                );
+
+                DrawStatus(area, listCard.yMax - area.y + 8f);
+                return;
+            }
+
+            DrawRestrictionNote(
+                new Rect(listCard.x + 12f, listCard.y + 31f, listCard.width - 24f, 13f),
+                "Heal / Revive / Kill: host or solo only. TP remains a local action."
+            );
+
+            float listTop = listCard.y + 47f;
+            float listW = listCard.width - 24f;
+            float listH = listCard.height - 57f;
+
+            Rect listArea = new Rect(
+                listCard.x + 12f,
+                listTop,
+                listW,
+                listH
+            );
+
+            const float rowHeight = 30f;
+            const float rowGap = 6f;
+            const float btnW = 56f;
+            const float btnH = 22f;
+            const float btnGap = 4f;
+
+            float contentHeight =
+                playerEntries.Count *
+                (rowHeight + rowGap);
+
+            bool needsScroll = contentHeight > listH;
+
+            float innerWidth =
+                listW - (needsScroll ? 16f : 0f);
+
+            playerListScroll = GUI.BeginScrollView(
+                listArea,
+                playerListScroll,
+                new Rect(
+                    0f,
+                    0f,
+                    innerWidth,
+                    contentHeight
+                ),
+                false,
+                needsScroll
+            );
+
+            for (int i = 0; i < playerEntries.Count; i++)
+            {
+                PlayerAvatar player = playerEntries[i];
+                if (player == null)
+                    continue;
+
+                Rect row = new Rect(
+                    0f,
+                    i * (rowHeight + rowGap),
+                    innerWidth,
+                    rowHeight
+                );
+
+                Color prev = GUI.color;
+                GUI.color = new Color(
+                    0.13f,
+                    0.15f,
+                    0.18f,
+                    0.95f
+                );
+
+                GUI.DrawTexture(row, Texture2D.whiteTexture);
+                GUI.color = prev;
+
+                GUI.Label(
+                    new Rect(
+                        row.x + 8f,
+                        row.y,
+                        row.width -
+                        (btnW * 4f + btnGap * 3f) -
+                        16f,
+                        row.height
+                    ),
+                    GetPlayerDisplayName(player),
+                    bodyStyle
+                );
+
+                float by = row.y + (row.height - btnH) * 0.5f;
+                float bx = row.xMax - (btnW * 4f + btnGap * 3f);
+
+                if (DrawActionButton(
+                    new Rect(bx, by, btnW, btnH),
+                    "Heal",
+                    UIThemeStyleRender.Accent))
+                {
+                    HealPlayerDirect(player);
+                }
+
+                bx += btnW + btnGap;
+
+                if (DrawActionButton(
+                    new Rect(bx, by, btnW, btnH),
+                    "Revive",
+                    UIThemeStyleRender.Accent))
+                {
+                    RevivePlayerDirect(player);
+                }
+
+                bx += btnW + btnGap;
+
+                if (DrawActionButton(
+                    new Rect(bx, by, btnW, btnH),
+                    "Kill",
+                    UIThemeStyleRender.Accent))
+                {
+                    KillPlayerDirect(player);
+                }
+
+                bx += btnW + btnGap;
+
+                if (DrawActionButton(
+                    new Rect(bx, by, btnW, btnH),
+                    "TP",
+                    UIThemeStyleRender.Accent))
+                {
+                    TeleportToPlayerDirect(player);
+                }
+            }
+
+            GUI.EndScrollView();
+
+            DrawStatus(
+                area,
+                listCard.yMax - area.y + 8f
+            );
+        }
+
+        // ============================================================
+        // WORLD TAB (Item Tools only)
+        // ============================================================
+
+        // ============================================================
+        // COSMETICS TAB
+        // ============================================================
+
+        private void DrawCosmeticsTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Cosmetics",
+                "All player cosmetics, organized by in-game category and type."
+            );
+
+            RefreshCosmeticCatalogIfNeeded();
+
+            float cardTop = area.y + 49f;
+
+            // Compact actions row — existing functionality preserved.
+            Rect actions = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                34f
+            );
+
+            if (DrawActionButton(
+                new Rect(actions.x, actions.y, 142f, 26f),
+                "Unlock All",
+                UIThemeStyleRender.Accent))
+            {
+                UnlockAllCosmetics();
+                cosmeticCatalogTimer = 0f;
+            }
+
+            if (DrawActionButton(
+                new Rect(actions.x + 148f, actions.y, 142f, 26f),
+                "Reset Cosmetics",
+                UIThemeStyleRender.Accent))
+            {
+                ResetCosmetics();
+                cosmeticCatalogTimer = 0f;
+            }
+
+            GUI.Label(
+                new Rect(
+                    actions.x + 300f,
+                    actions.y,
+                    Mathf.Max(100f, actions.width - 300f),
+                    26f
+                ),
+                cosmeticCatalogEntries.Count + " / " + cosmeticAllCatalogEntries.Count + " items  |  " + GetCosmeticIconStatus(),
+                bodyStyle
+            );
+
+            // RARITY FILTER
+            float filterY = cardTop + 42f;
+            GUI.Label(
+                new Rect(area.x, filterY, 58f, 24f),
+                "RARITY",
+                sectionStyle
+            );
+
+            const float filterGap = 5f;
+            const float filterH = 24f;
+            float filterX = area.x + 64f;
+            float availableFilterW = Mathf.Max(120f, area.width - 64f);
+            float filterW = (availableFilterW - filterGap * 4f) / 5f;
+
+            for (int i = 0; i < cosmeticRarityFilterLabels.Length; i++)
+            {
+                float w = filterW;
+                if (i == cosmeticRarityFilterLabels.Length - 1)
+                {
+                    w = Mathf.Max(86f, area.xMax - filterX);
+                }
+
+                Rect filterRect = new Rect(filterX, filterY, w, filterH);
+                if (DrawActionButton(
+                    filterRect,
+                    cosmeticRarityFilterLabels[i],
+                    i == cosmeticRarityFilter ? UIThemeStyleRender.Accent : UIThemeStyleRender.TextMuted))
+                {
+                    if (cosmeticRarityFilter != i)
+                    {
+                        cosmeticRarityFilter = i;
+                        ApplyCosmeticRarityFilter();
+                        cosmeticCatalogTimer = 0.35f;
+                        cosmeticIconMissing.Clear();
+                    }
+                }
+
+                if (cosmeticRarityFilter == i)
+                {
+                    GUI.color = new Color(
+                        UIThemeStyleRender.Accent.r,
+                        UIThemeStyleRender.Accent.g,
+                        UIThemeStyleRender.Accent.b,
+                        0.90f
+                    );
+                    GUI.DrawTexture(
+                        new Rect(filterRect.x, filterRect.yMax - 2f, filterRect.width, 2f),
+                        Texture2D.whiteTexture,
+                        ScaleMode.StretchToFill,
+                        true
+                    );
+                    GUI.color = Color.white;
+                }
+
+                filterX += w + filterGap;
+                if (filterX >= area.xMax)
+                    break;
+            }
+
+            float y = filterY + filterH + 12f;
+
+            string[] categoryOrder =
+            {
+                "Head",
+                "Body",
+                "Arms",
+                "Legs",
+                "Other"
+            };
+
+            for (int c = 0; c < categoryOrder.Length; c++)
+            {
+                string category = categoryOrder[c];
+
+                if (!HasCosmeticCategory(category))
+                    continue;
+
+                float categoryHeight;
+                DrawCosmeticCategory(
+                    new Rect(area.x, y, area.width, 10f),
+                    category,
+                    out categoryHeight
+                );
+
+                y += categoryHeight + 14f;
+            }
+
+            if (cosmeticCatalogEntries.Count == 0)
+            {
+                GUI.Label(
+                    new Rect(area.x, y + 8f, area.width, 24f),
+                    cosmeticRarityFilter == 0
+                        ? "Cosmetics catalog has not been found yet."
+                        : "No cosmetics found for the selected rarity.",
+                    bodyStyle
+                );
+            }
+
+            DrawStatus(
+                area,
+                y - area.y + 8f
+            );
+
+            cosmeticCatalogTimer -= Time.unscaledDeltaTime;
+        }
+
+        private void RefreshCosmeticCatalogIfNeeded()
+        {
+            if (cosmeticCatalogTimer > 0f && cosmeticAllCatalogEntries.Count > 0)
+                return;
+
+            cosmeticCatalogTimer = 1.5f;
+
+            // The entries are static asset data. Rebuild (reflection over every asset + sort)
+            // only when the asset list size actually changed, not on a fixed timer.
+            if (cosmeticAllCatalogEntries.Count > 0)
+            {
+                MetaManager metaNow = MetaManager.instance;
+                IList currentAssets = metaNow != null
+                    ? ReadMemberObjectAny(metaNow, "cosmeticAssets", "cosmetics", "cosmeticAssetList") as IList
+                    : null;
+                if (currentAssets != null && currentAssets.Count == cosmeticCatalogBuiltAssetCount)
+                    return;
+            }
+
+            long perfCatalog = System.Diagnostics.Stopwatch.GetTimestamp();
+            RefreshCosmeticCatalog();
+            PerfLog("cosmetic catalog build (" + cosmeticAllCatalogEntries.Count + " entries)", perfCatalog, 5.0);
+        }
+
+        private void RefreshCosmeticCatalog()
+        {
+            cosmeticAllCatalogEntries.Clear();
+            cosmeticCatalogEntries.Clear();
+
+            MetaManager meta = MetaManager.instance;
+            if (meta == null)
+                return;
+
+            object assetsObject = ReadMemberObjectAny(meta, "cosmeticAssets", "cosmetics", "cosmeticAssetList");
+            IList assets = assetsObject as IList;
+            if (assets == null)
+            {
+                UnityEngine.Debug.LogWarning("[CosmeticCompat] MetaManager.cosmeticAssets not found - the game update renamed it.");
+                return;
+            }
+
+            IList typeAssets = ReadMemberObjectAny(meta, "cosmeticTypeAssets", "cosmeticTypes") as IList;
+            cosmeticCatalogBuiltAssetCount = assets.Count;
+
+            for (int i = 0; i < assets.Count; i++)
+            {
+                object asset = assets[i];
+                if (asset == null)
+                    continue;
+
+                string name = ReadMemberObjectAny(asset, "assetName", "displayName", "cosmeticName") as string;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    UnityEngine.Object unityObject = asset as UnityEngine.Object;
+                    name = unityObject != null ? unityObject.name : null;
+                }
+
+                if (string.IsNullOrWhiteSpace(name))
+                    name = "Cosmetic #" + i;
+
+                object typeValueObject = ReadMemberObjectAny(asset, "type", "cosmeticType");
+                int typeValue = GetEnumOrInt(typeValueObject);
+
+                string typeName = GetCosmeticTypeName(typeAssets, typeValue);
+                string category = GetCosmeticCategory(typeAssets, typeValue, typeName);
+
+                int rarity = GetEnumOrInt(ReadMemberObjectAny(asset, "rarity", "cosmeticRarity"));
+
+                cosmeticAllCatalogEntries.Add(new CosmeticCatalogEntry
+                {
+                    Id = i,
+                    Asset = asset,
+                    Name = CleanCosmeticLabel(name),
+                    Category = category,
+                    Type = string.IsNullOrWhiteSpace(typeName) ? "Cosmetic" : CleanCosmeticLabel(typeName),
+                    TypeValue = typeValue,
+                    Rarity = Mathf.Clamp(rarity, 0, 3)
+                });
+            }
+
+            cosmeticAllCatalogEntries.Sort(CompareCosmeticEntries);
+            ApplyCosmeticRarityFilter();
+
+            try { RunCosmeticCompatCheck(meta, assets, typeAssets); }
+            catch { }
+        }
+
+        private static object ReadMemberObjectAny(object instance, params string[] names)
+        {
+            if (instance == null || names == null)
+                return null;
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                object value = ReadMemberObject(instance, names[i]);
+                if (value != null)
+                {
+                    string text = value as string;
+                    if (text != null && string.IsNullOrWhiteSpace(text))
+                        continue;
+                    return value;
+                }
+            }
+
+            return null;
+        }
+
+        private void ApplyCosmeticRarityFilter()
+        {
+            cosmeticCatalogEntries.Clear();
+
+            if (cosmeticRarityFilter <= 0)
+            {
+                cosmeticCatalogEntries.AddRange(cosmeticAllCatalogEntries);
+                return;
+            }
+
+            int targetRarity = cosmeticRarityFilter - 1;
+            for (int i = 0; i < cosmeticAllCatalogEntries.Count; i++)
+            {
+                CosmeticCatalogEntry entry = cosmeticAllCatalogEntries[i];
+                if (entry == null || entry.Rarity != targetRarity)
+                    continue;
+
+                cosmeticCatalogEntries.Add(entry);
+            }
+        }
+
+        private static int CompareCosmeticEntries(CosmeticCatalogEntry a, CosmeticCatalogEntry b)
+        {
+            int categoryCompare = GetCosmeticCategoryOrder(a.Category).CompareTo(
+                GetCosmeticCategoryOrder(b.Category));
+            if (categoryCompare != 0)
+                return categoryCompare;
+
+            int typeCompare = string.Compare(a.Type, b.Type, StringComparison.OrdinalIgnoreCase);
+            if (typeCompare != 0)
+                return typeCompare;
+
+            int nameCompare = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            if (nameCompare != 0)
+                return nameCompare;
+
+            return a.Id.CompareTo(b.Id);
+        }
+
+        private static int GetCosmeticCategoryOrder(string category)
+        {
+            switch ((category ?? string.Empty).ToUpperInvariant())
+            {
+                case "HEAD": return 0;
+                case "BODY": return 1;
+                case "ARMS": return 2;
+                case "LEGS": return 3;
+                default: return 4;
+            }
+        }
+
+        private static string CleanCosmeticLabel(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return string.Empty;
+
+            value = value.Replace("_", " ").Replace("-", " ");
+            while (value.Contains("  "))
+                value = value.Replace("  ", " ");
+
+            return value.Trim();
+        }
+
+        private static int GetEnumOrInt(object value)
+        {
+            if (value == null)
+                return -1;
+
+            try
+            {
+                if (value.GetType().IsEnum)
+                    return Convert.ToInt32(value);
+
+                return Convert.ToInt32(value);
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private string GetCosmeticTypeName(IList typeAssets, int typeValue)
+        {
+            if (typeAssets == null)
+                return "";
+
+            for (int i = 0; i < typeAssets.Count; i++)
+            {
+                object typeAsset = typeAssets[i];
+                if (typeAsset == null)
+                    continue;
+
+                int candidate = GetEnumOrInt(ReadMemberObject(typeAsset, "type"));
+                if (candidate != typeValue)
+                    continue;
+
+                string typeName = ReadMemberString(typeAsset, "typeName");
+                if (!string.IsNullOrWhiteSpace(typeName))
+                    return typeName;
+
+                object localizedAsset = ReadMemberObject(typeAsset, "localizedName");
+                string localized = InvokeLocalizedString(localizedAsset);
+                if (!string.IsNullOrWhiteSpace(localized))
+                    return localized;
+
+                UnityEngine.Object unityObject = typeAsset as UnityEngine.Object;
+                return unityObject != null ? unityObject.name : "";
+            }
+
+            return "";
+        }
+
+        private string GetCosmeticCategory(IList typeAssets, int typeValue, string typeName)
+        {
+            if (typeAssets != null)
+            {
+                for (int i = 0; i < typeAssets.Count; i++)
+                {
+                    object typeAsset = typeAssets[i];
+                    if (typeAsset == null)
+                        continue;
+
+                    int candidate = GetEnumOrInt(ReadMemberObject(typeAsset, "type"));
+                    if (candidate != typeValue)
+                        continue;
+
+                    object categoryObject =
+                        ReadMemberObject(typeAsset, "category") ??
+                        ReadMemberObject(typeAsset, "cosmeticCategory");
+
+                    string category = NormalizeCosmeticCategory(categoryObject);
+                    if (!string.IsNullOrWhiteSpace(category))
+                        return category;
+                }
+            }
+
+            string fallback = NormalizeCosmeticCategory(typeName);
+            return string.IsNullOrWhiteSpace(fallback) ? "Other" : fallback;
+        }
+
+        private static string NormalizeCosmeticCategory(object value)
+        {
+            if (value == null)
+                return string.Empty;
+
+            string text = value.ToString().Trim();
+            if (text.Length == 0)
+                return string.Empty;
+
+            text = text.ToUpperInvariant();
+
+            if (text.Contains("HEAD")) return "Head";
+            if (text.Contains("BODY")) return "Body";
+            if (text.Contains("ARM")) return "Arms";
+            if (text.Contains("LEG")) return "Legs";
+
+            return string.Empty;
+        }
+
+        private static string InvokeLocalizedString(object localizedAsset)
+        {
+            if (localizedAsset == null)
+                return string.Empty;
+
+            try
+            {
+                MethodInfo method = FindMethod(localizedAsset.GetType(), "GetLocalizedString", 0);
+                if (method == null)
+                    return string.Empty;
+
+                object result = method.Invoke(localizedAsset, null);
+                return result as string ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private bool HasCosmeticCategory(string category)
+        {
+            for (int i = 0; i < cosmeticCatalogEntries.Count; i++)
+            {
+                if (string.Equals(
+                    cosmeticCatalogEntries[i].Category,
+                    category,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void DrawCosmeticCategory(Rect area, string category, out float totalHeight)
+        {
+            const float categoryHeaderHeight = 24f;
+            const float typeHeaderHeight = 19f;
+            const float cardWMin = 176f;
+            const float cardH = 166f;
+            const float gap = 12f;
+
+            float width = area.width;
+            int columns = Mathf.Clamp(
+                Mathf.FloorToInt((width + gap) / (cardWMin + gap)),
+                2,
+                3
+            );
+
+            float cardW = (width - gap * (columns - 1)) / columns;
+            float y = area.y;
+
+            Color previous = GUI.color;
+            GUI.color = new Color(
+                UIThemeStyleRender.TextHeader.r,
+                UIThemeStyleRender.TextHeader.g,
+                UIThemeStyleRender.TextHeader.b,
+                0.92f
+            );
+
+            GUI.Label(
+                new Rect(area.x, y, width, categoryHeaderHeight),
+                category.ToUpperInvariant(),
+                sectionStyle
+            );
+
+            DrawDivider(
+                new Rect(area.x + 70f, y + 10f, Mathf.Max(40f, width - 70f), 1f)
+            );
+
+            GUI.color = previous;
+            y += categoryHeaderHeight + 2f;
+
+            int categoryStart = 0;
+            while (categoryStart < cosmeticCatalogEntries.Count)
+            {
+                if (!string.Equals(
+                    cosmeticCatalogEntries[categoryStart].Category,
+                    category,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    categoryStart++;
+                    continue;
+                }
+
+                string type = cosmeticCatalogEntries[categoryStart].Type;
+                int typeEnd = categoryStart + 1;
+                while (typeEnd < cosmeticCatalogEntries.Count &&
+                       string.Equals(cosmeticCatalogEntries[typeEnd].Category, category, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(cosmeticCatalogEntries[typeEnd].Type, type, StringComparison.OrdinalIgnoreCase))
+                {
+                    typeEnd++;
+                }
+
+                GUI.Label(
+                    new Rect(area.x, y, width, typeHeaderHeight),
+                    type.ToUpperInvariant(),
+                    bodyStyle
+                );
+
+                y += typeHeaderHeight + 4f;
+
+                int count = typeEnd - categoryStart;
+                int rows = Mathf.CeilToInt(count / (float)columns);
+
+                for (int row = 0; row < rows; row++)
+                {
+                    int rowStart = categoryStart + row * columns;
+                    int rowCount = Mathf.Min(columns, typeEnd - rowStart);
+
+                    for (int column = 0; column < rowCount; column++)
+                    {
+                        int index = rowStart + column;
+                        Rect cardRect = new Rect(
+                            area.x + column * (cardW + gap),
+                            y,
+                            cardW,
+                            cardH
+                        );
+
+                        // Off-screen cards are skipped: drawing all (up to ~600) cards every
+                        // frame, each with disk icon loading, caused the long stall on open.
+                        if (cardRect.yMax >= contentViewTop && cardRect.y <= contentViewBottom)
+                            DrawCosmeticCard(cardRect, cosmeticCatalogEntries[index]);
+                    }
+
+                    y += cardH + gap;
+                }
+
+                categoryStart = typeEnd;
+            }
+
+            totalHeight = Mathf.Max(40f, y - area.y);
+        }
+
+        private void DrawCosmeticCard(Rect rect, CosmeticCatalogEntry entry)
+        {
+            Event e = Event.current;
+            bool hover = e != null && rect.Contains(e.mousePosition);
+
+            Color previous = GUI.color;
+            Texture2D background = hover && panelHoverBackground != null
+                ? panelHoverBackground
+                : panelBackground;
+
+            if (background != null)
+            {
+                GUI.color = Color.white;
+                DrawRoundedSurface(rect, background);
+            }
+
+            Rect imageRect = new Rect(
+                rect.x + 10f,
+                rect.y + 10f,
+                rect.width - 20f,
+                88f
+            );
+
+            DrawCosmeticImage(imageRect, entry);
+
+            GUI.Label(
+                new Rect(
+                    rect.x + 10f,
+                    rect.y + 104f,
+                    rect.width - 20f,
+                    17f
+                ),
+                entry.Name,
+                sidebarSelectedStyle
+            );
+
+            GUI.Label(
+                new Rect(
+                    rect.x + 10f,
+                    rect.y + 121f,
+                    rect.width - 20f,
+                    13f
+                ),
+                entry.Type,
+                bodyStyle
+            );
+
+            Color rarityColor = GetCosmeticRarityColor(entry.Rarity);
+            GUI.color = rarityColor;
+            GUI.DrawTexture(
+                new Rect(rect.x + 10f, rect.y + 138f, rect.width - 20f, 2f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true
+            );
+            GUI.color = Color.white;
+
+            bool unlocked = IsCosmeticUnlocked(entry.Id);
+            string buttonLabel = unlocked ? "Revoke" : "Grant";
+
+            if (DrawActionButton(
+                new Rect(
+                    rect.x + 10f,
+                    rect.y + 145f,
+                    rect.width - 20f,
+                    20f
+                ),
+                buttonLabel,
+                rarityColor))
+            {
+                SetCosmeticUnlocked(entry, !unlocked);
+            }
+
+            GUI.color = previous;
+        }
+
+        private static Rect FitRectKeepAspect(Rect bounds, float aspect)
+        {
+            if (aspect <= 0f || bounds.width <= 0f || bounds.height <= 0f)
+                return bounds;
+
+            float boundsAspect = bounds.width / bounds.height;
+            float width = bounds.width;
+            float height = bounds.height;
+
+            if (aspect > boundsAspect)
+                height = width / aspect;
+            else
+                width = height * aspect;
+
+            return new Rect(
+                bounds.x + (bounds.width - width) * 0.5f,
+                bounds.y + (bounds.height - height) * 0.5f,
+                width,
+                height);
+        }
+
+        private void DrawCosmeticImage(Rect rect, CosmeticCatalogEntry entry)
+        {
+            Texture2D icon = GetCosmeticCachedIcon(entry);
+            if (icon != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.94f);
+                GUI.DrawTexture(rect, icon, ScaleMode.ScaleToFit, true);
+                GUI.color = Color.white;
+                return;
+            }
+
+            // Icon straight from the cosmetic asset (any Sprite / Texture member, also nested).
+            CosmeticAssetImage image = ResolveCosmeticAssetImage(entry);
+            if (image.Sprite != null && image.Sprite.texture != null)
+            {
+                Sprite sprite = image.Sprite;
+                Rect uv = sprite.textureRect;
+                uv.x /= sprite.texture.width;
+                uv.y /= sprite.texture.height;
+                uv.width /= sprite.texture.width;
+                uv.height /= sprite.texture.height;
+
+                // Keep the sprite's own proportions inside the card (it used to be stretched
+                // over the full card width).
+                Rect pixels = sprite.textureRect;
+                float spriteAspect = pixels.height > 0f ? pixels.width / pixels.height : 1f;
+
+                GUI.color = new Color(1f, 1f, 1f, 0.90f);
+                GUI.DrawTextureWithTexCoords(FitRectKeepAspect(rect, spriteAspect), sprite.texture, uv, true);
+                GUI.color = Color.white;
+                return;
+            }
+
+            if (image.Texture != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.88f);
+                GUI.DrawTexture(rect, image.Texture, ScaleMode.ScaleToFit, true);
+                GUI.color = Color.white;
+                return;
+            }
+
+            Texture2D categoryIcon = GetCategoryIcon(entry.Category.ToUpperInvariant());
+            if (categoryIcon != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.18f);
+                GUI.DrawTexture(rect, categoryIcon, ScaleMode.ScaleToFit, true);
+            }
+
+            GUI.color = new Color(1f, 1f, 1f, 0.42f);
+            GUI.Label(
+                rect,
+                string.IsNullOrEmpty(entry.Name) ? "?" : entry.Name.Substring(0, 1).ToUpperInvariant(),
+                buttonStyle
+            );
+            GUI.color = Color.white;
+        }
+
+        // ------------------------------------------------------------
+        // COSMETIC ICONS
+        // The game renders cosmetic icons into <persistentDataPath>/Cache/Icons/Cosmetics.
+        // File names, sub-folders or the cache root can change with an update, and icons may
+        // appear later than the menu opens. So: the PNG folders are indexed by a normalised
+        // file name (search is recursive, several roots), a miss is retried every few seconds
+        // instead of being permanent, and the asset's own Sprite/Texture members are the
+        // second source. A startup report (RunCosmeticCompatCheck) logs what was found.
+        // ------------------------------------------------------------
+        private const float CosmeticIconRetryInterval = 6f;
+        private const float CosmeticIconIndexMinInterval = 15f;
+
+        private struct CosmeticAssetImage
+        {
+            public Sprite Sprite;
+            public Texture Texture;
+        }
+
+        private sealed class CosmeticMemberSet
+        {
+            public MemberInfo[] Images;
+            public MemberInfo[] Nested;
+        }
+
+        private readonly Dictionary<string, string> cosmeticIconIndex =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<int, CosmeticAssetImage> cosmeticAssetImageCache =
+            new Dictionary<int, CosmeticAssetImage>(64);
+        private readonly HashSet<int> cosmeticAssetImageMissing = new HashSet<int>();
+        private static readonly Dictionary<Type, CosmeticMemberSet> cosmeticMemberSets =
+            new Dictionary<Type, CosmeticMemberSet>();
+        private readonly Dictionary<int, byte> cosmeticIconSource = new Dictionary<int, byte>();
+        private readonly int[] cosmeticIconSourceCount = new int[3]; // 0 none, 1 disk, 2 asset
+
+        private bool cosmeticIconIndexBuilt;
+        private bool cosmeticIconIndexDirty;
+        private float cosmeticIconIndexAt = -100f;
+        private float cosmeticIconRetryAt;
+        private string cosmeticCompatSummary = string.Empty;
+        private int cosmeticCompatLoggedCount = -1;
+
+        private int cosmeticIconLoadFrame = -1;
+        private int cosmeticIconLoadsThisFrame;
+        private int cosmeticCatalogBuiltAssetCount = -1;
+
+        private void SetCosmeticIconSource(int id, byte source)
+        {
+            byte previous;
+            if (cosmeticIconSource.TryGetValue(id, out previous))
+            {
+                if (previous == source)
+                    return;
+                cosmeticIconSourceCount[previous]--;
+            }
+
+            cosmeticIconSource[id] = source;
+            cosmeticIconSourceCount[source]++;
+        }
+
+        private static string NormalizeCosmeticKey(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return string.Empty;
+
+            int clone = value.IndexOf("(Clone)", StringComparison.OrdinalIgnoreCase);
+            if (clone >= 0)
+                value = value.Substring(0, clone);
+
+            System.Text.StringBuilder builder = new System.Text.StringBuilder(value.Length);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (char.IsLetterOrDigit(c))
+                    builder.Append(char.ToLowerInvariant(c));
+            }
+
+            return builder.ToString();
+        }
+
+        private static string[] GetCosmeticIconRoots()
+        {
+            List<string> roots = new List<string>(3);
+            try
+            {
+                string persistent = Application.persistentDataPath;
+                if (!string.IsNullOrEmpty(persistent))
+                {
+                    roots.Add(Path.Combine(persistent, "Cache"));
+                    roots.Add(Path.Combine(persistent, "Icons"));
+                }
+
+                string temporary = Application.temporaryCachePath;
+                if (!string.IsNullOrEmpty(temporary))
+                    roots.Add(temporary);
+            }
+            catch { }
+
+            return roots.ToArray();
+        }
+
+        private void RebuildCosmeticIconIndex()
+        {
+            cosmeticIconIndex.Clear();
+            cosmeticIconIndexBuilt = true;
+            cosmeticIconIndexDirty = false;
+            cosmeticIconIndexAt = Time.unscaledTime;
+
+            string[] roots = GetCosmeticIconRoots();
+            int total = 0;
+
+            for (int r = 0; r < roots.Length; r++)
+            {
+                try
+                {
+                    if (!Directory.Exists(roots[r]))
+                        continue;
+
+                    List<string> files = new List<string>();
+                    string[] patterns = { "*.png", "*.jpg", "*.jpeg" };
+                    for (int p = 0; p < patterns.Length; p++)
+                        files.AddRange(Directory.GetFiles(roots[r], patterns[p], SearchOption.AllDirectories));
+
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        if (++total > 8000)
+                            return;
+
+                        string file = files[i];
+                        bool inCosmeticFolder = file.IndexOf("cosmetic", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!inCosmeticFolder && file.IndexOf("icon", StringComparison.OrdinalIgnoreCase) < 0)
+                            continue;
+
+                        string key = NormalizeCosmeticKey(Path.GetFileNameWithoutExtension(file));
+                        if (key.Length == 0)
+                            continue;
+
+                        string existing;
+                        if (!cosmeticIconIndex.TryGetValue(key, out existing) ||
+                            (inCosmeticFolder && existing.IndexOf("cosmetic", StringComparison.OrdinalIgnoreCase) < 0))
+                            cosmeticIconIndex[key] = file;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private string FindCosmeticIconPath(CosmeticCatalogEntry entry)
+        {
+            UnityEngine.Object unityObject = entry.Asset as UnityEngine.Object;
+            string[] candidates =
+            {
+                unityObject != null ? unityObject.name : null,
+                ReadMemberObjectAny(entry.Asset, "assetName", "displayName", "cosmeticName") as string,
+                entry.Name,
+                entry.Id.ToString()
+            };
+
+            string path;
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string key = NormalizeCosmeticKey(candidates[i]);
+                if (key.Length > 0 && cosmeticIconIndex.TryGetValue(key, out path))
+                    return path;
+            }
+
+            // Loose match (renamed with a prefix / suffix): accepted only when unambiguous.
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string key = NormalizeCosmeticKey(candidates[i]);
+                if (key.Length < 5)
+                    continue;
+
+                string found = null;
+                int matches = 0;
+                foreach (KeyValuePair<string, string> pair in cosmeticIconIndex)
+                {
+                    if (pair.Key.Length < 5)
+                        continue;
+                    if (pair.Key.StartsWith(key, StringComparison.Ordinal) ||
+                        key.StartsWith(pair.Key, StringComparison.Ordinal))
+                    {
+                        found = pair.Value;
+                        if (++matches > 1)
+                            break;
+                    }
+                }
+
+                if (matches == 1)
+                    return found;
+            }
+
+            return null;
+        }
+
+        private Texture2D GetCosmeticCachedIcon(CosmeticCatalogEntry entry)
+        {
+            Texture2D cached;
+            if (cosmeticIconCache.TryGetValue(entry.Id, out cached))
+            {
+                if (cached != null)
+                    return cached;
+                cosmeticIconCache.Remove(entry.Id); // destroyed on scene change
+            }
+
+            // A miss is not permanent: the game may write the icon a moment later.
+            float now = Time.unscaledTime;
+            if (now >= cosmeticIconRetryAt)
+            {
+                cosmeticIconRetryAt = now + CosmeticIconRetryInterval;
+                if (cosmeticIconMissing.Count > 0 || cosmeticAssetImageMissing.Count > 0)
+                {
+                    cosmeticIconMissing.Clear();
+                    cosmeticAssetImageMissing.Clear();
+                    cosmeticIconIndexDirty = true;
+                }
+            }
+
+            if (cosmeticIconMissing.Contains(entry.Id))
+                return null;
+
+            // At most a few PNG reads per frame; the rest load on the next frames.
+            if (cosmeticIconLoadFrame != Time.frameCount)
+            {
+                cosmeticIconLoadFrame = Time.frameCount;
+                cosmeticIconLoadsThisFrame = 0;
+            }
+            if (cosmeticIconLoadsThisFrame >= 3)
+                return null;
+            cosmeticIconLoadsThisFrame++;
+
+            if (!cosmeticIconIndexBuilt ||
+                (cosmeticIconIndexDirty && now - cosmeticIconIndexAt >= CosmeticIconIndexMinInterval))
+                RebuildCosmeticIconIndex();
+
+            string path = FindCosmeticIconPath(entry);
+            if (!string.IsNullOrEmpty(path))
+            {
+                try
+                {
+                    byte[] data = File.ReadAllBytes(path);
+                    Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                    texture.filterMode = FilterMode.Bilinear;
+                    texture.wrapMode = TextureWrapMode.Clamp;
+
+                    if (TryLoadPngIntoTexture(texture, data))
+                    {
+                        cosmeticIconCache[entry.Id] = texture;
+                        SetCosmeticIconSource(entry.Id, 1);
+                        return texture;
+                    }
+
+                    UnityEngine.Object.Destroy(texture);
+                }
+                catch { }
+            }
+
+            cosmeticIconMissing.Add(entry.Id);
+            return null;
+        }
+
+        private static bool IsCosmeticImageType(Type type)
+        {
+            return type != null &&
+                   (typeof(Sprite).IsAssignableFrom(type) || typeof(Texture).IsAssignableFrom(type));
+        }
+
+        private static bool IsCosmeticNestedCandidate(Type type)
+        {
+            if (type == null || !type.IsClass || type == typeof(string))
+                return false;
+            if (typeof(IEnumerable).IsAssignableFrom(type) || typeof(Delegate).IsAssignableFrom(type))
+                return false;
+
+            string ns = type.Namespace;
+            return string.IsNullOrEmpty(ns) ||
+                   (!ns.StartsWith("System", StringComparison.Ordinal) &&
+                    !ns.StartsWith("UnityEngine", StringComparison.Ordinal));
+        }
+
+        private static CosmeticMemberSet GetCosmeticMemberSet(Type type)
+        {
+            CosmeticMemberSet set;
+            if (cosmeticMemberSets.TryGetValue(type, out set))
+                return set;
+
+            List<MemberInfo> images = new List<MemberInfo>();
+            List<MemberInfo> nested = new List<MemberInfo>();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+                                       BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+            Type current = type;
+            while (current != null && current != typeof(object))
+            {
+                string ns = current.Namespace;
+                if (!string.IsNullOrEmpty(ns) &&
+                    (ns.StartsWith("UnityEngine", StringComparison.Ordinal) ||
+                     ns.StartsWith("System", StringComparison.Ordinal)))
+                    break;
+
+                try
+                {
+                    FieldInfo[] fields = current.GetFields(flags);
+                    for (int i = 0; i < fields.Length; i++)
+                    {
+                        if (IsCosmeticImageType(fields[i].FieldType)) images.Add(fields[i]);
+                        else if (IsCosmeticNestedCandidate(fields[i].FieldType)) nested.Add(fields[i]);
+                    }
+
+                    PropertyInfo[] properties = current.GetProperties(flags);
+                    for (int i = 0; i < properties.Length; i++)
+                    {
+                        PropertyInfo property = properties[i];
+                        if (!property.CanRead || property.GetIndexParameters().Length != 0)
+                            continue;
+
+                        if (IsCosmeticImageType(property.PropertyType)) images.Add(property);
+                        else if (IsCosmeticNestedCandidate(property.PropertyType)) nested.Add(property);
+                    }
+                }
+                catch { }
+
+                current = current.BaseType;
+            }
+
+            set = new CosmeticMemberSet { Images = images.ToArray(), Nested = nested.ToArray() };
+            cosmeticMemberSets[type] = set;
+            return set;
+        }
+
+        private static object ReadCosmeticMember(MemberInfo member, object owner)
+        {
+            try
+            {
+                FieldInfo field = member as FieldInfo;
+                if (field != null)
+                    return field.GetValue(owner);
+
+                PropertyInfo property = member as PropertyInfo;
+                return property != null ? property.GetValue(owner, null) : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsCosmeticImageHint(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return false;
+
+            string lower = name.ToLowerInvariant();
+            return lower.Contains("icon") || lower.Contains("sprite") || lower.Contains("preview") ||
+                   lower.Contains("thumb") || lower.Contains("image") || lower.Contains("portrait") ||
+                   lower.Contains("texture");
+        }
+
+        private static CosmeticAssetImage FindCosmeticAssetImage(object owner, int depth)
+        {
+            CosmeticAssetImage result = default(CosmeticAssetImage);
+            if (owner == null || depth > 2)
+                return result;
+
+            CosmeticMemberSet set = GetCosmeticMemberSet(owner.GetType());
+
+            // Members whose name hints at an icon win over any other image member.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < set.Images.Length; i++)
+                {
+                    MemberInfo member = set.Images[i];
+                    if ((pass == 0) != IsCosmeticImageHint(member.Name))
+                        continue;
+
+                    object value = ReadCosmeticMember(member, owner);
+                    Sprite sprite = value as Sprite;
+                    if (sprite != null && sprite.texture != null)
+                    {
+                        result.Sprite = sprite;
+                        return result;
+                    }
+
+                    Texture texture = value as Texture;
+                    if (texture != null && result.Texture == null)
+                        result.Texture = texture;
+                }
+
+                if (result.Texture != null)
+                    return result;
+            }
+
+            int limit = Mathf.Min(set.Nested.Length, 12);
+            for (int i = 0; i < limit; i++)
+            {
+                object value = ReadCosmeticMember(set.Nested[i], owner);
+                if (value == null || ReferenceEquals(value, owner))
+                    continue;
+
+                CosmeticAssetImage nested = FindCosmeticAssetImage(value, depth + 1);
+                if (nested.Sprite != null || nested.Texture != null)
+                    return nested;
+            }
+
+            if (depth == 0)
+                return TryCosmeticIconMethods(owner);
+
+            return result;
+        }
+
+        private static readonly Dictionary<Type, MethodInfo[]> cosmeticIconMethods =
+            new Dictionary<Type, MethodInfo[]>();
+
+        // The icon may be produced by a method (GetIcon(), LoadSprite() ...) instead of
+        // being stored in a field. Only parameterless methods that return a Sprite/Texture
+        // and have an icon-like name are considered.
+        private static CosmeticAssetImage TryCosmeticIconMethods(object owner)
+        {
+            CosmeticAssetImage result = default(CosmeticAssetImage);
+            Type type = owner.GetType();
+
+            MethodInfo[] methods;
+            if (!cosmeticIconMethods.TryGetValue(type, out methods))
+            {
+                List<MethodInfo> found = new List<MethodInfo>();
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+                                           BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                Type current = type;
+                while (current != null && current != typeof(object))
+                {
+                    string ns = current.Namespace;
+                    if (!string.IsNullOrEmpty(ns) &&
+                        (ns.StartsWith("UnityEngine", StringComparison.Ordinal) ||
+                         ns.StartsWith("System", StringComparison.Ordinal)))
+                        break;
+
+                    try
+                    {
+                        MethodInfo[] declared = current.GetMethods(flags);
+                        for (int i = 0; i < declared.Length; i++)
+                        {
+                            MethodInfo m = declared[i];
+                            if (m.IsSpecialName || m.IsGenericMethod || m.GetParameters().Length != 0)
+                                continue;
+                            if (!IsCosmeticImageType(m.ReturnType) || !IsCosmeticImageHint(m.Name))
+                                continue;
+                            found.Add(m);
+                        }
+                    }
+                    catch { }
+
+                    current = current.BaseType;
+                }
+
+                methods = found.ToArray();
+                cosmeticIconMethods[type] = methods;
+            }
+
+            for (int i = 0; i < methods.Length; i++)
+            {
+                try
+                {
+                    object value = methods[i].Invoke(owner, null);
+                    Sprite sprite = value as Sprite;
+                    if (sprite != null && sprite.texture != null)
+                    {
+                        result.Sprite = sprite;
+                        return result;
+                    }
+
+                    Texture texture = value as Texture;
+                    if (texture != null)
+                    {
+                        result.Texture = texture;
+                        return result;
+                    }
+                }
+                catch { }
+            }
+
+            return result;
+        }
+
+        private static string DescribeCosmeticMembers(Type type)
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+                                       BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            int shown = 0;
+            Type current = type;
+            while (current != null && current != typeof(object))
+            {
+                string ns = current.Namespace;
+                if (!string.IsNullOrEmpty(ns) &&
+                    (ns.StartsWith("UnityEngine", StringComparison.Ordinal) ||
+                     ns.StartsWith("System", StringComparison.Ordinal)))
+                    break;
+
+                try
+                {
+                    foreach (FieldInfo f in current.GetFields(flags))
+                    {
+                        if (shown++ < 40)
+                            sb.Append("\n    field ").Append(f.Name).Append(':').Append(f.FieldType.Name);
+                    }
+
+                    foreach (PropertyInfo p in current.GetProperties(flags))
+                    {
+                        if (shown++ < 40)
+                            sb.Append("\n    property ").Append(p.Name).Append(':').Append(p.PropertyType.Name);
+                    }
+
+                    foreach (MethodInfo m in current.GetMethods(flags))
+                    {
+                        if (m.IsSpecialName || !IsCosmeticImageHint(m.Name))
+                            continue;
+                        sb.Append("\n    method ").Append(m.Name).Append('(')
+                          .Append(m.GetParameters().Length).Append(")->").Append(m.ReturnType.Name);
+                    }
+                }
+                catch { }
+
+                current = current.BaseType;
+            }
+
+            return sb.ToString();
+        }
+
+        private CosmeticAssetImage ResolveCosmeticAssetImage(CosmeticCatalogEntry entry)
+        {
+            CosmeticAssetImage image;
+            if (cosmeticAssetImageCache.TryGetValue(entry.Id, out image))
+            {
+                if (image.Sprite != null || image.Texture != null)
+                    return image;
+                cosmeticAssetImageCache.Remove(entry.Id);
+            }
+
+            if (cosmeticAssetImageMissing.Contains(entry.Id))
+                return default(CosmeticAssetImage);
+
+            image = FindCosmeticAssetImage(entry.Asset, 0);
+            if (image.Sprite != null || image.Texture != null)
+            {
+                cosmeticAssetImageCache[entry.Id] = image;
+                SetCosmeticIconSource(entry.Id, 2);
+            }
+            else
+            {
+                cosmeticAssetImageMissing.Add(entry.Id);
+                SetCosmeticIconSource(entry.Id, 0);
+            }
+
+            return image;
+        }
+
+        // Written once per catalog size to BepInEx/LogOutput.log. After a game update this
+        // says which member moved instead of the images silently disappearing.
+        private void RunCosmeticCompatCheck(MetaManager meta, IList assets, IList typeAssets)
+        {
+            if (assets == null || cosmeticCompatLoggedCount == assets.Count)
+                return;
+            cosmeticCompatLoggedCount = assets.Count;
+
+            System.Text.StringBuilder log = new System.Text.StringBuilder(512);
+            log.Append("[CosmeticCompat] assets=").Append(assets.Count);
+            log.Append(" typeAssets=").Append(typeAssets != null ? typeAssets.Count.ToString() : "MISSING");
+
+            string[] metaMembers = { "cosmeticUnlocks", "cosmeticEquipped", "cosmeticHistory" };
+            for (int i = 0; i < metaMembers.Length; i++)
+            {
+                if (ReadMemberObject(meta, metaMembers[i]) == null)
+                    log.Append(" MISSING:MetaManager.").Append(metaMembers[i]);
+            }
+            if (FindMethod(meta.GetType(), "CosmeticUnlock", 1) == null)
+                log.Append(" MISSING:MetaManager.CosmeticUnlock(1)");
+
+            object sample = null;
+            for (int i = 0; i < assets.Count && sample == null; i++)
+                sample = assets[i];
+
+            if (sample != null)
+            {
+                Type sampleType = sample.GetType();
+                log.Append("\n  asset type: ").Append(sampleType.FullName);
+
+                CosmeticMemberSet set = GetCosmeticMemberSet(sampleType);
+                log.Append("\n  image members: ").Append(set.Images.Length);
+                for (int i = 0; i < set.Images.Length && i < 8; i++)
+                    log.Append(' ').Append(set.Images[i].Name);
+                log.Append(" | nested: ").Append(set.Nested.Length);
+
+                log.Append("\n  asset members:").Append(DescribeCosmeticMembers(sampleType));
+
+                int resolvedImages = 0;
+                int checkedAssets = 0;
+                for (int i = 0; i < assets.Count && checkedAssets < 60; i++)
+                {
+                    object candidate = assets[i];
+                    if (candidate == null)
+                        continue;
+
+                    checkedAssets++;
+                    CosmeticAssetImage probe = FindCosmeticAssetImage(candidate, 0);
+                    if (probe.Sprite != null || probe.Texture != null)
+                        resolvedImages++;
+                }
+                log.Append("\n  icons resolved straight from assets: ").Append(resolvedImages)
+                   .Append('/').Append(checkedAssets);
+
+                for (int i = 0; i < set.Images.Length && i < 4; i++)
+                {
+                    object raw = ReadCosmeticMember(set.Images[i], sample);
+                    log.Append("\n  raw ").Append(set.Images[i].Name).Append(" = ")
+                       .Append(raw == null ? "null" : raw.GetType().Name);
+                }
+
+                if (ReadMemberObjectAny(sample, "assetName", "displayName", "cosmeticName") == null)
+                    log.Append(" MISSING:asset name");
+                if (ReadMemberObjectAny(sample, "type", "cosmeticType") == null)
+                    log.Append(" MISSING:asset type");
+                if (ReadMemberObjectAny(sample, "rarity", "cosmeticRarity") == null)
+                    log.Append(" MISSING:asset rarity");
+            }
+
+            RebuildCosmeticIconIndex();
+            log.Append("\n  disk icons indexed: ").Append(cosmeticIconIndex.Count);
+            string[] roots = GetCosmeticIconRoots();
+            for (int i = 0; i < roots.Length; i++)
+                log.Append("\n  root ").Append(roots[i]).Append(Directory.Exists(roots[i]) ? " (exists)" : " (missing)");
+
+            log.Append("\n  sample indexed files:");
+            int shownFiles = 0;
+            foreach (KeyValuePair<string, string> pair in cosmeticIconIndex)
+            {
+                log.Append("\n    ").Append(pair.Value);
+                if (++shownFiles >= 6)
+                    break;
+            }
+
+            log.Append("\n  sample catalog entries (name | normalized key):");
+            for (int i = 0; i < cosmeticAllCatalogEntries.Count && i < 6; i++)
+            {
+                CosmeticCatalogEntry sampleEntry = cosmeticAllCatalogEntries[i];
+                UnityEngine.Object sampleObject = sampleEntry.Asset as UnityEngine.Object;
+                log.Append("\n    ").Append(sampleEntry.Name)
+                   .Append(" | unity=").Append(sampleObject != null ? sampleObject.name : "-")
+                   .Append(" | key=").Append(NormalizeCosmeticKey(sampleObject != null ? sampleObject.name : sampleEntry.Name));
+            }
+
+            log.Append("\n  folders under persistentDataPath:");
+            try
+            {
+                string persistent = Application.persistentDataPath;
+                string[] top = Directory.GetDirectories(persistent);
+                for (int i = 0; i < top.Length && i < 12; i++)
+                {
+                    log.Append("\n    ").Append(Path.GetFileName(top[i]));
+                    string[] sub = Directory.GetDirectories(top[i]);
+                    for (int j = 0; j < sub.Length && j < 8; j++)
+                        log.Append("\n      ").Append(Path.GetFileName(sub[j]));
+                }
+            }
+            catch { }
+
+            EnsureCosmeticLoadImageLookup();
+            log.Append("\n  PNG loader: ").Append(cosmeticLoadImageMethod != null ? "ok" : "MISSING");
+
+            UnityEngine.Debug.Log(log.ToString());
+        }
+
+        private string GetCosmeticIconStatus()
+        {
+            int disk = cosmeticIconSourceCount[1];
+            int asset = cosmeticIconSourceCount[2];
+            int none = cosmeticIconSourceCount[0];
+            return "icons: " + (disk + asset) + " ok / " + none + " none";
+        }
+
+        private static MethodInfo cosmeticLoadImageMethod;
+        private static bool cosmeticLoadImageLookupDone;
+
+        private static MethodInfo cosmeticLoadImageInstanceMethod;
+
+        private static void EnsureCosmeticLoadImageLookup()
+        {
+            if (cosmeticLoadImageLookupDone)
+                return;
+            cosmeticLoadImageLookupDone = true;
+
+            Type imageConversionType = null;
+            try
+            {
+                imageConversionType = Type.GetType(
+                    "UnityEngine.ImageConversion, UnityEngine.ImageConversionModule");
+            }
+            catch { }
+
+            if (imageConversionType == null)
+            {
+                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < assemblies.Length && imageConversionType == null; i++)
+                {
+                    try { imageConversionType = assemblies[i].GetType("UnityEngine.ImageConversion", false); }
+                    catch { }
+                }
+            }
+
+            if (imageConversionType != null)
+            {
+                cosmeticLoadImageMethod = imageConversionType.GetMethod(
+                    "LoadImage",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new Type[] { typeof(Texture2D), typeof(byte[]), typeof(bool) },
+                    null);
+            }
+
+            // Older Unity builds: Texture2D.LoadImage(byte[]) as an instance method.
+            cosmeticLoadImageInstanceMethod = typeof(Texture2D).GetMethod(
+                "LoadImage",
+                BindingFlags.Public | BindingFlags.Instance,
+                null,
+                new Type[] { typeof(byte[]) },
+                null);
+        }
+
+        private static bool TryLoadPngIntoTexture(Texture2D texture, byte[] data)
+        {
+            if (texture == null || data == null || data.Length == 0)
+                return false;
+
+            try
+            {
+                EnsureCosmeticLoadImageLookup();
+
+                if (cosmeticLoadImageMethod != null)
+                {
+                    object result = cosmeticLoadImageMethod.Invoke(
+                        null,
+                        new object[] { texture, data, false });
+                    return result is bool && (bool)result;
+                }
+
+                if (cosmeticLoadImageInstanceMethod != null)
+                {
+                    object result = cosmeticLoadImageInstanceMethod.Invoke(texture, new object[] { data });
+                    return result is bool && (bool)result;
+                }
+
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Color GetCosmeticRarityColor(int rarity)
+        {
+            switch (Mathf.Clamp(rarity, 0, 3))
+            {
+                case 0:
+                    return new Color(0.66f, 0.69f, 0.74f, 0.92f);
+                case 1:
+                    return new Color(0.35f, 0.80f, 0.48f, 0.94f);
+                case 2:
+                    return new Color(0.34f, 0.58f, 0.96f, 0.96f);
+                default:
+                    return new Color(0.72f, 0.42f, 0.96f, 0.98f);
+            }
+        }
+
+        private static Sprite FindCosmeticSprite(object asset)
+        {
+            if (asset == null)
+                return null;
+
+            Type type = asset.GetType();
+            while (type != null)
+            {
+                FieldInfo[] fields = type.GetFields(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    if (!typeof(Sprite).IsAssignableFrom(fields[i].FieldType))
+                        continue;
+
+                    try
+                    {
+                        Sprite sprite = fields[i].GetValue(asset) as Sprite;
+                        if (sprite != null)
+                            return sprite;
+                    }
+                    catch { }
+                }
+
+                type = type.BaseType;
+            }
+
+            return null;
+        }
+
+        private static Texture2D FindCosmeticTexture(object asset)
+        {
+            if (asset == null)
+                return null;
+
+            Type type = asset.GetType();
+            while (type != null)
+            {
+                FieldInfo[] fields = type.GetFields(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    if (!typeof(Texture2D).IsAssignableFrom(fields[i].FieldType))
+                        continue;
+
+                    try
+                    {
+                        Texture2D texture = fields[i].GetValue(asset) as Texture2D;
+                        if (texture != null)
+                            return texture;
+                    }
+                    catch { }
+                }
+
+                type = type.BaseType;
+            }
+
+            return null;
+        }
+
+        private float GetCosmeticsContentHeight()
+        {
+            if (cosmeticCatalogEntries.Count == 0)
+                return 49f + 34f + 42f + 70f;
+
+            const float categoryHeaderHeight = 24f;
+            const float typeHeaderHeight = 19f;
+            const float cardH = 166f;
+            const float gap = 12f;
+            const float cardWMin = 176f;
+
+            float width = Mathf.Max(1f, mainWindowRect.width - 154f - 36f);
+            int columns = Mathf.Clamp(
+                Mathf.FloorToInt((width + gap) / (cardWMin + gap)),
+                2,
+                3
+            );
+
+            float height = 49f + 42f + 24f + 8f;
+            string currentCategory = null;
+            string currentType = null;
+            int typeCount = 0;
+            int categoryCount = 0;
+
+            for (int i = 0; i < cosmeticCatalogEntries.Count; i++)
+            {
+                CosmeticCatalogEntry entry = cosmeticCatalogEntries[i];
+
+                if (!string.Equals(currentCategory, entry.Category, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (currentCategory != null)
+                    {
+                        height += typeCount * 0f;
+                    }
+
+                    currentCategory = entry.Category;
+                    currentType = null;
+                    categoryCount++;
+                    height += categoryHeaderHeight + 2f;
+                }
+
+                if (!string.Equals(currentType, entry.Type, StringComparison.OrdinalIgnoreCase))
+                {
+                    currentType = entry.Type;
+                    typeCount++;
+                    height += typeHeaderHeight + 2f;
+                }
+            }
+
+            // Cards are counted per type group using the actual column count.
+            currentCategory = null;
+            currentType = null;
+            int groupItems = 0;
+
+            for (int i = 0; i <= cosmeticCatalogEntries.Count; i++)
+            {
+                bool end = i == cosmeticCatalogEntries.Count;
+                CosmeticCatalogEntry entry = end ? null : cosmeticCatalogEntries[i];
+
+                bool groupChanged = end ||
+                    !string.Equals(currentCategory, entry.Category, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(currentType, entry.Type, StringComparison.OrdinalIgnoreCase);
+
+                if (groupChanged && groupItems > 0)
+                {
+                    int rows = Mathf.CeilToInt(groupItems / (float)columns);
+                    height += rows * (cardH + gap);
+                    groupItems = 0;
+                }
+
+                if (end)
+                    break;
+
+                currentCategory = entry.Category;
+                currentType = entry.Type;
+                groupItems++;
+            }
+
+            return height + 20f + 45f;
+        }
+
+        private bool IsCosmeticUnlocked(int cosmeticId)
+        {
+            MetaManager meta = MetaManager.instance;
+            if (meta == null)
+                return false;
+
+            IList unlocks = ReadMemberObject(meta, "cosmeticUnlocks") as IList;
+            if (unlocks == null)
+                return false;
+
+            for (int i = 0; i < unlocks.Count; i++)
+            {
+                try
+                {
+                    if (Convert.ToInt32(unlocks[i]) == cosmeticId)
+                        return true;
+                }
+                catch { }
+            }
+
+            return false;
+        }
+
+        private void SetCosmeticUnlocked(CosmeticCatalogEntry entry, bool unlocked)
+        {
+            MetaManager meta = MetaManager.instance;
+            if (meta == null || entry == null || entry.Asset == null)
+            {
+                featureStatus = "MetaManager not found.";
+                return;
+            }
+
+            try
+            {
+                IList unlocks = ReadMemberObject(meta, "cosmeticUnlocks") as IList;
+                if (unlocks == null)
+                {
+                    featureStatus = "Cosmetic unlock list not found.";
+                    return;
+                }
+
+                if (unlocked)
+                {
+                    MethodInfo unlockMethod = FindMethod(meta.GetType(), "CosmeticUnlock", 1);
+                    if (unlockMethod == null)
+                    {
+                        featureStatus = "CosmeticUnlock not found.";
+                        return;
+                    }
+
+                    unlockMethod.Invoke(meta, new object[] { entry.Asset });
+                    InvokeMetaSave(meta);
+                    featureStatus = "Granted: " + entry.Name + ".";
+                }
+                else
+                {
+                    RemoveIdFromMetaList(meta, "cosmeticUnlocks", entry.Id);
+                    RemoveIdFromMetaList(meta, "cosmeticEquipped", entry.Id);
+                    RemoveIdFromCosmeticPresets(meta, entry.Id);
+                    RemoveIdFromMetaList(meta, "cosmeticHistory", entry.Id);
+                    InvokeMetaSave(meta);
+                    featureStatus = "Revoked: " + entry.Name + ".";
+                }
+            }
+            catch (Exception ex)
+            {
+                featureStatus = "Cosmetic: " + (ex.InnerException ?? ex).Message;
+            }
+        }
+
+        private static void RemoveIdFromMetaList(object meta, string fieldName, int id)
+        {
+            IList list = ReadMemberObject(meta, fieldName) as IList;
+            if (list == null)
+                return;
+
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    if (Convert.ToInt32(list[i]) == id)
+                        list.RemoveAt(i);
+                }
+                catch { }
+            }
+        }
+
+        private static void RemoveIdFromCosmeticPresets(object meta, int id)
+        {
+            IList presets = ReadMemberObject(meta, "cosmeticPresets") as IList;
+            if (presets == null)
+                return;
+
+            for (int i = 0; i < presets.Count; i++)
+            {
+                IList preset = presets[i] as IList;
+                if (preset == null)
+                    continue;
+
+                for (int j = preset.Count - 1; j >= 0; j--)
+                {
+                    try
+                    {
+                        if (Convert.ToInt32(preset[j]) == id)
+                            preset.RemoveAt(j);
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private static void InvokeMetaSave(MetaManager meta)
+        {
+            if (meta == null)
+                return;
+
+            try
+            {
+                MethodInfo save = FindMethod(meta.GetType(), "Save", 0);
+                if (save != null)
+                    save.Invoke(meta, null);
+            }
+            catch { }
+        }
+
+        // ============================================================
+        // SPAWN TAB — items / valuables / cosmetics
+        // ============================================================
+
+        private void SetSpawnActiveSection(int section)
+        {
+            if (spawnActiveSection == section)
+                return;
+
+            spawnActiveSection = section;
+            spawnPreviewSelectionDirty = true;
+        }
+
+        private object GetSelectedSpawnPreviewSource(out string displayName, out string kind)
+        {
+            displayName = "Nothing selected";
+            kind = "GAME ASSET";
+
+            if (spawnActiveSection == SpawnSectionItems)
+            {
+                if (itemSpawnEntries.Count == 0)
+                    return null;
+
+                int index = Mathf.Clamp(selectedItemSpawnIndex, 0, itemSpawnEntries.Count - 1);
+                Item item = itemSpawnEntries[index] as Item;
+                if (item == null)
+                    return null;
+
+                displayName = index < itemSpawnLabels.Count ? itemSpawnLabels[index] : CleanItemName(item.itemName);
+                kind = "ITEM PREFAB";
+                return item;
+            }
+
+            if (spawnActiveSection == SpawnSectionValuables)
+            {
+                if (valuableSpawnEntries.Count == 0)
+                    return null;
+
+                int index = Mathf.Clamp(selectedValuableIndex, 0, valuableSpawnEntries.Count - 1);
+                PrefabRef valuable = valuableSpawnEntries[index];
+                if (valuable == null)
+                    return null;
+
+                displayName = index < valuableSpawnLabels.Count ? valuableSpawnLabels[index] : CleanItemName(valuable.PrefabName);
+                kind = "VALUABLE PREFAB";
+                return valuable;
+            }
+
+            ValuableDirector director = ValuableDirector.instance;
+            if (director == null || director.cosmeticWorldObjectSetups == null)
+                return null;
+
+            int rarityIndex = Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1);
+            SemiFunc.Rarity rarity = (SemiFunc.Rarity)rarityIndex;
+            for (int i = 0; i < director.cosmeticWorldObjectSetups.Count; i++)
+            {
+                ValuableDirector.CosmeticWorldObjectSetup setup = director.cosmeticWorldObjectSetups[i];
+                if (setup == null || setup.prefab == null || setup.rarity != rarity)
+                    continue;
+
+                displayName = cosmeticBoxLabels[rarityIndex] + " Cosmetic Box";
+                kind = "COSMETIC BOX PREFAB";
+                return setup;
+            }
+
+            return null;
+        }
+
+        private static GameObject GetSpawnPreviewPrefab(object source)
+        {
+            Item item = source as Item;
+            if (item != null && item.prefab != null)
+                return item.prefab.Prefab;
+
+            PrefabRef prefabRef = source as PrefabRef;
+            if (prefabRef != null)
+                return prefabRef.Prefab;
+
+            ValuableDirector.CosmeticWorldObjectSetup cosmeticSetup =
+                source as ValuableDirector.CosmeticWorldObjectSetup;
+            if (cosmeticSetup != null && cosmeticSetup.prefab != null)
+                return cosmeticSetup.prefab.Prefab;
+
+            return null;
+        }
+
+        private void UpdateSpawnPreview(float deltaTime)
+        {
+            string displayName;
+            string kind;
+            object source = GetSelectedSpawnPreviewSource(out displayName, out kind);
+
+            if (source == null)
+            {
+                bool catalogEmpty = spawnActiveSection == SpawnSectionItems
+                    ? itemSpawnEntries.Count == 0
+                    : spawnActiveSection == SpawnSectionValuables
+                        ? valuableSpawnEntries.Count == 0
+                        : ValuableDirector.instance == null || ValuableDirector.instance.cosmeticWorldObjectSetups == null;
+
+                spawnPreviewName = "Nothing selected";
+                spawnPreviewKind = kind;
+                spawnPreviewStatus = catalogEmpty
+                    ? "No game prefab is available for this selection."
+                    : "The selected entry has no preview prefab.";
+                spawnPreviewSelectionSource = null;
+                spawnPreviewSelectionSection = spawnActiveSection;
+                spawnPreviewSelectionDirty = false;
+                ReleaseSpawnPreviewModel();
+                return;
+            }
+
+            if (spawnPreviewSelectionDirty ||
+                !object.ReferenceEquals(source, spawnPreviewSelectionSource) ||
+                spawnPreviewSelectionSection != spawnActiveSection)
+            {
+                spawnPreviewSelectionDirty = false;
+                spawnPreviewSelectionSource = source;
+                spawnPreviewSelectionSection = spawnActiveSection;
+                PrepareSpawnPreview(source, displayName, kind);
+            }
+
+            if (spawnPreviewModel == null || !spawnPreviewHasModel)
+                return;
+
+            spawnPreviewRotation = (spawnPreviewRotation + deltaTime * 18f) % 360f;
+            spawnPreviewModel.localRotation =
+                Quaternion.AngleAxis(spawnPreviewRotation, Vector3.up) * spawnPreviewBaseRotation;
+        }
+
+        private void PrepareSpawnPreview(object source, string displayName, string kind)
+        {
+            ReleaseSpawnPreviewModel();
+            spawnPreviewRotation = 0f;
+            spawnPreviewName = string.IsNullOrEmpty(displayName) ? "Selected entry" : displayName;
+            spawnPreviewKind = kind;
+            spawnPreviewHasModel = false;
+
+            GameObject prefab = null;
+            try
+            {
+                prefab = GetSpawnPreviewPrefab(source);
+            }
+            catch (Exception ex)
+            {
+                spawnPreviewStatus = "Game prefab load failed: " + (ex.InnerException ?? ex).Message;
+                return;
+            }
+
+            if (prefab == null)
+            {
+                spawnPreviewStatus = "The game did not return a previewable prefab.";
+                return;
+            }
+
+            if (!EnsureSpawnPreviewResources())
+                return;
+
+            try
+            {
+                spawnPreviewRoot.SetActive(false);
+                spawnPreviewRoot.transform.position = SpawnPreviewWorldOrigin;
+                spawnPreviewRoot.transform.rotation = Quaternion.identity;
+                spawnPreviewRoot.transform.localScale = Vector3.one;
+
+                // Parent under an inactive root so Awake / OnEnable on gameplay scripts
+                // do not run for the preview clone. The real game prefab is never modified.
+                spawnPreviewModelObject = UnityEngine.Object.Instantiate(
+                    prefab, spawnPreviewRoot.transform, false);
+                if (spawnPreviewModelObject == null)
+                {
+                    spawnPreviewStatus = "Could not create a local preview instance.";
+                    return;
+                }
+
+                spawnPreviewModelObject.name = "IW Spawn Preview Model";
+                spawnPreviewModelObject.hideFlags = HideFlags.HideAndDontSave;
+                spawnPreviewModel = spawnPreviewModelObject.transform;
+                SetSpawnPreviewLayer(spawnPreviewModelObject, SpawnPreviewLayer);
+                DisableSpawnPreviewGameplayComponents(spawnPreviewModelObject);
+
+                LODGroup[] lodGroups = spawnPreviewModelObject.GetComponentsInChildren<LODGroup>(true);
+                for (int i = 0; i < lodGroups.Length; i++)
+                {
+                    if (lodGroups[i] == null) continue;
+                    try { lodGroups[i].ForceLOD(0); } catch { }
+                }
+
+                spawnPreviewRoot.SetActive(true);
+
+                Renderer[] renderers = spawnPreviewModelObject.GetComponentsInChildren<Renderer>(true);
+                Bounds combined = default(Bounds);
+                bool hasBounds = false;
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer renderer = renderers[i];
+                    if (renderer == null || !renderer.gameObject.activeInHierarchy)
+                        continue;
+
+                    renderer.enabled = true;
+                    renderer.shadowCastingMode = ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+
+                    SkinnedMeshRenderer skinned = renderer as SkinnedMeshRenderer;
+                    if (skinned != null)
+                        skinned.updateWhenOffscreen = true;
+
+                    Bounds bounds = renderer.bounds;
+                    if (!hasBounds)
+                    {
+                        combined = bounds;
+                        hasBounds = true;
+                    }
+                    else
+                    {
+                        combined.Encapsulate(bounds);
+                    }
+                }
+
+                if (!hasBounds)
+                {
+                    spawnPreviewStatus = "This game prefab has no active renderers.";
+                    ReleaseSpawnPreviewModel();
+                    return;
+                }
+
+                Vector3 size = combined.size;
+                float largest = Mathf.Max(size.x, Mathf.Max(size.y, size.z));
+                if (largest < 0.001f || float.IsNaN(largest) || float.IsInfinity(largest))
+                    largest = 1f;
+
+                float fitScale = 1.55f / largest;
+                spawnPreviewBaseScale = spawnPreviewModel.localScale;
+                spawnPreviewBaseRotation = spawnPreviewModel.localRotation;
+                spawnPreviewModel.localScale = spawnPreviewBaseScale * fitScale;
+                spawnPreviewModel.localPosition = Vector3.zero;
+
+                Bounds scaledBounds = default(Bounds);
+                bool hasScaledBounds = false;
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer renderer = renderers[i];
+                    if (renderer == null || !renderer.gameObject.activeInHierarchy)
+                        continue;
+
+                    if (!hasScaledBounds)
+                    {
+                        scaledBounds = renderer.bounds;
+                        hasScaledBounds = true;
+                    }
+                    else
+                    {
+                        scaledBounds.Encapsulate(renderer.bounds);
+                    }
+                }
+
+                if (hasScaledBounds)
+                    spawnPreviewModel.position += SpawnPreviewWorldOrigin - scaledBounds.center;
+
+                spawnPreviewStatus = "Live model from game assets · auto-rotating";
+                spawnPreviewHasModel = true;
+            }
+            catch (Exception ex)
+            {
+                spawnPreviewStatus = "Preview setup failed: " + (ex.InnerException ?? ex).Message;
+                ReleaseSpawnPreviewModel();
+            }
+        }
+
+        private bool EnsureSpawnPreviewResources()
+        {
+            try
+            {
+                if (spawnPreviewTexture == null || !spawnPreviewTexture.IsCreated())
+                {
+                    if (spawnPreviewTexture != null)
+                    {
+                        try { spawnPreviewTexture.Release(); } catch { }
+                        UnityEngine.Object.Destroy(spawnPreviewTexture);
+                    }
+
+                    spawnPreviewTexture = new RenderTexture(384, 288, 16, RenderTextureFormat.ARGB32)
+                    {
+                        name = "IW_SpawnPreview_RT",
+                        antiAliasing = 2,
+                        filterMode = FilterMode.Bilinear,
+                        wrapMode = TextureWrapMode.Clamp,
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    spawnPreviewTexture.Create();
+                }
+
+                int previewMask = 1 << SpawnPreviewLayer;
+                if (spawnPreviewCamera == null)
+                {
+                    GameObject cameraObject = new GameObject("IW Spawn Preview Camera");
+                    cameraObject.hideFlags = HideFlags.HideAndDontSave;
+                    cameraObject.layer = SpawnPreviewLayer;
+                    cameraObject.transform.position = SpawnPreviewWorldOrigin + new Vector3(0f, 0f, -3.2f);
+                    cameraObject.transform.rotation = Quaternion.identity;
+
+                    spawnPreviewCamera = cameraObject.AddComponent<Camera>();
+                    spawnPreviewCamera.clearFlags = CameraClearFlags.SolidColor;
+                    spawnPreviewCamera.backgroundColor = new Color(0.045f, 0.058f, 0.075f, 1f);
+                    spawnPreviewCamera.cullingMask = previewMask;
+                    spawnPreviewCamera.fieldOfView = 30f;
+                    spawnPreviewCamera.nearClipPlane = 0.03f;
+                    spawnPreviewCamera.farClipPlane = 18f;
+                    spawnPreviewCamera.useOcclusionCulling = false;
+                    spawnPreviewCamera.allowHDR = false;
+                    spawnPreviewCamera.allowMSAA = true;
+                    spawnPreviewCamera.targetTexture = spawnPreviewTexture;
+                    spawnPreviewCamera.depth = 100f;
+                    // Enabled as a normal camera so the preview works with both
+                    // Built-in and Scriptable Render Pipelines.
+                    spawnPreviewCamera.enabled = true;
+                }
+                else
+                {
+                    spawnPreviewCamera.targetTexture = spawnPreviewTexture;
+                    spawnPreviewCamera.cullingMask = previewMask;
+                    spawnPreviewCamera.enabled = true;
+                }
+
+                if (spawnPreviewKeyLight == null)
+                {
+                    GameObject lightObject = new GameObject("IW Spawn Preview Key Light");
+                    lightObject.hideFlags = HideFlags.HideAndDontSave;
+                    lightObject.layer = SpawnPreviewLayer;
+                    lightObject.transform.position = SpawnPreviewWorldOrigin;
+                    lightObject.transform.rotation = Quaternion.Euler(38f, -28f, 0f);
+                    spawnPreviewKeyLight = lightObject.AddComponent<Light>();
+                    spawnPreviewKeyLight.type = LightType.Directional;
+                    spawnPreviewKeyLight.color = new Color(0.82f, 0.90f, 1f, 1f);
+                    spawnPreviewKeyLight.intensity = 1.05f;
+                    spawnPreviewKeyLight.cullingMask = previewMask;
+                }
+
+                if (spawnPreviewFillLight == null)
+                {
+                    GameObject lightObject = new GameObject("IW Spawn Preview Fill Light");
+                    lightObject.hideFlags = HideFlags.HideAndDontSave;
+                    lightObject.layer = SpawnPreviewLayer;
+                    lightObject.transform.position = SpawnPreviewWorldOrigin;
+                    lightObject.transform.rotation = Quaternion.Euler(24f, 145f, 0f);
+                    spawnPreviewFillLight = lightObject.AddComponent<Light>();
+                    spawnPreviewFillLight.type = LightType.Directional;
+                    spawnPreviewFillLight.color = new Color(0.58f, 0.72f, 0.88f, 1f);
+                    spawnPreviewFillLight.intensity = 0.42f;
+                    spawnPreviewFillLight.cullingMask = previewMask;
+                }
+
+                if (spawnPreviewRoot == null)
+                {
+                    spawnPreviewRoot = new GameObject("IW Spawn Preview Root");
+                    spawnPreviewRoot.hideFlags = HideFlags.HideAndDontSave;
+                    spawnPreviewRoot.layer = SpawnPreviewLayer;
+                    spawnPreviewRoot.transform.position = SpawnPreviewWorldOrigin;
+                    spawnPreviewRoot.transform.rotation = Quaternion.identity;
+                    spawnPreviewRoot.SetActive(false);
+                }
+
+                return spawnPreviewTexture != null && spawnPreviewCamera != null && spawnPreviewRoot != null;
+            }
+            catch (Exception ex)
+            {
+                spawnPreviewStatus = "Preview resources failed: " + (ex.InnerException ?? ex).Message;
+                return false;
+            }
+        }
+
+        private static void SetSpawnPreviewLayer(GameObject root, int layer)
+        {
+            if (root == null)
+                return;
+
+            root.layer = layer;
+            Transform transform = root.transform;
+            for (int i = 0; i < transform.childCount; i++)
+                SetSpawnPreviewLayer(transform.GetChild(i).gameObject, layer);
+        }
+
+        private static void DisableSpawnPreviewGameplayComponents(GameObject root)
+        {
+            if (root == null)
+                return;
+
+            // Renderer is a Component, not a Behaviour, so this only disables
+            // scripts, Animator, NavMeshAgent, AudioListener and similar behaviours.
+            Behaviour[] behaviours = root.GetComponentsInChildren<Behaviour>(true);
+            for (int i = 0; i < behaviours.Length; i++)
+            {
+                Behaviour behaviour = behaviours[i];
+                if (behaviour != null)
+                    behaviour.enabled = false;
+            }
+
+            Collider[] colliders = root.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < colliders.Length; i++)
+                if (colliders[i] != null) colliders[i].enabled = false;
+
+            Rigidbody[] bodies = root.GetComponentsInChildren<Rigidbody>(true);
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                Rigidbody body = bodies[i];
+                if (body == null) continue;
+                body.isKinematic = true;
+                body.useGravity = false;
+                body.velocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
+
+            AudioSource[] audioSources = root.GetComponentsInChildren<AudioSource>(true);
+            for (int i = 0; i < audioSources.Length; i++)
+            {
+                if (audioSources[i] == null) continue;
+                audioSources[i].Stop();
+                audioSources[i].enabled = false;
+            }
+
+            ParticleSystem[] particles = root.GetComponentsInChildren<ParticleSystem>(true);
+            for (int i = 0; i < particles.Length; i++)
+                if (particles[i] != null) particles[i].Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            Light[] lights = root.GetComponentsInChildren<Light>(true);
+            for (int i = 0; i < lights.Length; i++)
+                if (lights[i] != null) lights[i].enabled = false;
+
+            Camera[] cameras = root.GetComponentsInChildren<Camera>(true);
+            for (int i = 0; i < cameras.Length; i++)
+                if (cameras[i] != null) cameras[i].enabled = false;
+        }
+
+        private void ReleaseSpawnPreviewModel()
+        {
+            if (spawnPreviewRoot != null)
+            {
+                try { spawnPreviewRoot.SetActive(false); } catch { }
+            }
+
+            if (spawnPreviewModelObject != null)
+            {
+                try { UnityEngine.Object.Destroy(spawnPreviewModelObject); } catch { }
+            }
+
+            spawnPreviewModelObject = null;
+            spawnPreviewModel = null;
+            spawnPreviewHasModel = false;
+        }
+
+        private void CleanupSpawnPreview()
+        {
+            ReleaseSpawnPreviewModel();
+            spawnPreviewSelectionSource = null;
+            spawnPreviewSelectionSection = -1;
+            spawnPreviewSelectionDirty = true;
+
+            if (spawnPreviewCamera != null)
+            {
+                try
+                {
+                    spawnPreviewCamera.enabled = false;
+                    spawnPreviewCamera.targetTexture = null;
+                    UnityEngine.Object.Destroy(spawnPreviewCamera.gameObject);
+                }
+                catch { }
+            }
+            if (spawnPreviewKeyLight != null)
+            {
+                try { UnityEngine.Object.Destroy(spawnPreviewKeyLight.gameObject); } catch { }
+            }
+            if (spawnPreviewFillLight != null)
+            {
+                try { UnityEngine.Object.Destroy(spawnPreviewFillLight.gameObject); } catch { }
+            }
+            if (spawnPreviewRoot != null)
+            {
+                try { UnityEngine.Object.Destroy(spawnPreviewRoot); } catch { }
+            }
+            if (spawnPreviewTexture != null)
+            {
+                try
+                {
+                    spawnPreviewTexture.Release();
+                    UnityEngine.Object.Destroy(spawnPreviewTexture);
+                }
+                catch { }
+            }
+
+            spawnPreviewCamera = null;
+            spawnPreviewKeyLight = null;
+            spawnPreviewFillLight = null;
+            spawnPreviewRoot = null;
+            spawnPreviewTexture = null;
+        }
+
+        private void DrawSpawnPreviewImage(Rect rect)
+        {
+            Color previous = GUI.color;
+            if (panelBackground != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.76f);
+                DrawRoundedSurface(rect, panelBackground);
+            }
+            else
+            {
+                GUI.color = new Color(0.03f, 0.04f, 0.055f, 0.95f);
+                GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            }
+
+            if (spawnPreviewTexture != null && spawnPreviewHasModel)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(rect, spawnPreviewTexture, ScaleMode.ScaleToFit, true);
+            }
+            else
+            {
+                GUI.color = UIThemeStyleRender.TextMuted;
+                GUI.Label(
+                    new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f),
+                    spawnPreviewStatus,
+                    bodyStyle);
+            }
+
+            GUI.color = previous;
+        }
+
+        private void DrawSpawnTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Spawn",
+                "Browse the catalog, select an entry, and spawn it when ready."
+            );
+
+            RefreshHostState(false);
+
+            // Build each catalog once when the Spawn page is first opened.
+            // Empty results are still considered initialized; the user can retry
+            // explicitly with the catalog REFRESH button instead of rescanning every GUI pass.
+            if (!itemCatalogInitialized)
+                RefreshItemSpawnCatalog();
+
+            if (!valuableCatalogInitialized)
+            {
+                valuableCatalogInitialized = true;
+                RefreshValuableSpawnCatalog();
+            }
+
+            const float tabGap = 7f;
+            const float tabHeight = 29f;
+            float tabY = area.y + 53f;
+            float tabWidth = (area.width - tabGap * 2f) / 3f;
+
+            DrawSpawnCatalogRow(
+                new Rect(area.x, tabY, tabWidth, tabHeight),
+                "ITEMS  ·  " + itemSpawnEntries.Count,
+                spawnActiveSection == SpawnSectionItems,
+                "spawn-tab-items",
+                () => SetSpawnActiveSection(SpawnSectionItems));
+
+            DrawSpawnCatalogRow(
+                new Rect(area.x + tabWidth + tabGap, tabY, tabWidth, tabHeight),
+                "VALUABLES  ·  " + valuableSpawnEntries.Count,
+                spawnActiveSection == SpawnSectionValuables,
+                "spawn-tab-valuables",
+                () => SetSpawnActiveSection(SpawnSectionValuables));
+
+            DrawSpawnCatalogRow(
+                new Rect(area.x + (tabWidth + tabGap) * 2f, tabY, tabWidth, tabHeight),
+                "COSMETIC BOXES",
+                spawnActiveSection == SpawnSectionCosmeticBoxes,
+                "spawn-tab-boxes",
+                () => SetSpawnActiveSection(SpawnSectionCosmeticBoxes));
+
+            Rect content = new Rect(area.x, tabY + tabHeight + 10f, area.width, 370f);
+
+            if (spawnActiveSection == SpawnSectionItems)
+                DrawItemSpawnSection(content);
+            else if (spawnActiveSection == SpawnSectionValuables)
+                DrawSpawnCatalogSection(content, true);
+            else
+                DrawSpawnCosmeticBoxes(content);
+
+            float statusY = content.yMax - area.y + 7f;
+            DrawStatus(area, statusY);
+        }
+
+        // Dedicated Items browser. It uses the validated item records rather than
+        // treating every dictionary key as a spawnable item. Valuables retain their
+        // separate legacy renderer below.
+        private void DrawItemSpawnSection(Rect area)
+        {
+            int total = itemSpawnCatalogRecords.Count;
+            int shown = CountItemSpawnMatches(itemSpawnSearch);
+
+            const float controlGap = 6f;
+            const float sortWidth = 66f;
+            const float refreshWidth = 74f;
+            float searchWidth = Mathf.Max(150f, area.width - sortWidth - refreshWidth - controlGap * 2f);
+            Rect searchRect = new Rect(area.x, area.y, searchWidth, 23f);
+
+            string nextSearch = DrawSpawnSearchField(searchRect, itemSpawnSearch, shown, total);
+            if (nextSearch != itemSpawnSearch)
+            {
+                itemSpawnSearch = nextSearch;
+                itemSpawnScroll = Vector2.zero;
+            }
+
+            float sortX = area.x + searchWidth + controlGap;
+            if (DrawActionButton(
+                new Rect(sortX, area.y, sortWidth, 23f),
+                itemSpawnSortDescending ? "Z–A" : "A–Z",
+                UIThemeStyleRender.TextMuted))
+            {
+                itemSpawnSortDescending = !itemSpawnSortDescending;
+                itemSpawnScroll = Vector2.zero;
+            }
+
+            float refreshX = sortX + sortWidth + controlGap;
+            if (DrawActionButton(
+                new Rect(refreshX, area.y, refreshWidth, 23f),
+                "↻  REFRESH",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshItemSpawnCatalog();
+                itemSpawnScroll = Vector2.zero;
+                spawnPreviewSelectionDirty = true;
+                total = itemSpawnCatalogRecords.Count;
+                shown = CountItemSpawnMatches(itemSpawnSearch);
+            }
+
+            float cardY = area.y + 31f;
+            const float cardHeight = 332f;
+            const float cardGap = 10f;
+            float listWidth = Mathf.Clamp((area.width - cardGap) * 0.59f, 260f, area.width - 205f);
+            float detailWidth = area.width - listWidth - cardGap;
+
+            Rect listCard = new Rect(area.x, cardY, listWidth, cardHeight);
+            Rect detailCard = new Rect(listCard.xMax + cardGap, cardY, detailWidth, cardHeight);
+
+            DrawCard(listCard, "ITEM LIBRARY  ·  " + shown + " / " + total);
+            DrawItemSpawnDetailsCard(detailCard);
+
+            Rect listArea = new Rect(
+                listCard.x + 10f,
+                listCard.y + 34f,
+                listCard.width - 20f,
+                listCard.height - 44f);
+
+            DrawItemSpawnRows(listArea);
+        }
+
+        private int CountItemSpawnMatches(string query)
+        {
+            int count = 0;
+            for (int i = 0; i < itemSpawnCatalogRecords.Count; i++)
+            {
+                ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[i];
+                if (record != null && MatchesSpawnSearch(record.SearchText, query))
+                    count++;
+            }
+            return count;
+        }
+
+        private void DrawItemSpawnRows(Rect area)
+        {
+            if (itemSpawnCatalogRecords.Count == 0)
+            {
+                GUI.Label(
+                    area,
+                    "No compatible item prefabs are registered yet. Press Refresh after the level has loaded.",
+                    bodyStyle);
+                return;
+            }
+
+            spawnCatalogIndexBuffer.Clear();
+            for (int i = 0; i < itemSpawnCatalogRecords.Count; i++)
+            {
+                ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[i];
+                if (record != null && MatchesSpawnSearch(record.SearchText, itemSpawnSearch))
+                    spawnCatalogIndexBuffer.Add(i);
+            }
+
+            spawnCatalogIndexBuffer.Sort((a, b) =>
+            {
+                int compare = string.Compare(
+                    itemSpawnCatalogRecords[a].Label,
+                    itemSpawnCatalogRecords[b].Label,
+                    StringComparison.OrdinalIgnoreCase);
+                return itemSpawnSortDescending ? -compare : compare;
+            });
+
+            if (spawnCatalogIndexBuffer.Count == 0)
+            {
+                GUI.Label(area, "No matching items. Search also checks the game's resource path.", bodyStyle);
+                return;
+            }
+
+            const float rowHeight = 42f;
+            const float rowGap = 5f;
+            float contentHeight = spawnCatalogIndexBuffer.Count * (rowHeight + rowGap);
+
+            itemSpawnScroll = GUI.BeginScrollView(
+                area,
+                itemSpawnScroll,
+                new Rect(0f, 0f, area.width - 14f, contentHeight),
+                false,
+                contentHeight > area.height);
+
+            for (int visibleIndex = 0; visibleIndex < spawnCatalogIndexBuffer.Count; visibleIndex++)
+            {
+                int sourceIndex = spawnCatalogIndexBuffer[visibleIndex];
+                ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[sourceIndex];
+                Rect row = new Rect(0f, visibleIndex * (rowHeight + rowGap), area.width - 16f, rowHeight);
+                DrawItemSpawnRow(
+                    row,
+                    record,
+                    sourceIndex == selectedItemSpawnIndex,
+                    "spawn-item-" + sourceIndex,
+                    () =>
+                    {
+                        selectedItemSpawnIndex = sourceIndex;
+                        spawnPreviewSelectionDirty = true;
+                    });
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private void DrawItemSpawnRow(
+            Rect rect,
+            ItemSpawnCatalogRecord record,
+            bool selected,
+            string key,
+            Action onClick)
+        {
+            Event e = Event.current;
+            bool hovered = e != null && rect.Contains(e.mousePosition);
+
+            if (e != null && e.type == EventType.MouseDown && hovered && e.button == 0)
+            {
+                e.Use();
+                if (onClick != null)
+                    onClick();
+                Anim.TriggerPress(rect, key, Anim.KindButtonPress);
+                return;
+            }
+
+            if (e == null || e.type != EventType.Repaint || record == null)
+                return;
+
+            float hoverBlend = Anim.HoverProgress(rect, key, hovered, Anim.KindButtonHover);
+            float pressBlend = Anim.PressProgress(rect, key, Anim.KindButtonPress);
+            Color previous = GUI.color;
+
+            GUI.color = Color.white;
+            DrawRoundedSurface(rect, selected ? buttonActiveBackground : buttonBackground);
+
+            if (hoverBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, hoverBlend * 0.55f);
+                DrawRoundedSurface(rect, buttonHoverBackground);
+            }
+
+            if (selected)
+            {
+                Color accent = UIThemeStyleRender.Accent;
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.16f);
+                DrawRoundedSurface(rect, surfaceRingControl);
+            }
+
+            if (pressBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, pressBlend * 0.25f);
+                DrawRoundedSurface(rect, buttonActiveBackground);
+            }
+
+            GUI.color = selected ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted;
+            GUI.Label(
+                new Rect(rect.x + 10f, rect.y + 4f, rect.width - 24f, 19f),
+                record.Label,
+                bodyStyle);
+
+            GUI.color = record.HasLocalPrefab ? UIThemeStyleRender.TextMuted : UIThemeStyleRender.AccentGlow;
+            string sourceInfo = record.HasLocalPrefab ? "LOCAL PREFAB" : "RESOURCE PATH · NETWORK SPAWN";
+            GUI.Label(
+                new Rect(rect.x + 10f, rect.y + 23f, rect.width - 20f, 14f),
+                sourceInfo,
+                featureStatusStyle);
+
+            if (selected)
+            {
+                GUI.color = UIThemeStyleRender.Accent;
+                GUI.Label(
+                    new Rect(rect.xMax - 23f, rect.y + 3f, 16f, 18f),
+                    "✓",
+                    bodyStyle);
+            }
+
+            GUI.color = previous;
+        }
+
+        private static bool TryConvertSpawnPrice(object rawValue, out float price)
+        {
+            price = 0f;
+            if (rawValue == null)
+                return false;
+
+            try
+            {
+                if (!(rawValue is byte) && !(rawValue is short) && !(rawValue is int) &&
+                    !(rawValue is long) && !(rawValue is float) && !(rawValue is double) &&
+                    !(rawValue is decimal))
+                    return false;
+
+                price = Convert.ToSingle(rawValue);
+                return !float.IsNaN(price) && !float.IsInfinity(price) && price >= 0f;
+            }
+            catch
+            {
+                price = 0f;
+                return false;
+            }
+        }
+
+        private static bool IsValidSpawnPriceRange(float minimum, float maximum)
+        {
+            return !float.IsNaN(minimum) && !float.IsInfinity(minimum) &&
+                   !float.IsNaN(maximum) && !float.IsInfinity(maximum) &&
+                   minimum >= 0f && maximum > 0f && maximum >= minimum;
+        }
+
+        private static bool TryReadSpawnPriceField(object owner, string fieldName, out float value)
+        {
+            value = 0f;
+            if (owner == null || string.IsNullOrEmpty(fieldName))
+                return false;
+
+            try
+            {
+                FieldInfo field = GetCachedField(owner.GetType(), fieldName);
+                return field != null && TryConvertSpawnPrice(field.GetValue(owner), out value);
+            }
+            catch
+            {
+                value = 0f;
+                return false;
+            }
+        }
+
+        private static bool TryGetSpawnItemPriceRange(Item item, out float minimum, out float maximum)
+        {
+            minimum = 0f;
+            maximum = 0f;
+            if (item == null)
+                return false;
+
+            // Item pricing is defined by ItemAttributes.itemValueMin/itemValueMax.
+            // ItemAttributes.value is only the runtime result and is commonly still
+            // its prefab default (100) before the game calls ItemAttributes.GetValue().
+            GameObject prefab = GetItemSpawnLocalPrefab(item);
+            if (prefab == null)
+                return false;
+
+            ItemAttributes attributes = null;
+            try { attributes = prefab.GetComponentInChildren<ItemAttributes>(true); }
+            catch { }
+            if (attributes == null)
+                return false;
+
+            if (itemValueMinField == null)
+                itemValueMinField = GetCachedField(typeof(ItemAttributes), "itemValueMin");
+            if (itemValueMaxField == null)
+                itemValueMaxField = GetCachedField(typeof(ItemAttributes), "itemValueMax");
+            if (itemValueMinField == null || itemValueMaxField == null)
+                return false;
+
+            try
+            {
+                if (!TryConvertSpawnPrice(itemValueMinField.GetValue(attributes), out minimum) ||
+                    !TryConvertSpawnPrice(itemValueMaxField.GetValue(attributes), out maximum))
+                    return false;
+
+                return IsValidSpawnPriceRange(minimum, maximum);
+            }
+            catch
+            {
+                minimum = 0f;
+                maximum = 0f;
+                return false;
+            }
+        }
+
+        private static bool TryGetSpawnValuablePriceRange(
+            PrefabRef entry,
+            out float minimum,
+            out float maximum)
+        {
+            minimum = 0f;
+            maximum = 0f;
+            if (entry == null || entry.Prefab == null)
+                return false;
+
+            ValuableObject valuable = null;
+            try { valuable = entry.Prefab.GetComponentInChildren<ValuableObject>(true); }
+            catch { }
+            if (valuable == null)
+                return false;
+
+            // The actual dollarValueCurrent/original fields are assigned by
+            // DollarValueSetLogic() when a valuable is spawned. On the catalog prefab
+            // they can still contain the default 100, so read the preset range first.
+            if (valuableDollarValueOverrideField == null)
+                valuableDollarValueOverrideField = GetCachedField(typeof(ValuableObject), "dollarValueOverride");
+            if (valuableValuePresetField == null)
+                valuableValuePresetField = GetCachedField(typeof(ValuableObject), "valuePreset");
+
+            float overridePrice = 0f;
+            bool hasOverride = valuableDollarValueOverrideField != null &&
+                TryConvertSpawnPrice(
+                    valuableDollarValueOverrideField.GetValue(valuable), out overridePrice);
+            if (hasOverride && overridePrice > 0f)
+            {
+                minimum = maximum = overridePrice;
+                return true;
+            }
+
+            object valuePreset = null;
+            try
+            {
+                if (valuableValuePresetField != null)
+                    valuePreset = valuableValuePresetField.GetValue(valuable);
+            }
+            catch { }
+
+            if (valuePreset != null)
+            {
+                float presetMinimum;
+                float presetMaximum;
+                if (TryReadSpawnPriceField(valuePreset, "valueMin", out presetMinimum) &&
+                    TryReadSpawnPriceField(valuePreset, "valueMax", out presetMaximum) &&
+                    IsValidSpawnPriceRange(presetMinimum, presetMaximum))
+                {
+                    minimum = presetMinimum;
+                    maximum = presetMaximum;
+                    return true;
+                }
+            }
+
+            // A set flag distinguishes a real spawned runtime value from the
+            // prefab's uninitialized default fields. Original is stable even if the
+            // object has since lost value from damage, so prefer it over current.
+            bool valueWasSet = false;
+            try
+            {
+                if (valuableDollarValueSetField == null)
+                    valuableDollarValueSetField = GetCachedField(typeof(ValuableObject), "dollarValueSet");
+                if (valuableDollarValueSetField != null)
+                    valueWasSet = Convert.ToBoolean(valuableDollarValueSetField.GetValue(valuable));
+            }
+            catch { }
+
+            if (!valueWasSet)
+                return false;
+
+            if (valuableDollarValueOriginalField == null)
+                valuableDollarValueOriginalField = GetCachedField(typeof(ValuableObject), "dollarValueOriginal");
+            if (valuableDollarValueCurrentField == null)
+                valuableDollarValueCurrentField = GetCachedField(typeof(ValuableObject), "dollarValueCurrent");
+
+            float runtimePrice = 0f;
+            if (valuableDollarValueOriginalField != null &&
+                TryConvertSpawnPrice(valuableDollarValueOriginalField.GetValue(valuable), out runtimePrice) &&
+                runtimePrice > 0f)
+            {
+                minimum = maximum = runtimePrice;
+                return true;
+            }
+            if (valuableDollarValueCurrentField != null &&
+                TryConvertSpawnPrice(valuableDollarValueCurrentField.GetValue(valuable), out runtimePrice) &&
+                runtimePrice > 0f)
+            {
+                minimum = maximum = runtimePrice;
+                return true;
+            }
+
+            minimum = maximum = 0f;
+            return false;
+        }
+
+        private static string FormatSpawnPrice(float price)
+        {
+            return "$" + Mathf.RoundToInt(price).ToString("N0");
+        }
+
+        private static string FormatSpawnPriceLabel(float minimum, float maximum)
+        {
+            if (Mathf.Abs(maximum - minimum) < 0.5f)
+                return "PRICE  " + FormatSpawnPrice(minimum);
+
+            return "PRICE RANGE  " + FormatSpawnPrice(minimum) + " – " + FormatSpawnPrice(maximum);
+        }
+
+        private void DrawItemSpawnDetailsCard(Rect card)
+        {
+            DrawCard(card, "SELECTED ITEM");
+
+            ItemSpawnCatalogRecord record = selectedItemSpawnIndex >= 0 &&
+                selectedItemSpawnIndex < itemSpawnCatalogRecords.Count
+                ? itemSpawnCatalogRecords[selectedItemSpawnIndex]
+                : null;
+
+            Rect imageRect = new Rect(card.x + 12f, card.y + 35f, card.width - 24f, 156f);
+            DrawSpawnPreviewImage(imageRect);
+
+            if (record == null)
+            {
+                GUI.Label(
+                    new Rect(card.x + 12f, card.y + 202f, card.width - 24f, 36f),
+                    "Select an item from the catalog to inspect its game prefab.",
+                    featureStatusStyle);
+            }
+            else
+            {
+                GUI.Label(
+                    new Rect(card.x + 12f, card.y + 198f, card.width - 24f, 24f),
+                    record.Label,
+                    sectionStyle);
+
+                float itemPriceMinimum;
+                float itemPriceMaximum;
+                string priceLabel = TryGetSpawnItemPriceRange(
+                    record.Item, out itemPriceMinimum, out itemPriceMaximum)
+                    ? FormatSpawnPriceLabel(itemPriceMinimum, itemPriceMaximum)
+                    : "PRICE  UNAVAILABLE";
+                Color previousPriceColor = GUI.color;
+                GUI.color = UIThemeStyleRender.AccentGlow;
+                GUI.Label(
+                    new Rect(card.x + 12f, card.y + 220f, card.width - 24f, 18f),
+                    priceLabel,
+                    bodyStyle);
+                GUI.color = previousPriceColor;
+
+                string availability = record.HasLocalPrefab
+                    ? "Local prefab available"
+                    : "Resource path available; local preview unavailable";
+                GUI.Label(
+                    new Rect(card.x + 12f, card.y + 240f, card.width - 24f, 16f),
+                    availability,
+                    featureStatusStyle);
+
+                if (itemSpawnPathStyle == null)
+                {
+                    itemSpawnPathStyle = featureStatusStyle != null
+                        ? new GUIStyle(featureStatusStyle)
+                        : new GUIStyle(GUI.skin.label);
+                    itemSpawnPathStyle.clipping = TextClipping.Clip;
+                    itemSpawnPathStyle.wordWrap = false;
+                }
+                GUI.Label(
+                    new Rect(card.x + 12f, card.y + 258f, card.width - 24f, 18f),
+                    string.IsNullOrEmpty(record.ResourcePath) ? "No network resource path" : record.ResourcePath,
+                    itemSpawnPathStyle);
+            }
+
+            float spawnButtonY = card.yMax - 48f;
+            bool canSpawn = cachedHostOrSolo && record != null && CanSpawnItemRecord(record);
+            if (DrawActionButton(
+                new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f),
+                "SPAWN ITEM",
+                UIThemeStyleRender.Accent,
+                canSpawn))
+            {
+                RefreshHostState(true);
+                SpawnSelectedItem();
+            }
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
+                !cachedHostOrSolo
+                    ? "SPAWNING REQUIRES HOST / SOLO"
+                    : record == null
+                        ? "SELECT AN ITEM"
+                        : CanSpawnItemRecord(record)
+                            ? "READY TO SPAWN"
+                            : SemiFunc.IsMultiplayer()
+                                ? "NO NETWORK RESOURCE PATH"
+                                : "LOCAL PREFAB NOT AVAILABLE",
+                featureStatusStyle);
+        }
+
+        private void DrawSpawnCatalogSection(Rect area, bool valuable)
+        {
+            List<string> labels = valuable ? valuableSpawnLabels : itemSpawnLabels;
+            string search = valuable ? valuableSpawnSearch : itemSpawnSearch;
+            int total = labels != null ? labels.Count : 0;
+            int shown = CountSpawnMatches(labels, search);
+
+            const float controlGap = 6f;
+            const float sortWidth = 66f;
+            const float refreshWidth = 74f;
+            float searchWidth = Mathf.Max(150f, area.width - sortWidth - refreshWidth - controlGap * 2f);
+            Rect searchRect = new Rect(area.x, area.y, searchWidth, 23f);
+
+            string nextSearch = DrawSpawnSearchField(searchRect, search, shown, total);
+            if (nextSearch != search)
+            {
+                if (valuable)
+                {
+                    valuableSpawnSearch = nextSearch;
+                    valuableSpawnScroll = Vector2.zero;
+                }
+                else
+                {
+                    itemSpawnSearch = nextSearch;
+                    itemSpawnScroll = Vector2.zero;
+                }
+            }
+
+            float sortX = area.x + searchWidth + controlGap;
+            if (DrawActionButton(
+                new Rect(sortX, area.y, sortWidth, 23f),
+                spawnSortDescending ? "Z–A" : "A–Z",
+                UIThemeStyleRender.TextMuted))
+            {
+                spawnSortDescending = !spawnSortDescending;
+                if (valuable) valuableSpawnScroll = Vector2.zero;
+                else itemSpawnScroll = Vector2.zero;
+            }
+
+            float refreshX = sortX + sortWidth + controlGap;
+            if (DrawActionButton(
+                new Rect(refreshX, area.y, refreshWidth, 23f),
+                "↻  REFRESH",
+                UIThemeStyleRender.Accent))
+            {
+                if (valuable)
+                {
+                    valuableCatalogInitialized = true;
+                    RefreshValuableSpawnCatalog();
+                    valuableSpawnScroll = Vector2.zero;
+                }
+                else
+                {
+                    RefreshItemSpawnCatalog();
+                    itemSpawnScroll = Vector2.zero;
+                }
+
+                labels = valuable ? valuableSpawnLabels : itemSpawnLabels;
+                total = labels.Count;
+                spawnPreviewSelectionDirty = true;
+            }
+
+            float cardY = area.y + 31f;
+            const float cardHeight = 332f;
+            const float cardGap = 10f;
+            float listWidth = Mathf.Clamp((area.width - cardGap) * 0.61f, 260f, area.width - 205f);
+            float detailWidth = area.width - listWidth - cardGap;
+
+            Rect listCard = new Rect(area.x, cardY, listWidth, cardHeight);
+            Rect detailCard = new Rect(listCard.xMax + cardGap, cardY, detailWidth, cardHeight);
+
+            DrawCard(listCard, valuable ? "VALUABLE CATALOG" : "ITEM CATALOG");
+            DrawSpawnSelectionPreviewCard(detailCard, valuable, labels);
+
+            int selectedIndex = valuable ? selectedValuableIndex : selectedItemSpawnIndex;
+            if (total > 0)
+                selectedIndex = Mathf.Clamp(selectedIndex, 0, total - 1);
+            else
+                selectedIndex = -1;
+
+            Rect listArea = new Rect(
+                listCard.x + 10f,
+                listCard.y + 34f,
+                listCard.width - 20f,
+                listCard.height - 44f);
+
+            if (valuable)
+            {
+                DrawSpawnCatalogRows(
+                    listArea, labels, valuableSpawnSearch, ref valuableSpawnScroll, selectedIndex,
+                    (index) =>
+                    {
+                        selectedValuableIndex = index;
+                        spawnPreviewSelectionDirty = true;
+                    }, "valuable");
+            }
+            else
+            {
+                DrawSpawnCatalogRows(
+                    listArea, labels, itemSpawnSearch, ref itemSpawnScroll, selectedIndex,
+                    (index) =>
+                    {
+                        selectedItemSpawnIndex = index;
+                        spawnPreviewSelectionDirty = true;
+                    }, "item");
+            }
+        }
+
+        private void DrawSpawnSelectionPreviewCard(Rect card, bool valuable, List<string> labels)
+        {
+            DrawCard(card, "LIVE GAME PREVIEW");
+
+            int selectedIndex = valuable ? selectedValuableIndex : selectedItemSpawnIndex;
+            bool hasSelection = labels != null && labels.Count > 0;
+            if (hasSelection)
+                selectedIndex = Mathf.Clamp(selectedIndex, 0, labels.Count - 1);
+            else
+                selectedIndex = -1;
+
+            Rect imageRect = new Rect(card.x + 12f, card.y + 35f, card.width - 24f, 164f);
+            DrawSpawnPreviewImage(imageRect);
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 204f, card.width - 24f, 14f),
+                valuable ? "VALUABLE PREFAB" : "ITEM PREFAB",
+                featureStatusStyle);
+
+            string selectedName = selectedIndex >= 0
+                ? labels[selectedIndex]
+                : "Nothing selected";
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 218f, card.width - 24f, 28f),
+                selectedName,
+                sectionStyle);
+
+            float previewPriceMinimum = 0f;
+            float previewPriceMaximum = 0f;
+            bool hasPreviewPrice = false;
+            if (selectedIndex >= 0)
+            {
+                if (valuable && selectedIndex < valuableSpawnEntries.Count)
+                {
+                    hasPreviewPrice = TryGetSpawnValuablePriceRange(
+                        valuableSpawnEntries[selectedIndex],
+                        out previewPriceMinimum,
+                        out previewPriceMaximum);
+                }
+                else if (!valuable && selectedIndex < itemSpawnCatalogRecords.Count)
+                {
+                    ItemSpawnCatalogRecord itemRecord = itemSpawnCatalogRecords[selectedIndex];
+                    hasPreviewPrice = itemRecord != null && TryGetSpawnItemPriceRange(
+                        itemRecord.Item,
+                        out previewPriceMinimum,
+                        out previewPriceMaximum);
+                }
+            }
+
+            string valuablePriceLabel = selectedIndex < 0
+                ? "PRICE  —"
+                : hasPreviewPrice
+                    ? FormatSpawnPriceLabel(previewPriceMinimum, previewPriceMaximum)
+                    : "PRICE  UNAVAILABLE";
+            Color previousPriceColor = GUI.color;
+            GUI.color = UIThemeStyleRender.AccentGlow;
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 246f, card.width - 24f, 18f),
+                valuablePriceLabel,
+                bodyStyle);
+            GUI.color = previousPriceColor;
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.y + 266f, card.width - 24f, 16f),
+                spawnPreviewStatus,
+                featureStatusStyle);
+
+            float spawnButtonY = card.yMax - 48f;
+            bool canSpawn = cachedHostOrSolo && selectedIndex >= 0;
+            if (DrawActionButton(
+                new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f),
+                valuable ? "SPAWN VALUABLE" : "SPAWN ITEM",
+                UIThemeStyleRender.Accent,
+                canSpawn))
+            {
+                RefreshHostState(true);
+                if (valuable)
+                {
+                    selectedValuableIndex = selectedIndex;
+                    SpawnSelectedValuable();
+                }
+                else
+                {
+                    selectedItemSpawnIndex = selectedIndex;
+                    SpawnSelectedItem();
+                }
+            }
+
+            GUI.Label(
+                new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
+                cachedHostOrSolo ? "HOST / SOLO ACCESS" : "SPAWNING REQUIRES HOST / SOLO",
+                featureStatusStyle);
+        }
+
+        private void DrawSpawnCatalogRows(
+            Rect area,
+            List<string> labels,
+            string filter,
+            ref Vector2 scroll,
+            int selectedIndex,
+            Action<int> onSelect,
+            string keyPrefix)
+        {
+            if (labels == null || labels.Count == 0)
+            {
+                GUI.Label(area, "Catalog is empty. Press Refresh to try again.", bodyStyle);
+                return;
+            }
+
+            spawnCatalogIndexBuffer.Clear();
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (MatchesSpawnSearch(labels[i], filter))
+                    spawnCatalogIndexBuffer.Add(i);
+            }
+
+            spawnCatalogIndexBuffer.Sort((a, b) =>
+            {
+                int compare = string.Compare(labels[a], labels[b], StringComparison.OrdinalIgnoreCase);
+                return spawnSortDescending ? -compare : compare;
+            });
+
+            if (spawnCatalogIndexBuffer.Count == 0)
+            {
+                GUI.Label(area, "No matching entries. Try a shorter search.", bodyStyle);
+                return;
+            }
+
+            const float rowHeight = 27f;
+            const float rowGap = 4f;
+            float contentHeight = spawnCatalogIndexBuffer.Count * (rowHeight + rowGap);
+
+            scroll = GUI.BeginScrollView(
+                area,
+                scroll,
+                new Rect(0f, 0f, area.width - 14f, contentHeight),
+                false,
+                contentHeight > area.height);
+
+            for (int visibleIndex = 0; visibleIndex < spawnCatalogIndexBuffer.Count; visibleIndex++)
+            {
+                int sourceIndex = spawnCatalogIndexBuffer[visibleIndex];
+                Rect row = new Rect(0f, visibleIndex * (rowHeight + rowGap), area.width - 16f, rowHeight);
+                DrawSpawnCatalogRow(row, labels[sourceIndex], sourceIndex == selectedIndex,
+                    keyPrefix + "-" + sourceIndex, () => onSelect?.Invoke(sourceIndex));
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private void DrawSpawnCatalogRow(
+            Rect rect,
+            string label,
+            bool selected,
+            string key,
+            Action onClick)
+        {
+            Event e = Event.current;
+            bool hovered = e != null && rect.Contains(e.mousePosition);
+
+            if (e != null && e.type == EventType.MouseDown && hovered && e.button == 0)
+            {
+                e.Use();
+                onClick?.Invoke();
+                Anim.TriggerPress(rect, key, Anim.KindButtonPress);
+                return;
+            }
+
+            if (e == null || e.type != EventType.Repaint)
+                return;
+
+            float hoverBlend = Anim.HoverProgress(rect, key, hovered, Anim.KindButtonHover);
+            float pressBlend = Anim.PressProgress(rect, key, Anim.KindButtonPress);
+            Color previous = GUI.color;
+
+            GUI.color = Color.white;
+            DrawRoundedSurface(rect, selected ? buttonActiveBackground : buttonBackground);
+
+            if (hoverBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, hoverBlend * 0.55f);
+                DrawRoundedSurface(rect, buttonHoverBackground);
+            }
+
+            if (selected)
+            {
+                Color accent = UIThemeStyleRender.Accent;
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.16f);
+                DrawRoundedSurface(rect, surfaceRingControl);
+            }
+
+            if (pressBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, pressBlend * 0.25f);
+                DrawRoundedSurface(rect, buttonActiveBackground);
+            }
+
+            GUI.color = selected ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted;
+            GUI.Label(
+                new Rect(rect.x + 10f, rect.y + 1f, rect.width - 34f, rect.height - 2f),
+                label,
+                bodyStyle);
+
+            if (selected)
+            {
+                GUI.color = UIThemeStyleRender.Accent;
+                GUI.Label(
+                    new Rect(rect.xMax - 24f, rect.y + 1f, 16f, rect.height - 2f),
+                    "✓",
+                    bodyStyle);
+            }
+
+            GUI.color = previous;
+        }
+
+        private void DrawSpawnCosmeticBoxes(Rect area)
+        {
+            const float gap = 10f;
+            float cardY = area.y + 31f;
+            const float cardHeight = 332f;
+            float leftWidth = Mathf.Clamp((area.width - gap) * 0.56f, 260f, area.width - 205f);
+            float rightWidth = area.width - leftWidth - gap;
+
+            Rect optionsCard = new Rect(area.x, cardY, leftWidth, cardHeight);
+            Rect previewCard = new Rect(optionsCard.xMax + gap, cardY, rightWidth, cardHeight);
+
+            DrawCard(optionsCard, "COSMETIC BOX SPAWNER");
+            GUI.Label(
+                new Rect(optionsCard.x + 12f, optionsCard.y + 39f, optionsCard.width - 24f, 28f),
+                "Choose the rarity to preview its actual in-game box prefab.",
+                bodyStyle);
+
+            const float optionGap = 7f;
+            float optionWidth = (optionsCard.width - 24f - optionGap) * 0.5f;
+            float optionHeight = 38f;
+            for (int i = 0; i < cosmeticBoxLabels.Length; i++)
+            {
+                int column = i % 2;
+                int row = i / 2;
+                Rect optionRect = new Rect(
+                    optionsCard.x + 12f + column * (optionWidth + optionGap),
+                    optionsCard.y + 76f + row * (optionHeight + 8f),
+                    optionWidth,
+                    optionHeight);
+
+                if (DrawActionButton(
+                    optionRect,
+                    cosmeticBoxLabels[i] + (selectedCosmeticBoxIndex == i ? "  ✓" : ""),
+                    selectedCosmeticBoxIndex == i ? UIThemeStyleRender.Accent : UIThemeStyleRender.TextMuted))
+                {
+                    selectedCosmeticBoxIndex = i;
+                    spawnPreviewSelectionDirty = true;
+                }
+            }
+
+            DrawDivider(new Rect(optionsCard.x + 12f, optionsCard.y + 185f, optionsCard.width - 24f, 1f));
+            GUI.Label(
+                new Rect(optionsCard.x + 12f, optionsCard.y + 198f, optionsCard.width - 24f, 35f),
+                "Selected rarity: " + cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] +
+                "\nThe preview uses the box prefab registered by the game.",
+                bodyStyle);
+            GUI.Label(
+                new Rect(optionsCard.x + 12f, optionsCard.y + 239f, optionsCard.width - 24f, 22f),
+                cachedHostOrSolo ? "Spawn access: available" : "Spawn access: host / solo only",
+                featureStatusStyle);
+
+            if (DrawActionButton(
+                new Rect(optionsCard.x + 12f, optionsCard.yMax - 48f, optionsCard.width - 24f, 32f),
+                "SPAWN " + cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)].ToUpperInvariant() + " BOX",
+                UIThemeStyleRender.Accent,
+                cachedHostOrSolo))
+            {
+                RefreshHostState(true);
+                SpawnSelectedCosmeticBox();
+            }
+
+            DrawCard(previewCard, "LIVE GAME PREVIEW");
+            Rect imageRect = new Rect(previewCard.x + 12f, previewCard.y + 35f, previewCard.width - 24f, 205f);
+            DrawSpawnPreviewImage(imageRect);
+            GUI.Label(
+                new Rect(previewCard.x + 12f, previewCard.y + 247f, previewCard.width - 24f, 18f),
+                cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] + " BOX",
+                sectionStyle);
+            GUI.Label(
+                new Rect(previewCard.x + 12f, previewCard.y + 270f, previewCard.width - 24f, 32f),
+                spawnPreviewStatus,
+                featureStatusStyle);
+        }
+
+        private static bool MatchesSpawnSearch(string label, string query)
+        {
+            if (string.IsNullOrEmpty(query))
+                return true;
+            if (string.IsNullOrEmpty(label))
+                return false;
+
+            string[] tokens = query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int t = 0; t < tokens.Length; t++)
+            {
+                if (label.IndexOf(tokens[t], StringComparison.OrdinalIgnoreCase) < 0)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private int CountSpawnMatches(List<string> labels, string query)
+        {
+            if (labels == null)
+                return 0;
+            if (string.IsNullOrEmpty(query))
+                return labels.Count;
+
+            int n = 0;
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (MatchesSpawnSearch(labels[i], query))
+                    n++;
+            }
+
+            return n;
+        }
+
+        // [ search field ............ ][ 12 / 87 ][ icon / x ]
+        private string DrawSpawnSearchField(Rect rect, string value, int shown, int total)
+        {
+            value = value ?? "";
+
+            if (spawnSearchHintStyle == null || spawnSearchCountStyle == null)
+            {
+                GUIStyle baseStyle = featureStatusStyle ?? GUI.skin.label;
+                spawnSearchHintStyle = new GUIStyle(baseStyle);
+                spawnSearchHintStyle.alignment = TextAnchor.MiddleLeft;
+                spawnSearchHintStyle.clipping = TextClipping.Clip;
+                spawnSearchHintStyle.wordWrap = false;
+                spawnSearchCountStyle = new GUIStyle(baseStyle);
+                spawnSearchCountStyle.alignment = TextAnchor.MiddleRight;
+                spawnSearchCountStyle.wordWrap = false;
+            }
+
+            if (spawnSearchIcon == null)
+                spawnSearchIcon = global::Insightware.Styles.InsightwareIconFactory.Create(6, 64);
+
+            const float iconW = 20f;
+            const float countW = 54f;
+            Rect fieldRect = new Rect(rect.x, rect.y, rect.width - countW - iconW - 4f, rect.height);
+            Rect countRect = new Rect(fieldRect.xMax, rect.y, countW, rect.height);
+            Rect iconRect = new Rect(countRect.xMax + 4f, rect.y, iconW, rect.height);
+
+            Color prev = GUI.color;
+            Event e = Event.current;
+            bool hasText = value.Length > 0;
+
+            // The clear button is drawn before the TextField so the field cannot swallow its click.
+            if (hasText)
+            {
+                bool hover = e != null && iconRect.Contains(e.mousePosition);
+                GUI.color = hover ? UIThemeStyleRender.ToggleOff : UIThemeStyleRender.TextMuted;
+                if (GUI.Button(iconRect, "×", spawnSearchCountStyle))
+                {
+                    GUIUtility.keyboardControl = 0;
+                    GUI.color = prev;
+                    return "";
+                }
+            }
+            else if (e != null && e.type == EventType.Repaint && spawnSearchIcon != null)
+            {
+                GUI.color = UIThemeStyleRender.TextMuted;
+                Rect ic = new Rect(iconRect.x + 3f, iconRect.y + (iconRect.height - 14f) * 0.5f, 14f, 14f);
+                GUI.DrawTexture(ic, spawnSearchIcon, ScaleMode.ScaleToFit, true);
+            }
+
+            GUI.color = prev;
+
+            string result = DrawModernTextField(fieldRect, value) ?? "";
+
+            if (result.Length == 0)
+            {
+                GUI.color = new Color(prev.r, prev.g, prev.b, prev.a * 0.45f);
+                GUI.Label(
+                    new Rect(fieldRect.x + 8f, fieldRect.y, fieldRect.width - 12f, fieldRect.height),
+                    "Search by name...",
+                    spawnSearchHintStyle
+                );
+            }
+
+            if (hasText && shown == 0)
+                GUI.color = UIThemeStyleRender.ToggleOff;
+            else if (hasText)
+                GUI.color = UIThemeStyleRender.AccentGlow;
+            else
+                GUI.color = UIThemeStyleRender.TextMuted;
+
+            GUI.Label(countRect, hasText ? (shown + " / " + total) : total.ToString(), spawnSearchCountStyle);
+            GUI.color = prev;
+
+            return result;
+        }
+
+        private void DrawSpawnList(
+            Rect area,
+            List<string> labels,
+            string filter,
+            ref Vector2 scroll,
+            Action<int> onSelect)
+        {
+            if (labels == null || labels.Count == 0)
+            {
+                GUI.Label(
+                    area,
+                    "Catalog is empty (start a level).",
+                    bodyStyle
+                );
+                return;
+            }
+
+            spawnFilterBuffer.Clear();
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (MatchesSpawnSearch(labels[i], filter))
+                    spawnFilterBuffer.Add(i);
+            }
+
+            if (spawnFilterBuffer.Count == 0)
+            {
+                GUI.Label(
+                    area,
+                    "Nothing found for \"" + (filter ?? "").Trim() + "\".",
+                    bodyStyle
+                );
+                return;
+            }
+
+            const float btnH = 22f;
+            const float btnGap = 7f;
+            const int columns = 3;
+
+            int rows = Mathf.CeilToInt(
+                spawnFilterBuffer.Count / (float)columns
+            );
+
+            float contentH = rows * (btnH + btnGap);
+
+            bool needsScroll = contentH > area.height;
+
+            scroll = GUI.BeginScrollView(
+                area,
+                scroll,
+                new Rect(
+                    0f,
+                    0f,
+                    area.width - (needsScroll ? 16f : 0f),
+                    contentH
+                ),
+                false,
+                needsScroll
+            );
+
+            float innerW =
+                area.width - (needsScroll ? 16f : 0f);
+
+            float innerBtnW =
+                (innerW - (columns - 1) * btnGap) / columns;
+
+            for (int v = 0; v < spawnFilterBuffer.Count; v++)
+            {
+                int i = spawnFilterBuffer[v];
+                int col = v % columns;
+                int row = v / columns;
+
+                Rect r = new Rect(
+                    col * (innerBtnW + btnGap),
+                    row * (btnH + btnGap),
+                    innerBtnW,
+                    btnH
+                );
+
+                if (DrawActionButton(
+                    r,
+                    labels[i],
+                    UIThemeStyleRender.Accent))
+                {
+                    onSelect?.Invoke(i);
+                    break;
+                }
+            }
+
+            GUI.EndScrollView();
+        }
+
+        // ============================================================
+        // ENEMIES
+        // ============================================================
+
+        private void DrawEnemiesTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Enemies",
+                "Spawn monsters and perform quick actions."
+            );
+
+            RefreshHostState(false);
+
+            if (enemySpawnEntries.Count == 0)
+                RefreshEnemySpawnCatalog();
+
+            float cardTop = area.y + 49f;
+
+            // OPTIONS
+            Rect optionsCard = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                124f
+            );
+
+            DrawCard(optionsCard, "OPTIONS");
+
+            DrawToggle(
+                new Rect(
+                    optionsCard.x + 12f,
+                    optionsCard.y + 35f,
+                    optionsCard.width - 24f,
+                    20f
+                ),
+                "Unlimited Hold Duration",
+                ref enemyNoHoldTime
+            );
+
+            DrawToggle(
+                new Rect(
+                    optionsCard.x + 12f,
+                    optionsCard.y + 58f,
+                    optionsCard.width - 24f,
+                    20f
+                ),
+                "No Aggro",
+                ref enemyNoAggro
+            );
+
+            Color killColor = new Color(0.78f, 0.20f, 0.24f, 1f);
+
+            if (DrawActionButton(
+                new Rect(
+                    optionsCard.x + 12f,
+                    optionsCard.y + 85f,
+                    optionsCard.width - 24f,
+                    24f
+                ),
+                "KILL ALL",
+                killColor))
+            {
+                RefreshHostState(true);
+                KillAllMonsters();
+            }
+
+            DrawRestrictionNote(
+                new Rect(optionsCard.x + 12f, optionsCard.y + 110f, optionsCard.width - 24f, 10f),
+                "Unlimited Hold / No Aggro / Kill All: host / solo only."
+            );
+
+            // SPAWN
+            float spawnY = cardTop + 136f;
+
+            if (enemySpawnEntries.Count == 0)
+            {
+                Rect emptyCard = new Rect(
+                    area.x,
+                    spawnY,
+                    area.width,
+                    70f
+                );
+
+                DrawCard(emptyCard, "SPAWN ENEMY");
+
+                GUI.Label(
+                    new Rect(
+                        emptyCard.x + 12f,
+                        emptyCard.y + 35f,
+                        emptyCard.width - 24f,
+                        22f
+                    ),
+                    "EnemySetup not found.",
+                    bodyStyle
+                );
+
+                DrawStatus(area, spawnY - area.y + 70f + 8f);
+                return;
+            }
+
+            const int columns = 3;
+            const float gap = 9f;
+            const float buttonHeight = 24f;
+            const float rowGap = 5f;
+
+            spawnFilterBuffer.Clear();
+            for (int i = 0; i < enemySpawnEntries.Count; i++)
+            {
+                EnemySetup candidate = enemySpawnEntries[i];
+                if (candidate != null && MatchesSpawnSearch(CleanMonsterName(candidate.name), enemySpawnSearch))
+                    spawnFilterBuffer.Add(i);
+            }
+
+            int rows = Mathf.Max(
+                1,
+                Mathf.CeilToInt(
+                    spawnFilterBuffer.Count / (float)columns
+                )
+            );
+
+            const float enemySearchRowH = 28f;
+
+            float spawnHeight =
+                30f +
+                35f +
+                enemySearchRowH +
+                rows * (buttonHeight + rowGap) +
+                8f;
+
+            Rect spawnCard = new Rect(
+                area.x,
+                spawnY,
+                area.width,
+                spawnHeight
+            );
+
+            DrawCard(spawnCard, "SPAWN ENEMY");
+
+            enemySpawnSearch = DrawSpawnSearchField(
+                new Rect(spawnCard.x + 12f, spawnCard.y + 35f, spawnCard.width - 24f, 22f),
+                enemySpawnSearch,
+                spawnFilterBuffer.Count,
+                enemySpawnEntries.Count
+            );
+
+            float listTop = spawnCard.y + 35f + enemySearchRowH;
+
+            float buttonWidth =
+                (
+                    spawnCard.width -
+                    24f -
+                    gap * (columns - 1)
+                ) / columns;
+
+            if (spawnFilterBuffer.Count == 0)
+            {
+                GUI.Label(
+                    new Rect(spawnCard.x + 12f, listTop, spawnCard.width - 24f, buttonHeight),
+                    "Nothing found for \"" + (enemySpawnSearch ?? "").Trim() + "\".",
+                    bodyStyle
+                );
+            }
+
+            for (int v = 0; v < spawnFilterBuffer.Count; v++)
+            {
+                int i = spawnFilterBuffer[v];
+                EnemySetup setup = enemySpawnEntries[i];
+                if (setup == null)
+                    continue;
+
+                int column = v % columns;
+                int row = v / columns;
+
+                float x =
+                    spawnCard.x +
+                    12f +
+                    column * (buttonWidth + gap);
+
+                float y =
+                    listTop +
+                    row * (buttonHeight + rowGap);
+
+                string label = CleanMonsterName(setup.name);
+
+                if (DrawActionButton(
+                    new Rect(x, y, buttonWidth, buttonHeight),
+                    label,
+                    UIThemeStyleRender.Accent))
+                {
+                    selectedEnemySetupIndex = i;
+                    RefreshHostState(true);
+                    SpawnSelectedEnemy();
+                    break;
+                }
+            }
+
+            DrawRestrictionNote(
+                new Rect(spawnCard.x + 12f, spawnCard.y + spawnHeight - 17f, spawnCard.width - 24f, 11f),
+                "Enemy spawning: host / solo only."
+            );
+
+            DrawStatus(area, spawnY - area.y + spawnHeight + 8f);
+        }
+
+        // ============================================================
+        // ENEMY MASS ACTION
+        // ============================================================
+
+        private void KillAllMonsters()
+        {
+            if (!cachedHostOrSolo)
+            {
+                featureStatus =
+                    "Killing monsters is available only in host/solo.";
+                return;
+            }
+
+            EnemyDirector director = EnemyDirector.instance;
+
+            if (director == null || director.enemiesSpawned == null)
+            {
+                featureStatus = "EnemyDirector not found.";
+                return;
+            }
+
+            List<EnemyParent> snapshot =
+                new List<EnemyParent>(director.enemiesSpawned);
+
+            int killed = 0;
+            int despawned = 0;
+
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                EnemyParent parent = snapshot[i];
+                if (parent == null)
+                    continue;
+
+                Enemy enemy = GetEnemyFromParent(parent);
+                bool handled = false;
+
+                try
+                {
+                    object healthObject =
+                        enemy != null
+                            ? ReadMemberObject(enemy, "Health")
+                            : null;
+
+                    if (healthObject != null)
+                    {
+                        Type healthType = healthObject.GetType();
+
+                        MethodInfo deathMethod =
+                            FindMethod(healthType, "Death", 0);
+
+                        if (deathMethod == null)
+                            deathMethod =
+                                FindMethod(healthType, "DeathRPC", 0);
+
+                        if (deathMethod != null)
+                        {
+                            deathMethod.Invoke(healthObject, null);
+                            killed++;
+                            handled = true;
+                        }
+                    }
+                }
+                catch { }
+
+                if (handled)
+                    continue;
+
+                try
+                {
+                    MethodInfo despawnMethod =
+                        FindMethod(parent.GetType(), "Despawn", 0);
+
+                    if (despawnMethod != null)
+                    {
+                        despawnMethod.Invoke(parent, null);
+                        despawned++;
+                        handled = true;
+                    }
+                }
+                catch { }
+
+                if (!handled)
+                {
+                    try
+                    {
+                        if (parent.gameObject != null)
+                        {
+                            UnityEngine.Object.Destroy(parent.gameObject);
+                            despawned++;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            featureStatus =
+                "Monsters killed: " + killed +
+                ". Despawned: " + despawned + ".";
+        }
+
+        // ============================================================
+        // ESP
+        // ============================================================
+
+        // ---- ESP tab layout metrics (shared by DrawEspTab and GetContentHeight) ----
+        private const float EspSectionGap = 16f;
+        private const float EspCardHeaderHeight = 36f;
+        private const float EspMonsterCardHeight = 214f;
+        private const float EspPlayerCardHeight = 196f;
+        private const float EspItemCardHeight = 232f;
+        private const float EspMarkerCardHeight = 112f;
+        private const float EspMarkerRowGap = 12f;
+        private const float EspCosmeticCardHeight = 66f;
+
+        private static float GetEspTabContentHeight()
+        {
+            return 49f +
+                   EspMonsterCardHeight + EspSectionGap +
+                   EspPlayerCardHeight + EspSectionGap +
+                   EspItemCardHeight + EspSectionGap +
+                   EspMarkerCardHeight + EspMarkerRowGap +
+                   EspCosmeticCardHeight + 8f +
+                   28f + 24f;
+        }
+
+        private void DrawEspTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "ESP",
+                "Monsters, players, items and world markers — labels and chams grouped per target."
+            );
+
+            float y = area.y + 49f;
+            Rect left;
+            Rect right;
+
+            // ── 1. MONSTERS ────────────────────────────────────────────────
+            Rect monsterCard = new Rect(area.x, y, area.width, EspMonsterCardHeight);
+            DrawCard(monsterCard, "MONSTER ESP");
+            GetEspColumns(monsterCard, out left, out right);
+            DrawEspColumnTitle(left, "LABELS");
+            DrawEspColumnTitle(right, "CHAMS");
+
+            DrawToggle(EspRow(left, 0f), "Monster Labels", ref espMonsters);
+            DrawToggle(EspRow(left, 22f), "Show Name", ref espShowName);
+            DrawToggle(EspRow(left, 44f), "Show Distance", ref espShowDistance);
+            Rect monsterLabelSliders = EspRow(left, 72f, 78f);
+            DrawSlider(monsterLabelSliders, 0f, "Range", ref espMaxDistance, 25f, 300f, "0m");
+            DrawSliderInt(monsterLabelSliders, 28f, "Text Size", ref espFontSize, 11, 20);
+            DrawSlider(monsterLabelSliders, 56f, "Height", ref espHeightOffset, 0.2f, 2.5f, "0.0");
+
+            DrawEspChamsColumnWithOutline(
+                right,
+                "Enable Monster Chams", ref monsterChams,
+                ref monsterChamsThinOutline,
+                ref monsterChamsShowVisible,
+                ref monsterChamsOpacity,
+                ref monsterChamsMaxDistance);
+
+            y += EspMonsterCardHeight;
+            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
+            y += EspSectionGap;
+
+            // ── 2. PLAYERS ─────────────────────────────────────────────────
+            Rect playerCard = new Rect(area.x, y, area.width, EspPlayerCardHeight);
+            DrawCard(playerCard, "PLAYER ESP");
+            GetEspColumns(playerCard, out left, out right);
+            DrawEspColumnTitle(left, "LABELS");
+            DrawEspColumnTitle(right, "CHAMS");
+
+            DrawToggle(EspRow(left, 0f), "Show Players Through Walls", ref espPlayers);
+            GUI.Label(EspRow(left, 28f, 36f),
+                "Displays remote player names and distance labels.", bodyStyle);
+
+            DrawEspChamsColumnWithOutline(
+                right,
+                "Enable Player Chams", ref playerChams,
+                ref playerChamsThinOutline,
+                ref playerChamsShowVisible,
+                ref playerChamsOpacity,
+                ref playerChamsMaxDistance);
+
+            y += EspPlayerCardHeight;
+            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
+            y += EspSectionGap;
+
+            // ── 3. ITEMS ───────────────────────────────────────────────────
+            // Valuable chams are restricted to ValuableDirector's valuableList in
+            // RepoFunctions.cs, rather than every physics-tagged prop.
+            Rect itemCard = new Rect(area.x, y, area.width, EspItemCardHeight);
+            DrawCard(itemCard, "ITEM ESP");
+            GetEspColumns(itemCard, out left, out right);
+            DrawEspColumnTitle(left, "LABELS");
+            DrawEspColumnTitle(right, "VALUABLE CHAMS");
+
+            DrawToggle(EspRow(left, 0f), "Item Labels", ref espItems);
+            DrawToggle(EspRow(left, 22f), "Show Item Name", ref espItemShowName);
+            DrawToggle(EspRow(left, 44f), "Show Value", ref espItemShowValue);
+            DrawToggle(EspRow(left, 66f), "Show Distance", ref espItemShowDistance);
+            DrawToggle(EspRow(left, 88f), "Valuables Only (off = regular items)", ref espItemValuablesOnly);
+            Rect itemLabelSliders = EspRow(left, 116f, 50f);
+            DrawSlider(itemLabelSliders, 0f, "Range", ref espItemMaxDistance, 10f, 60f, "0m");
+            DrawSliderInt(itemLabelSliders, 28f, "Max Labels", ref espItemMaxLabels, 10, 80);
+
+            DrawEspChamsColumn(
+                right,
+                "Enable Valuable Chams", ref itemChams,
+                ref itemChamsShowVisible,
+                ref itemChamsOpacity,
+                ref itemChamsMaxDistance);
+
+            y += EspItemCardHeight;
+            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
+            y += EspSectionGap;
+
+            // ── 4. WORLD MARKERS (truck, collectors, cosmetic boxes) ───────
+            const float markerGap = 12f;
+            float columnWidth = (area.width - markerGap) * 0.5f;
+
+            Rect truckCard = new Rect(area.x, y, columnWidth, EspMarkerCardHeight);
+            DrawCard(truckCard, "TRUCK ESP");
+            DrawEspCardIcon(truckCard, EspWorldIcons.Truck);
+            DrawToggle(new Rect(truckCard.x + 12f, truckCard.y + 34f,
+                truckCard.width - 24f, 20f), "Truck Through Walls", ref espTruck);
+            if (DrawActionButton(new Rect(truckCard.x + 12f, truckCard.y + 70f,
+                truckCard.width - 24f, 26f), "Teleport To Truck", UIThemeStyleRender.Accent))
+            {
+                TeleportToTruck();
+            }
+
+            Rect collectorCard = new Rect(area.x + columnWidth + markerGap, y,
+                columnWidth, EspMarkerCardHeight);
+            DrawCard(collectorCard, "COLLECTOR ESP");
+            DrawEspCardIcon(collectorCard, EspWorldIcons.Collector);
+            DrawToggle(new Rect(collectorCard.x + 12f, collectorCard.y + 34f,
+                collectorCard.width - 24f, 20f), "Collection Points Through Walls", ref espExtractionPoints);
+            if (DrawActionButton(new Rect(collectorCard.x + 12f, collectorCard.y + 70f,
+                collectorCard.width - 24f, 26f), "Next Collector TP", UIThemeStyleRender.Accent))
+            {
+                TeleportToNextExtractionPoint();
+            }
+
+            y += EspMarkerCardHeight + EspMarkerRowGap;
+
+            Rect cosmeticCard = new Rect(area.x, y, area.width, EspCosmeticCardHeight);
+            DrawCard(cosmeticCard, "COSMETIC BOX ESP");
+            DrawEspCardIcon(cosmeticCard, EspWorldIcons.Cosmetic);
+            DrawToggle(new Rect(cosmeticCard.x + 12f, cosmeticCard.y + 34f,
+                cosmeticCard.width - 24f, 20f), "Cosmetic Box Labels", ref espCosmeticBoxes);
+
+            y += EspCosmeticCardHeight;
+            DrawStatus(area, y - area.y + 8f);
+        }
+
+        // Splits a card into two inner columns (with a hairline gutter divider).
+        private void GetEspColumns(Rect card, out Rect left, out Rect right)
+        {
+            const float padding = 12f;
+            const float gutter = 26f;
+
+            float columnWidth = (card.width - padding * 2f - gutter) * 0.5f;
+            float top = card.y + EspCardHeaderHeight;
+            float height = card.height - EspCardHeaderHeight - 8f;
+
+            left = new Rect(card.x + padding, top, columnWidth, height);
+            right = new Rect(card.x + padding + columnWidth + gutter, top, columnWidth, height);
+
+            DrawCardDivider(new Rect(
+                card.x + padding + columnWidth + gutter * 0.5f,
+                top + 2f,
+                1f,
+                height - 4f));
+        }
+
+        private void DrawEspColumnTitle(Rect column, string text)
+        {
+            GUI.Label(
+                new Rect(column.x, column.y, column.width, 16f),
+                text,
+                featureStatusStyle ?? bodyStyle);
+        }
+
+        // A control row inside a column; column content starts under its title.
+        private static Rect EspRow(Rect column, float y, float height = 20f)
+        {
+            return new Rect(column.x, column.y + 18f + y, column.width, height);
+        }
+
+        // Monster / player Chams with an independent, optional thin silhouette outline.
+        // Valuable Chams continue using the compact legacy block below.
+        private void DrawEspChamsColumnWithOutline(
+            Rect column,
+            string enableLabel,
+            ref bool enabled,
+            ref bool thinOutline,
+            ref bool showVisible,
+            ref float opacity,
+            ref float maxDistance)
+        {
+            DrawToggle(EspRow(column, 0f), enableLabel, ref enabled);
+            DrawToggle(EspRow(column, 22f), "Show Visible Parts", ref showVisible);
+            DrawToggle(EspRow(column, 44f), "Thin Outline", ref thinOutline);
+
+            Rect sliders = EspRow(column, 76f, 50f);
+            DrawSlider(sliders, 0f, "Opacity", ref opacity, 0.10f, 1.00f, "0.00");
+            DrawSlider(sliders, 28f, "Range", ref maxDistance, 100f, 3000f, "0m");
+        }
+
+        // Identical compact chams block for valuables.
+        private void DrawEspChamsColumn(
+            Rect column,
+            string enableLabel,
+            ref bool enabled,
+            ref bool showVisible,
+            ref float opacity,
+            ref float maxDistance)
+        {
+            DrawToggle(EspRow(column, 0f), enableLabel, ref enabled);
+            DrawToggle(EspRow(column, 22f), "Show Visible Parts", ref showVisible);
+
+            Rect sliders = EspRow(column, 50f, 50f);
+            DrawSlider(sliders, 0f, "Opacity", ref opacity, 0.10f, 1.00f, "0.00");
+            DrawSlider(sliders, 28f, "Range", ref maxDistance, 100f, 3000f, "0m");
+        }
+
+        // Thin full-width hairline with a short accent bar in the centre.
+        private static void DrawEspSectionSeparator(Rect area, float y)
+        {
+            DrawDivider(new Rect(area.x, y, area.width, 1f));
+
+            Color previous = GUI.color;
+            Color accent = UIThemeStyleRender.Accent;
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.65f);
+            GUI.DrawTexture(
+                new Rect(area.x + area.width * 0.5f - 22f, y - 0.5f, 44f, 2f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+            GUI.color = previous;
+        }
+
+        // Marker icon in the top-right corner of a card.
+        private static void DrawEspCardIcon(Rect card, Texture2D icon)
+        {
+            if (icon == null)
+                return;
+
+            GUI.DrawTexture(
+                new Rect(card.xMax - 12f - 26f, card.y + 3f, 26f, 26f),
+                icon,
+                ScaleMode.ScaleToFit,
+                true);
+        }
+
+        // ============================================================
+        // OVERVIEW
+        // ============================================================
+
+        private void DrawOverviewTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Overview",
+                "Vision, camera, and visual settings."
+            );
+
+            const float gap = 12f;
+            float cardTop = area.y + 49f;
+            float columnWidth = (area.width - gap) * 0.5f;
+
+            // CAMERA
+            Rect cameraCard = new Rect(
+                area.x,
+                cardTop,
+                columnWidth,
+                130f
+            );
+
+            DrawCard(cameraCard, "CAMERA");
+
+            DrawToggle(
+                new Rect(
+                    cameraCard.x + 12f,
+                    cameraCard.y + 35f,
+                    cameraCard.width - 24f,
+                    20f
+                ),
+                "Enhanced Vision",
+                ref betterVision
+            );
+
+            DrawToggle(
+                new Rect(
+                    cameraCard.x + 12f,
+                    cameraCard.y + 58f,
+                    cameraCard.width - 24f,
+                    20f
+                ),
+                "Infinite Dead Head",
+                ref infiniteDeadHeadBattery
+            );
+
+            DrawToggle(
+                new Rect(
+                    cameraCard.x + 12f,
+                    cameraCard.y + 81f,
+                    cameraCard.width - 24f,
+                    20f
+                ),
+                "Field of View",
+                ref customFov
+            );
+
+            Rect fovInner = new Rect(
+                cameraCard.x + 12f,
+                cameraCard.y + 104f,
+                cameraCard.width - 24f,
+                22f
+            );
+
+            DrawSlider(fovInner, 0f, "FOV", ref customFovValue, 50f, 120f, "0");
+
+            GUI.Label(
+                new Rect(
+                    fovInner.xMax - 54f,
+                    fovInner.y - 1f,
+                    50f,
+                    20f
+                ),
+                Mathf.RoundToInt(customFovValue) + "°",
+                featureStatusStyle
+            );
+
+            // FLASHLIGHT TOGGLES
+            Rect flashCard = new Rect(
+                area.x + columnWidth + gap,
+                cardTop,
+                columnWidth,
+                130f
+            );
+
+            DrawCard(flashCard, "FLASHLIGHT");
+
+            DrawToggle(
+                new Rect(
+                    flashCard.x + 12f,
+                    flashCard.y + 35f,
+                    flashCard.width - 24f,
+                    20f
+                ),
+                "Adjust Intensity",
+                ref flashlightIntensityEnabled
+            );
+
+            DrawToggle(
+                new Rect(
+                    flashCard.x + 12f,
+                    flashCard.y + 58f,
+                    flashCard.width - 24f,
+                    20f
+                ),
+                "Adjust Angle",
+                ref flashlightAngleEnabled
+            );
+
+            DrawToggle(
+                new Rect(
+                    flashCard.x + 12f,
+                    flashCard.y + 81f,
+                    flashCard.width - 24f,
+                    20f
+                ),
+                "Works While Crawling",
+                ref flashlightCrawl
+            );
+
+            DrawCardDescription(
+                new Rect(
+                    flashCard.x + 12f,
+                    flashCard.y + 106f,
+                    flashCard.width - 24f,
+                    20f
+                ),
+                "Configure values below."
+            );
+
+            // FLASHLIGHT VALUES
+            float flashValuesY = cardTop + 142f;
+
+            Rect flashValuesCard = new Rect(
+                area.x,
+                flashValuesY,
+                area.width,
+                105f
+            );
+
+            DrawCard(flashValuesCard, "FLASHLIGHT VALUES");
+
+            Rect flashValuesInner = new Rect(
+                flashValuesCard.x + 12f,
+                flashValuesCard.y + 35f,
+                flashValuesCard.width - 24f,
+                60f
+            );
+
+            DrawSlider(flashValuesInner, 0f, "Intensity", ref flashlightIntensityMultiplier, 0.5f, 10f, "0.0x");
+            DrawSlider(flashValuesInner, 28f, "Angle", ref flashlightAngle, 10f, 179f, "0°");
+
+            // WORLD VISUALS (noise indicator + enemy trajectory)
+            float visualsY = flashValuesY + 105f + 12f;
+            DrawWorldVisualsCard(new Rect(area.x, visualsY, area.width, EspWorldVisualCardHeight));
+
+            float statusY = visualsY - area.y + EspWorldVisualCardHeight + 8f;
+            DrawStatus(area, statusY);
+        }
+
+        // ============================================================
+        // ECONOMY
+        // ============================================================
+
+        private bool TryParseTaxTokenAmount(string input, out int amount)
+        {
+            amount = 0;
+
+            if (string.IsNullOrWhiteSpace(input))
+                return false;
+
+            long parsed;
+            if (!long.TryParse(input.Trim(), out parsed))
+                return false;
+
+            if (parsed <= 0)
+                return false;
+
+            amount = (int)Math.Min(parsed, 1000L);
+            return amount > 0;
+        }
+
+        private void GiveTaxTokens(int rarityIndex)
+        {
+            RefreshHostState(true);
+
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Granting Tax Tokens to self is available only in host/solo.";
+                return;
+            }
+
+            MetaManager meta = MetaManager.instance;
+            if (!IsMetaManagerReadyForTokenGrant(meta))
+            {
+                featureStatus = "MetaManager/token UI is not ready yet.";
+                return;
+            }
+
+            if (CosmeticTokenUI.instance == null)
+            {
+                featureStatus = "CosmeticTokenUI is not ready yet.";
+                return;
+            }
+
+            int amount;
+            if (!TryParseTaxTokenAmount(taxTokenAmountInput, out amount))
+            {
+                featureStatus = "Invalid Tax Tokens amount.";
+                return;
+            }
+
+            rarityIndex = Mathf.Clamp(rarityIndex, 0, 3);
+            SemiFunc.Rarity rarity = (SemiFunc.Rarity)rarityIndex;
+
+            try
+            {
+                for (int i = 0; i < amount; i++)
+                    meta.CosmeticTokenAdd(rarity);
+
+                featureStatus = "Tax Tokens granted to self: " +
+                    taxTokenLabels[rarityIndex] + " x" + amount + ".";
+            }
+            catch (Exception ex)
+            {
+                featureStatus = "Tax Token grant failed: " +
+                    (ex.InnerException ?? ex).Message;
+            }
+        }
+
+        private bool IsMetaManagerReadyForTokenGrant(MetaManager meta)
+        {
+            if (meta == null || CosmeticTokenUI.instance == null)
+                return false;
+
+            // saveReady is internal in the game's assembly, so inspect it defensively
+            // instead of referencing it directly (keeps this mod assembly compilable).
+            try
+            {
+                FieldInfo field = typeof(MetaManager).GetField(
+                    "saveReady",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+                if (field == null || field.FieldType != typeof(bool))
+                    return true; // Fall back for game versions where the field changed.
+
+                return (bool)field.GetValue(meta);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private void DrawEconomyTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Economy",
+                "Valuables and money."
+            );
+
+            float cardTop = area.y + 49f;
+
+            // VALUABLES
+            Rect valCard = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                214f
+            );
+
+            DrawCard(valCard, "VALUABLES");
+
+            DrawToggle(
+                new Rect(
+                    valCard.x + 12f,
+                    valCard.y + 35f,
+                    valCard.width - 24f,
+                    20f
+                ),
+                "Invulnerable",
+                ref valuableNoDamage
+            );
+
+            Rect priceInner = new Rect(
+                valCard.x + 12f,
+                valCard.y + 58f,
+                valCard.width - 24f,
+                22f
+            );
+
+            float prevMult = valuablePriceMultiplier;
+
+            DrawSlider(
+                priceInner,
+                0f,
+                "Price x",
+                ref valuablePriceMultiplier,
+                0.1f,
+                10f,
+                "0.0x"
+            );
+
+            if (Mathf.Abs(valuablePriceMultiplier - prevMult) > 0.001f)
+            {
+                ApplyValuablePriceMultiplier();
+            }
+
+            if (DrawActionButton(
+                new Rect(
+                    valCard.x + 12f,
+                    valCard.y + 88f,
+                    valCard.width - 24f,
+                    24f
+                ),
+                "Set All Prices to 0",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                SetAllValuablesPrice(false);
+            }
+
+            if (DrawActionButton(
+                new Rect(
+                    valCard.x + 12f,
+                    valCard.y + 116f,
+                    valCard.width - 24f,
+                    24f
+                ),
+                "Set All Prices to Max",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                SetAllValuablesPrice(true);
+            }
+
+            if (DrawActionButton(
+                new Rect(
+                    valCard.x + 12f,
+                    valCard.y + 144f,
+                    valCard.width - 24f,
+                    24f
+                ),
+                "Reset Multiplier (x1)",
+                UIThemeStyleRender.Accent))
+            {
+                valuablePriceMultiplier = 1f;
+                ApplyValuablePriceMultiplier();
+            }
+
+            DrawRestrictionNote(
+                new Rect(valCard.x + 12f, valCard.y + 171f, valCard.width - 24f, 12f),
+                "Price changes: host / solo only."
+            );
+
+            GUI.Label(
+                new Rect(
+                    valCard.x + 12f,
+                    valCard.y + 184f,
+                    valCard.width - 24f,
+                    26f
+                ),
+                "Multiplier applies to current prices. Slider: x0.1 to x10.",
+                bodyStyle
+            );
+
+            // MONEY
+            float moneyY = cardTop + 226f;
+
+            Rect moneyCard = new Rect(
+                area.x,
+                moneyY,
+                area.width,
+                118f
+            );
+
+            DrawCard(moneyCard, "MONEY");
+
+            GUI.Label(
+                new Rect(
+                    moneyCard.x + 12f,
+                    moneyCard.y + 35f,
+                    95f,
+                    22f
+                ),
+                "Add amount",
+                bodyStyle
+            );
+
+            addMoneyInput = DrawModernTextField(
+                new Rect(
+                    moneyCard.x + 105f,
+                    moneyCard.y + 35f,
+                    180f,
+                    24f
+                ),
+                addMoneyInput
+            );
+
+            if (DrawActionButton(
+                new Rect(
+                    moneyCard.x + 293f,
+                    moneyCard.y + 34f,
+                    170f,
+                    26f
+                ),
+                "Add money",
+                UIThemeStyleRender.Accent))
+            {
+                AddMoneyFromRoundEndLogic();
+            }
+
+            GUI.Label(
+                new Rect(
+                    moneyCard.x + 12f,
+                    moneyCard.y + 67f,
+                    95f,
+                    22f
+                ),
+                "Remove amount",
+                bodyStyle
+            );
+
+            removeMoneyInput = DrawModernTextField(
+                new Rect(
+                    moneyCard.x + 105f,
+                    moneyCard.y + 67f,
+                    180f,
+                    24f
+                ),
+                removeMoneyInput
+            );
+
+            if (DrawActionButton(
+                new Rect(
+                    moneyCard.x + 293f,
+                    moneyCard.y + 66f,
+                    170f,
+                    26f
+                ),
+                "Remove money",
+                UIThemeStyleRender.Accent))
+            {
+                RemoveMoneyFromRoundEndLogic();
+            }
+
+            DrawRestrictionNote(
+                new Rect(moneyCard.x + 12f, moneyCard.y + 94f, moneyCard.width - 24f, 12f),
+                "Run currency changes: host / solo only."
+            );
+
+            // TAX TOKENS: local profile only. No network recipient-grant controls.
+            float tokenY = moneyY + 130f;
+
+            Rect tokenCard = new Rect(
+                area.x,
+                tokenY,
+                area.width,
+                96f
+            );
+
+            DrawCard(tokenCard, "TAX TOKENS");
+
+            float topY = tokenCard.y + 35f;
+            GUI.Label(
+                new Rect(tokenCard.x + 12f, topY, 48f, 22f),
+                "Amount",
+                bodyStyle
+            );
+
+            taxTokenAmountInput = DrawModernTextField(
+                new Rect(tokenCard.x + 61f, topY, 82f, 24f),
+                taxTokenAmountInput
+            );
+
+            float tokenGap = 6f;
+            float labelColW = 62f;
+            float tokenButtonW =
+                (tokenCard.width - 24f - labelColW - tokenGap * 3f) / 4f;
+
+            GUI.Label(
+                new Rect(tokenCard.x + 12f, tokenCard.y + 62f, labelColW, 24f),
+                "SELF",
+                bodyStyle
+            );
+
+            for (int i = 0; i < taxTokenLabels.Length; i++)
+            {
+                float tokenX = tokenCard.x + 12f + labelColW + i * (tokenButtonW + tokenGap);
+                if (DrawActionButton(
+                    new Rect(tokenX, tokenCard.y + 61f, tokenButtonW, 24f),
+                    taxTokenLabels[i],
+                    UIThemeStyleRender.Accent))
+                {
+                    GiveTaxTokens(i);
+                }
+            }
+
+            // SHOP: keep the existing no-deduction mode and add a separate
+            // option for purchases when the run balance is insufficient.
+            float shopY = tokenY + 108f;
+
+            Rect shopCard = new Rect(
+                area.x,
+                shopY,
+                area.width,
+                106f
+            );
+
+            DrawCard(shopCard, "SHOP");
+
+            DrawToggle(
+                new Rect(shopCard.x + 12f, shopCard.y + 32f,
+                    shopCard.width - 24f, 20f),
+                "Free Shop (all items are free)",
+                ref freeShop
+            );
+
+            DrawToggle(
+                new Rect(shopCard.x + 12f, shopCard.y + 55f,
+                    shopCard.width - 24f, 20f),
+                "Buy Without Funds (keep current balance)",
+                ref shopBuyWithoutFunds
+            );
+
+            GUI.Label(
+                new Rect(shopCard.x + 12f, shopCard.y + 80f,
+                    shopCard.width - 24f, 18f),
+                "Bypasses the shop affordability check without changing your balance.",
+                bodyStyle
+            );
+
+            float statusY = shopY - area.y + 106f + 8f;
+            DrawStatus(area, statusY);
+        }
+
+        // ============================================================
+        // SUB-TAB STATE
+        // ============================================================
+
+        private const int LevelSubTabRun = 0;
+        private const int LevelSubTabLevel = 1;
+        private const int LevelSubTabTools = 2;
+
+        private static readonly string[] LevelSubTabLabels = { "Run", "Level", "Tools" };
+
+        private int levelSubTab = LevelSubTabRun;
+
+        // Shared metrics so the header, content and GetContentHeight stay in sync.
+        private const float LevelPageHeaderHeight = 49f;   // title + subtitle + divider
+        private const float LevelSubTabStripHeight = 30f;
+        private const float LevelSubTabStripGap = 12f;
+        private const float LevelCardGap = 12f;
+        private const float LevelStatusHeight = 28f;
+
+        // ============================================================
+        // LEVEL — horizontal level scrolling
+        // ============================================================
+        private void DrawLevelTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Level",
+                "Run progression, level selection, generation and world tools."
+            );
+
+            if (levelEntries.Count == 0)
+                RefreshLevelCatalog();
+
+            float y = area.y + LevelPageHeaderHeight;
+
+            DrawLevelSubTabs(new Rect(area.x, y, area.width, LevelSubTabStripHeight));
+            y += LevelSubTabStripHeight + LevelSubTabStripGap;
+
+            switch (levelSubTab)
+            {
+                case LevelSubTabLevel:
+                    DrawLevelSubTab_Level(area, ref y);
+                    break;
+
+                case LevelSubTabTools:
+                    DrawLevelSubTab_Tools(area, ref y);
+                    break;
+
+                default:
+                    DrawLevelSubTab_Run(area, ref y);
+                    break;
+            }
+
+            DrawStatus(area, y - area.y);
+        }
+
+        // Height used by MainController.GetContentHeight(TAB_LEVEL).
+        // Callers should use this instead of hard-coding the old 1016f value.
+        private float GetLevelTabContentHeight()
+        {
+            float runHeight =
+                LevelPageHeaderHeight +
+                LevelSubTabStripHeight + LevelSubTabStripGap +
+                130f + LevelCardGap +            // PROGRESS
+                114f + LevelCardGap +            // MOON MANAGEMENT
+                LevelRunCardHeight +             // RUN RULES
+                LevelCardGap +
+                LevelStatusHeight;
+
+            float levelHeight =
+                LevelPageHeaderHeight +
+                LevelSubTabStripHeight + LevelSubTabStripGap +
+                206f + LevelCardGap +            // LEVEL SELECTOR
+                LevelGenCardHeight +             // LEVEL GENERATION
+                LevelCardGap +
+                LevelStatusHeight;
+
+            float toolsHeight =
+                LevelPageHeaderHeight +
+                LevelSubTabStripHeight + LevelSubTabStripGap +
+                76f + LevelCardGap +             // MAP EXPLORATION
+                86f +                            // ITEM TOOLS
+                LevelCardGap +
+                LevelStatusHeight;
+
+            return Mathf.Max(runHeight, Mathf.Max(levelHeight, toolsHeight)) + 12f;
+        }
+
+        // ============================================================
+        // SUB-TAB STRIP
+        // ============================================================
+
+        private void DrawLevelSubTabs(Rect strip)
+        {
+            const float gap = 6f;
+            const float buttonHeight = 26f;
+
+            // The strip is drawn on a subtle plate so it reads as a header, not as
+            // another card. Rounded surface is reused from the shared theme.
+            if (statusBackground != null)
+            {
+                Color prev = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 0.55f);
+                DrawRoundedSurface(strip, statusBackground);
+                GUI.color = prev;
+            }
+
+            float buttonY = strip.y + (strip.height - buttonHeight) * 0.5f;
+            float buttonWidth = (strip.width - gap * (LevelSubTabLabels.Length - 1))
+                                / LevelSubTabLabels.Length;
+
+            for (int i = 0; i < LevelSubTabLabels.Length; i++)
+            {
+                Rect buttonRect = new Rect(
+                    strip.x + i * (buttonWidth + gap),
+                    buttonY,
+                    buttonWidth,
+                    buttonHeight
+                );
+
+                bool selected = levelSubTab == i;
+
+                if (DrawLevelSubTabButton(buttonRect, LevelSubTabLabels[i], selected))
+                {
+                    if (levelSubTab != i)
+                    {
+                        levelSubTab = i;
+                        // Reset transient scroll only when it belongs to the previous
+                        // sub-tab; the horizontal level scroll is shared and stays.
+                        contentScroll = Vector2.zero;
+                    }
+                }
+
+                if (selected)
+                    DrawAccentUnderline(new Rect(buttonRect.x, buttonRect.yMax - 1f, buttonRect.width, 2f));
+            }
+        }
+
+        private bool DrawLevelSubTabButton(Rect rect, string label, bool selected)
+        {
+            Color tint = selected
+                ? UIThemeStyleRender.Accent
+                : UIThemeStyleRender.TextMuted;
+
+            bool clicked = DrawActionButton(rect, label, tint);
+
+            if (selected && buttonStyle != null)
+            {
+                // Redraw the label in a brighter tone so the active tab stands out
+                // even on themes where Accent is close to TextHeader.
+                Color prev = GUI.color;
+                GUI.color = UIThemeStyleRender.TextHeader;
+                GUI.Label(rect, label, buttonStyle);
+                GUI.color = prev;
+            }
+
+            return clicked;
+        }
+
+        private void DrawAccentUnderline(Rect rect)
+        {
+            Color accent = UIThemeStyleRender.Accent;
+            Color prev = GUI.color;
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.95f);
+            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            GUI.color = prev;
+        }
+
+        // ============================================================
+        // SUB-TAB: RUN
+        // ============================================================
+
+        private void DrawLevelSubTab_Run(Rect area, ref float y)
+        {
+            RunManager run = RunManager.instance;
+
+            // ---- PROGRESS ----
+            const float progressHeight = 130f;
+            Rect progressCard = new Rect(area.x, y, area.width, progressHeight);
+            DrawCard(progressCard, "PROGRESS");
+
+            int currentCompleted = run != null
+                ? run.levelsCompleted
+                : requestedCompletedLevels;
+
+            if (!completedLevelsInitialized && run != null)
+            {
+                requestedCompletedLevels = Mathf.Clamp(currentCompleted, 0, MaxCompletedLevels);
+                completedLevelsInitialized = true;
+            }
+
+            DrawLevelsCompletedControl(
+                new Rect(progressCard.x + 12f, progressCard.y + 35f, progressCard.width - 24f, 26f)
+            );
+
+            const float progressButtonGap = 8f;
+            const float maxButtonWidth = 118f;
+            float progressButtonX = progressCard.x + 12f;
+            float progressButtonY = progressCard.y + 66f;
+            float progressButtonWidth = progressCard.width - 24f - maxButtonWidth - progressButtonGap;
+
+            if (DrawActionButton(
+                new Rect(progressButtonX, progressButtonY, progressButtonWidth, 25f),
+                "Apply completed level count (host / solo)",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                ApplyCompletedLevels();
+            }
+
+            if (DrawActionButton(
+                new Rect(progressButtonX + progressButtonWidth + progressButtonGap, progressButtonY, maxButtonWidth, 25f),
+                "Set MAX (9999)",
+                UIThemeStyleRender.Accent))
+            {
+                requestedCompletedLevels = int.MaxValue;
+                completedLevelsInitialized = true;
+                RefreshHostState(true);
+                ApplyCompletedLevels();
+            }
+
+            if (DrawActionButton(
+                new Rect(progressCard.x + 12f, progressCard.y + 94f, progressCard.width - 24f, 25f),
+                "Go to Next Level (host / solo)",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                NextLevel();
+            }
+
+            DrawRestrictionNote(
+                new Rect(progressCard.x + 12f, progressCard.y + 119f, progressCard.width - 24f, 10f),
+                "No fixed final level; practical cap: 9,999. Host / solo only."
+            );
+
+            y += progressHeight + LevelCardGap;
+
+            // ---- MOON MANAGEMENT ----
+            const float moonHeight = 114f;
+            Rect moonCard = new Rect(area.x, y, area.width, moonHeight);
+            DrawCard(moonCard, "MOON MANAGEMENT");
+
+            int maxMoonLevel = run != null && run.moons != null && run.moons.Count > 0
+                ? run.moons.Count
+                : 10;
+            int actualMoonLevel = run != null
+                ? Mathf.Clamp(run.CalculateMoonLevel(run.levelsCompleted), 0, maxMoonLevel)
+                : requestedMoonLevel;
+
+            if (!moonLevelInitialized && run != null)
+            {
+                requestedMoonLevel = actualMoonLevel;
+                moonLevelInitialized = true;
+            }
+
+            DrawSliderInt(
+                new Rect(moonCard.x + 12f, moonCard.y + 31f, moonCard.width - 24f, 25f),
+                0f,
+                "Moon Level",
+                ref requestedMoonLevel,
+                0,
+                maxMoonLevel
+            );
+
+            const float moonButtonGap = 8f;
+            float moonButtonWidth = (moonCard.width - 24f - moonButtonGap) * 0.5f;
+            float moonButtonY = moonCard.y + 61f;
+
+            if (DrawActionButton(
+                new Rect(moonCard.x + 12f, moonButtonY, moonButtonWidth, 24f),
+                "Apply Moon Level (host / solo)",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                ApplyMoonLevel();
+            }
+
+            if (DrawActionButton(
+                new Rect(moonCard.x + 12f + moonButtonWidth + moonButtonGap, moonButtonY, moonButtonWidth, 24f),
+                "Set MAX MOON",
+                UIThemeStyleRender.Accent))
+            {
+                requestedMoonLevel = maxMoonLevel;
+                moonLevelInitialized = true;
+                RefreshHostState(true);
+                ApplyMoonLevel();
+            }
+
+            string currentMoonName = actualMoonLevel > 0 && run != null
+                ? run.MoonGetName(actualMoonLevel)
+                : "No moon tier";
+            GUI.Label(
+                new Rect(moonCard.x + 12f, moonCard.y + 88f, moonCard.width - 24f, 14f),
+                "Current moon tier: " + actualMoonLevel + " — " + currentMoonName,
+                featureStatusStyle
+            );
+
+            DrawRestrictionNote(
+                new Rect(moonCard.x + 12f, moonCard.y + 102f, moonCard.width - 24f, 10f),
+                "Each tier corresponds to a 5-level progression milestone. Host / solo only."
+            );
+
+            y += moonHeight + LevelCardGap;
+
+            // ---- RUN RULES ----
+            DrawLevelRunCard(new Rect(area.x, y, area.width, LevelRunCardHeight));
+            y += LevelRunCardHeight + LevelCardGap;
+        }
+
+        // ============================================================
+        // SUB-TAB: LEVEL
+        // ============================================================
+        // Slider + editable number. Click the number to type a value, Enter / focus loss
+        // applies it, Escape cancels. Keeps the slider and the editor in sync.
+        private void DrawLevelsCompletedControl(Rect area)
+        {
+            const float labelW = 112f;
+            const float valueW = 64f;
+            const float gap = 6f;
+
+            GUI.Label(
+                new Rect(area.x, area.y, labelW, 22f),
+                "Levels Completed",
+                bodyStyle
+            );
+
+            float sliderX = area.x + labelW + gap;
+            float sliderW = Mathf.Max(40f, area.width - labelW - valueW - gap * 2f);
+            float sliderY = area.y + 6f;
+
+            // Slider is disabled while editing so it cannot steal the value or the focus.
+            float sliderValue = GUI.HorizontalSlider(
+                new Rect(sliderX, sliderY, sliderW, 12f),
+                requestedCompletedLevels,
+                0f,
+                MaxCompletedLevels,
+                modernSliderStyle,
+                modernSliderThumbStyle
+            );
+
+            if (!completedLevelsEditing)
+            {
+                int rounded = Mathf.RoundToInt(sliderValue);
+                if (rounded != requestedCompletedLevels)
+                    requestedCompletedLevels = rounded;
+            }
+
+            Rect valueRect = new Rect(area.xMax - valueW, area.y, valueW, 22f);
+
+            if (!completedLevelsEditing)
+            {
+                if (DrawActionButton(
+                    valueRect,
+                    requestedCompletedLevels.ToString(),
+                    UIThemeStyleRender.Accent))
+                {
+                    completedLevelsEditing = true;
+                    completedLevelsEditText = requestedCompletedLevels.ToString();
+
+                    // Register the control name *before* asking for focus; otherwise
+                    // FocusControl targets a name that does not exist yet and the field
+                    // never receives keyboard input.
+                    GUI.SetNextControlName(CompletedLevelsFieldName);
+                    GUI.FocusControl(CompletedLevelsFieldName);
+                }
+            }
+            else
+            {
+                Event e = Event.current;
+
+                GUI.SetNextControlName(CompletedLevelsFieldName);
+                completedLevelsEditText = GUI.TextField(
+                    valueRect,
+                    completedLevelsEditText,
+                    9
+                );
+
+                // Keep only digits so the field cannot receive garbage.
+                string digits = "";
+                for (int i = 0; i < completedLevelsEditText.Length; i++)
+                {
+                    char c = completedLevelsEditText[i];
+                    if (c >= '0' && c <= '9')
+                        digits += c;
+                }
+                if (digits != completedLevelsEditText)
+                    completedLevelsEditText = digits;
+
+                bool commit =
+                    e != null &&
+                    e.type == EventType.KeyDown &&
+                    (e.keyCode == KeyCode.Return ||
+                     e.keyCode == KeyCode.KeypadEnter);
+
+                bool cancel =
+                    e != null &&
+                    e.type == EventType.KeyDown &&
+                    e.keyCode == KeyCode.Escape;
+
+                // Commit when focus leaves the field (the game's own focus tracking),
+                // not on every mouse-down outside it.
+                if (!commit && !cancel &&
+                    GUI.GetNameOfFocusedControl() != CompletedLevelsFieldName)
+                {
+                    // Focus was moved away (clicked elsewhere) -> commit.
+                    commit = true;
+                }
+
+                if (cancel)
+                {
+                    completedLevelsEditing = false;
+                    completedLevelsEditText = "";
+                    GUI.FocusControl(null);
+                    if (e != null)
+                        e.Use();
+                }
+                else if (commit)
+                {
+                    int parsed;
+                    if (int.TryParse(completedLevelsEditText, out parsed))
+                    {
+                        // Text field is intentionally not capped by MaxCompletedLevels;
+                        // only the slider uses that cap.
+                        requestedCompletedLevels = Mathf.Max(0, parsed);
+                        completedLevelsInitialized = true;
+                    }
+
+                    completedLevelsEditing = false;
+                    completedLevelsEditText = "";
+                    GUI.FocusControl(null);
+                    if (e != null)
+                        e.Use();
+                }
+            }
+        }
+
+
+        private void DrawLevelSubTab_Level(Rect area, ref float y)
+        {
+            // ---- LEVEL SELECTOR ----
+            const float selectorHeight = 206f;
+            Rect selectorCard = new Rect(area.x, y, area.width, selectorHeight);
+            DrawCard(selectorCard, "LEVEL SELECTOR");
+
+            GUI.Label(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 30f, selectorCard.width - 24f, 16f),
+                "Levels (horizontal scroll; click to select):",
+                featureStatusStyle
+            );
+
+            DrawHorizontalLevelSelector(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 50f, selectorCard.width - 24f, 34f)
+            );
+
+            string selectedName =
+                (selectedMapIndex >= 0 && selectedMapIndex < levelLabels.Count)
+                    ? levelLabels[selectedMapIndex]
+                    : "(none)";
+
+            GUI.Label(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 90f, selectorCard.width - 24f, 20f),
+                "Selected: " + selectedName,
+                bodyStyle
+            );
+
+            if (DrawActionButton(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 116f, selectorCard.width - 24f, 25f),
+                "Go to Selected Level (host / solo)",
+                UIThemeStyleRender.Accent))
+            {
+                RefreshHostState(true);
+                JumpToSelectedLevel();
+            }
+
+            if (DrawActionButton(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 144f, selectorCard.width - 24f, 24f),
+                IsSelectedMapBanned() ? "Add Back to Map Pool" : "Remove from Map Pool",
+                UIThemeStyleRender.Accent))
+            {
+                ToggleSelectedMapBan();
+            }
+
+            mapFilterEnabled = DrawModernToggleButton(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 172f, selectorCard.width - 24f, 22f),
+                "Enable Map Filter",
+                mapFilterEnabled
+            );
+
+            DrawRestrictionNote(
+                new Rect(selectorCard.x + 12f, selectorCard.y + 194f, selectorCard.width - 24f, 10f),
+                "Level selection / map pool filter: host / solo only."
+            );
+
+            y += selectorHeight + LevelCardGap;
+
+            // ---- LEVEL GENERATION ----
+            DrawLevelGenerationCard(new Rect(area.x, y, area.width, LevelGenCardHeight));
+            y += LevelGenCardHeight + LevelCardGap;
+        }
+
+        // ============================================================
+        // SUB-TAB: TOOLS
+        // ============================================================
+
+        private void DrawLevelSubTab_Tools(Rect area, ref float y)
+        {
+            // ---- MAP EXPLORATION ----
+            const float mapHeight = 76f;
+            Rect mapCard = new Rect(area.x, y, area.width, mapHeight);
+            DrawCard(mapCard, "MAP EXPLORATION");
+
+            if (DrawActionButton(
+                new Rect(mapCard.x + 12f, mapCard.y + 31f, mapCard.width - 24f, 24f),
+                "Reveal Entire Map (local only)",
+                UIThemeStyleRender.Accent))
+            {
+                RevealEntireMap();
+            }
+
+            DrawRestrictionNote(
+                new Rect(mapCard.x + 12f, mapCard.y + 57f, mapCard.width - 24f, 12f),
+                "Marks all rooms as explored and fills in the local floor/wall layout."
+            );
+
+            y += mapHeight + LevelCardGap;
+
+            // ---- ITEM TOOLS ----
+            const float toolsHeight = 86f;
+            DrawLevelItemToolsCard(new Rect(area.x, y, area.width, toolsHeight));
+            y += toolsHeight + LevelCardGap;
+        }
+
+        // ============================================================
+        // ITEM TOOLS CARD (unchanged behaviour)
+        // ============================================================
+
+        private void DrawLevelItemToolsCard(Rect toolsCard)
+        {
+            DrawCard(toolsCard, "ITEM TOOLS");
+
+            const float toolGap = 10f;
+            float toolW = (toolsCard.width - 24f - toolGap * 2f) / 3f;
+
+            if (DrawActionButton(
+                new Rect(toolsCard.x + 12f, toolsCard.y + 35f, toolW, 26f),
+                "Teleport All Items",
+                UIThemeStyleRender.Accent))
+            {
+                TeleportAllItemsToPlayer();
+            }
+
+            if (DrawActionButton(
+                new Rect(toolsCard.x + 12f + toolW + toolGap, toolsCard.y + 35f, toolW, 26f),
+                "Remove Looked At",
+                UIThemeStyleRender.Accent))
+            {
+                RemoveLookedAtObject();
+            }
+
+            if (DrawActionButton(
+                new Rect(toolsCard.x + 12f + (toolW + toolGap) * 2f, toolsCard.y + 35f, toolW, 26f),
+                "Remove All Loot",
+                UIThemeStyleRender.Accent))
+            {
+                RemoveAllLoot();
+            }
+
+            DrawRestrictionNote(
+                new Rect(toolsCard.x + 12f, toolsCard.y + 63f, toolsCard.width - 24f, 12f),
+                "Teleport All Items / Remove Looked At / Remove All Loot: host / solo only."
+            );
+        }
+
+        // ============================================================
+        // HORIZONTAL LEVEL SELECTOR (unchanged behaviour)
+        // ============================================================
+
+        private void DrawHorizontalLevelSelector(Rect area)
+        {
+            if (levelLabels.Count == 0)
+            {
+                GUI.Label(area, "No levels found.", bodyStyle);
+                return;
+            }
+
+            const float minButtonWidth = 150f;
+            const float maxButtonWidth = 460f;
+            const float buttonHeight = 28f;
+            const float buttonGap = 6f;
+
+            levelButtonWidths.Clear();
+            float contentWidth = 0f;
+            for (int i = 0; i < levelLabels.Count; i++)
+            {
+                string label = levelLabels[i];
+                if (bannedMapIndexes.Contains(i))
+                    label = "✕ " + label;
+
+                float width = GetLevelButtonWidth(label, minButtonWidth, maxButtonWidth);
+                levelButtonWidths.Add(width);
+                contentWidth += width;
+                if (i > 0)
+                    contentWidth += buttonGap;
+            }
+
+            float viewWidth = Mathf.Max(area.width, contentWidth);
+            levelHorizontalScroll = GUI.BeginScrollView(
+                area,
+                levelHorizontalScroll,
+                new Rect(0f, 0f, viewWidth, buttonHeight + 4f),
+                false,
+                false
+            );
+
+            float buttonX = 0f;
+            for (int i = 0; i < levelLabels.Count; i++)
+            {
+                bool selected = i == selectedMapIndex;
+                bool banned = bannedMapIndexes.Contains(i);
+                string label = levelLabels[i];
+                if (banned)
+                    label = "✕ " + label;
+
+                Color tint = selected
+                    ? new Color(0.30f, 0.72f, 1.00f, 1f)
+                    : (banned
+                        ? new Color(0.55f, 0.28f, 0.30f, 1f)
+                        : UIThemeStyleRender.Accent);
+
+                float width = levelButtonWidths[i];
+                Rect buttonRect = new Rect(buttonX, 2f, width, buttonHeight);
+                if (DrawActionButton(buttonRect, label, tint))
+                {
+                    selectedMapIndex = i;
+                    featureStatus = "Selected level: " + levelLabels[i] + ".";
+                }
+
+                buttonX += width + buttonGap;
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private float GetLevelButtonWidth(string label, float minWidth, float maxWidth)
+        {
+            if (string.IsNullOrEmpty(label))
+                return minWidth;
+
+            float cachedWidth;
+            if (levelButtonWidthCache.TryGetValue(label, out cachedWidth))
+                return cachedWidth;
+
+            GUIStyle measureStyle = buttonStyle != null ? buttonStyle : GUI.skin.label;
+            float measuredWidth = measureStyle.CalcSize(new GUIContent(label)).x + 18f;
+            float width = Mathf.Clamp(measuredWidth, minWidth, maxWidth);
+
+            if (levelButtonWidthCache.Count >= 512)
+                levelButtonWidthCache.Clear();
+
+            levelButtonWidthCache[label] = width;
+            return width;
+        }
+
+        // ============================================================
+        // STATUS / CONTROLS
+        // ============================================================
+
+        private void DrawStatus(Rect area, float y)
+        {
+            Rect rect = new Rect(area.x, area.y + y, area.width, 28f);
+
+            if (statusBackground != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.80f);
+                DrawRoundedSurface(rect, statusBackground);
+                GUI.color = Color.white;
+            }
+
+            GUI.Label(
+                new Rect(rect.x + 10f, rect.y + 3f, rect.width - 20f, 22f),
+                featureStatus,
+                featureStatusStyle
+            );
+        }
+
+        private void DrawSlider(
+            Rect area,
+            float y,
+            string label,
+            ref float value,
+            float min,
+            float max,
+            string format)
+        {
+            GUI.Label(
+                new Rect(area.x, area.y + y, 112f, 22f),
+                label,
+                bodyStyle
+            );
+
+            value = GUI.HorizontalSlider(
+                new Rect(area.x + 108f, area.y + y + 6f, area.width - 162f, 12f),
+                value,
+                min,
+                max,
+                modernSliderStyle,
+                modernSliderThumbStyle
+            );
+
+            GUI.Label(
+                new Rect(area.x + area.width - 50f, area.y + y, 50f, 22f),
+                value.ToString(format),
+                featureStatusStyle
+            );
+        }
+
+        private void DrawSliderInt(
+            Rect area,
+            float y,
+            string label,
+            ref int value,
+            int min,
+            int max)
+        {
+            GUI.Label(
+                new Rect(area.x, area.y + y, 112f, 22f),
+                label,
+                bodyStyle
+            );
+
+            float slider = GUI.HorizontalSlider(
+                new Rect(area.x + 108f, area.y + y + 6f, area.width - 162f, 12f),
+                value,
+                min,
+                max,
+                modernSliderStyle,
+                modernSliderThumbStyle
+            );
+
+            value = Mathf.RoundToInt(slider);
+
+            GUI.Label(
+                new Rect(area.x + area.width - 50f, area.y + y, 50f, 22f),
+                value.ToString(),
+                featureStatusStyle
+            );
+        }
+
+        private void DrawToggle(
+            Rect rect,
+            string label,
+            ref bool value)
+        {
+            bool next = DrawModernToggleButton(rect, label, value);
+
+            if (next == value)
+                return;
+
+            value = next;
+
+            ApplyToggleEffects(label, value);
+        }
+
+        // Status text + host-only guards shared by all feature toggles.
+        private void ApplyToggleEffects(string label, bool value)
+        {
+            featureStatus = label + (value ? " enabled." : " disabled.");
+
+            if (value &&
+                (label == "Rapid Fire" ||
+                 label == "Extra Bullets" ||
+                 label == "Silent Shots" ||
+                 label == "No Misfire"))
+            {
+                RefreshHostState(true);
+                if (!cachedHostOrSolo)
+                    featureStatus = label + " enabled (works only for host / solo).";
+            }
+
+            if (label.StartsWith("Immortality", StringComparison.Ordinal))
+                invincible = value;
+
+            if (label.StartsWith("High Strength", StringComparison.Ordinal))
+            {
+                if (value)
+                {
+                    RefreshHostState(true);
+                    if (!cachedHostOrSolo)
+                    {
+                        highStrength = false;
+                        featureStatus = "High Strength is available only for host/solo.";
+                    }
+                }
+                else
+                {
+                    highStrength = false;
+                }
+            }
+
+            if (label.Contains("Unlimited Range"))
+                unlimitedGrabDistance = value;
+
+            if (label.StartsWith("No Overload", StringComparison.Ordinal))
+                noOverload = value;
+
+            if (label.StartsWith("No Fall Damage", StringComparison.Ordinal))
+                noFallDamage = value;
+
+            if (label.StartsWith("No Aggro", StringComparison.Ordinal))
+            {
+                if (value)
+                {
+                    RefreshHostState(true);
+                    if (!cachedHostOrSolo)
+                    {
+                        enemyNoAggro = false;
+                        featureStatus = "No Aggro is available only for host/solo.";
+                    }
+                }
+                else
+                {
+                    enemyNoAggro = false;
+                }
+            }
+        }
+
+        // Action button that can be disabled: a disabled button is drawn greyed out,
+        // shows no hover/press feedback and never reports a click.
+        private bool DrawActionButton(Rect rect, string label, Color accent, bool enabled)
+        {
+            if (enabled)
+                return DrawActionButton(rect, label, accent);
+
+            Event e = Event.current;
+            if (e != null && e.type == EventType.Repaint)
+            {
+                Color previous = GUI.color;
+                Color muted = UIThemeStyleRender.TextMuted;
+
+                if (buttonBackground != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0.38f);
+                    DrawRoundedSurface(rect, buttonBackground);
+                }
+
+                GUI.color = new Color(muted.r, muted.g, muted.b, 0.45f);
+                GUI.DrawTexture(
+                    new Rect(rect.x + RadiusControl, rect.yMax - 2f, Mathf.Max(0f, rect.width - RadiusControl * 2f), 2f),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+                GUI.color = new Color(1f, 1f, 1f, 0.42f);
+                GUI.Label(
+                    new Rect(rect.x + 8f, rect.y + 1f, rect.width - 16f, rect.height - 2f),
+                    label,
+                    buttonStyle);
+
+                GUI.color = previous;
+            }
+
+            return false;
+        }
+
+        private bool DrawActionButton(Rect rect, string label, Color accent)
+        {
+            Event e = Event.current;
+            bool hover = e != null && rect.Contains(e.mousePosition);
+            bool clicked = false;
+
+            if (e != null && e.type == EventType.MouseDown && hover && e.button == 0)
+            {
+                e.Use();
+                clicked = true;
+                Anim.TriggerPress(rect, label, Anim.KindButtonPress);
+            }
+
+            if (e != null && e.type == EventType.Repaint)
+            {
+                float hoverBlend = Anim.HoverProgress(rect, label, hover, Anim.KindButtonHover);
+                float pressBlend = Anim.PressProgress(rect, label, Anim.KindButtonPress);
+
+                GUI.color = Color.white;
+                DrawRoundedSurface(rect, buttonBackground);
+
+                if (hoverBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hoverBlend);
+                    DrawRoundedSurface(rect, buttonHoverBackground);
+                }
+
+                if (pressBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, pressBlend);
+                    DrawRoundedSurface(rect, buttonActiveBackground);
+                }
+
+                // Accent wash and hairline ring keep the button's own colour (danger, success, ...).
+                float accentAlpha = Mathf.Clamp01(hoverBlend * 0.075f + pressBlend * 0.18f);
+                if (accentAlpha > 0.001f)
+                {
+                    GUI.color = new Color(accent.r, accent.g, accent.b, accentAlpha);
+                    DrawRoundedSurface(rect, surfaceFillControl);
+                }
+
+                float ringAlpha = Mathf.Clamp01(hoverBlend * 0.30f + pressBlend * 0.35f);
+                if (ringAlpha > 0.001f)
+                {
+                    GUI.color = new Color(accent.r, accent.g, accent.b, ringAlpha);
+                    DrawRoundedSurface(rect, surfaceRingControl);
+                }
+
+                // Underline is inset by the corner radius so it never pokes outside the curve.
+                GUI.color = new Color(accent.r, accent.g, accent.b,
+                    Mathf.Lerp(0.27f, 0.42f, Mathf.Max(hoverBlend, pressBlend * 0.6f)));
+                GUI.DrawTexture(
+                    new Rect(rect.x + RadiusControl, rect.yMax - 2f, Mathf.Max(0f, rect.width - RadiusControl * 2f), 2f),
+                    Texture2D.whiteTexture,
+                    ScaleMode.StretchToFill,
+                    true
+                );
+
+                GUI.color = Color.white;
+
+                GUI.Label(
+                    new Rect(rect.x + 8f, rect.y + 1f, rect.width - 16f, rect.height - 2f),
+                    label,
+                    buttonStyle
+                );
+
+                GUI.color = Color.white;
+            }
+
+            return clicked;
+        }
+
+        private bool DrawModernToggleButton(Rect rect, string label, bool value)
+        {
+            Event e = Event.current;
+            bool hover = e != null && rect.Contains(e.mousePosition);
+
+            if (e != null && e.type == EventType.MouseDown && hover && e.button == 0)
+            {
+                e.Use();
+                value = !value;
+            }
+
+            if (e != null && e.type == EventType.Repaint)
+            {
+                float hoverBlend = Anim.HoverProgress(rect, label, hover, Anim.KindToggleHover);
+                float toggleBlend = Anim.ValueProgress(rect, label, value, Anim.KindToggleValue, 0.16f);
+                Color accent = UIThemeStyleRender.Accent;
+
+                GUI.color = Color.white;
+                DrawRoundedSurface(rect, toggleBackground);
+
+                if (hoverBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hoverBlend * 0.38f);
+                    DrawRoundedSurface(rect, panelHoverBackground);
+                }
+
+                if (toggleBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, toggleBlend);
+                    DrawRoundedSurface(rect, toggleOnBackground);
+                }
+
+                float ringAlpha = Mathf.Max(0.12f * hoverBlend, 0.20f * toggleBlend);
+                if (ringAlpha > 0.003f)
+                {
+                    GUI.color = new Color(accent.r, accent.g, accent.b, ringAlpha);
+                    DrawRoundedSurface(rect, surfaceRingControl);
+                }
+
+                GUI.color = value
+                    ? UIThemeStyleRender.TextHeader
+                    : Color.Lerp(UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, hoverBlend);
+
+                GUI.Label(
+                    new Rect(rect.x + 10f, rect.y, rect.width - 64f, rect.height),
+                    label,
+                    bodyStyle
+                );
+
+                // State and thumb travel are interpolated by Anim.cs, independently of GUI events.
+                Rect trackRect = new Rect(
+                    rect.xMax - 43f,
+                    rect.y + rect.height * 0.5f - 7f,
+                    34f,
+                    14f
+                );
+
+                GUI.color = Color.white;
+                UIThemeStyleRender.DrawNineSlice(trackRect, toggleTrackOffBackground, 7);
+
+                if (toggleBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, toggleBlend);
+                    UIThemeStyleRender.DrawNineSlice(trackRect, toggleTrackOnBackground, 7);
+                }
+
+                float knobX = Mathf.Lerp(trackRect.x + 1f, trackRect.xMax - 13f, toggleBlend);
+                Rect knobRect = new Rect(knobX, trackRect.y + 1f, 12f, 12f);
+
+                if (toggleThumbBackground != null)
+                {
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(knobRect, toggleThumbBackground, ScaleMode.StretchToFill, true);
+                }
+
+                // The knob colour follows the scheme (Mono turns it dark on the light track).
+                if (toggleThumbOnBackground != null && toggleBlend > 0.001f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, toggleBlend);
+                    GUI.DrawTexture(knobRect, toggleThumbOnBackground, ScaleMode.StretchToFill, true);
+                }
+
+                GUI.color = Color.white;
+            }
+
+            return value;
+        }
+
+        private string DrawModernTextField(Rect rect, string value)
+        {
+            if (modernFieldStyle == null)
+                return GUI.TextField(rect, value);
+
+            Rect expanded = new Rect(rect.x, rect.y + 1f, rect.width, rect.height - 2f);
+            return GUI.TextField(expanded, value, modernFieldStyle);
+        }
+
+        private void DrawTopStatusPill(Rect rect, string label)
+        {
+            if (statusBackground != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.72f);
+                DrawRoundedSurface(rect, statusBackground);
+                GUI.color = Color.white;
+            }
+
+            GUI.color = label == "CLIENT"
+                ? UIThemeStyleRender.TextMuted
+                : UIThemeStyleRender.Accent;
+
+            GUI.Label(rect, label, keyStyle);
+            GUI.color = Color.white;
+        }
+
+        // ============================================================
+        // SECTION / CARD DRAWING
+        // ============================================================
+
+        private static void DrawSectionLabel(Rect rect, string text)
+        {
+            Color previous = GUI.color;
+
+            GUI.color = UIThemeStyleRender.Accent;
+            GUI.DrawTexture(
+                new Rect(rect.x, rect.y + 5f, 2f, rect.height - 10f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true
+            );
+
+            GUI.Label(
+                new Rect(rect.x + 8f, rect.y, rect.width - 8f, rect.height),
+                text,
+                UIThemeStyleRender.Section
+            );
+
+            GUI.color = previous;
+        }
+
+        private void DrawSettingsTab(Rect area)
+        {
+            DrawPageHeader(
+                area,
+                "Settings",
+                "Minimal Insightware interface settings."
+            );
+
+            float cardTop = area.y + 57f;
+
+            Rect card = new Rect(
+                area.x,
+                cardTop,
+                area.width,
+                SettingsInterfaceCardHeight
+            );
+
+            DrawCard(card, "INTERFACE");
+
+            DrawToggle(
+                new Rect(
+                    card.x + 14f,
+                    card.y + 36f,
+                    card.width - 28f,
+                    22f
+                ),
+                "Show Watermark",
+                ref showWatermark
+            );
+
+            Rect watermarkSlider = new Rect(
+                card.x + 14f,
+                card.y + 67f,
+                card.width - 28f,
+                22f
+            );
+
+            DrawSlider(
+                watermarkSlider,
+                0f,
+                "Watermark opacity",
+                ref watermarkOpacity,
+                0f,
+                1f,
+                "0%"
+            );
+
+            Rect menuSlider = new Rect(
+                card.x + 14f,
+                card.y + 101f,
+                card.width - 28f,
+                22f
+            );
+
+            DrawSlider(
+                menuSlider,
+                0f,
+                "Menu opacity",
+                ref menuOpacity,
+                0.55f,
+                1f,
+                "0%"
+            );
+
+            // Colour scheme: Frost / Mono / Violet. Applied between GUI events (RequestScheme).
+            DrawSchemePicker(
+                new Rect(
+                    card.x + 14f,
+                    card.y + 138f,
+                    card.width - 28f,
+                    26f
+                )
+            );
+
+            GUI.Label(
+                new Rect(
+                    card.x + 14f,
+                    card.y + 174f,
+                    card.width - 28f,
+                    52f
+                ),
+                "Watermark controls the small top-left overlay.\nMenu opacity affects the complete menu surface.\nColor scheme recolors the whole interface and is remembered.",
+                bodyStyle
+            );
+
+            float extrasBottom = DrawSettingsExtras(area, card.yMax + 12f);
+
+            DrawStatus(area, extrasBottom - area.y + 10f);
+        }
+
+        private void DrawCard(Rect rect, string title)
+        {
+            Color previous = GUI.color;
+            Color accent = UIThemeStyleRender.Accent;
+
+            Event current = Event.current;
+            bool hovered = current != null && rect.Contains(current.mousePosition);
+            float hoverBlend = Anim.HoverProgress(rect, title, hovered, Anim.KindCardHover);
+            float hoverEase = Anim.EaseOutCubic(hoverBlend);
+
+            if (panelBackground != null)
+            {
+                float panelAlpha = Mathf.Clamp01(menuOpacity / 0.96f);
+                GUI.color = new Color(1f, 1f, 1f, panelAlpha);
+                DrawRoundedSurface(rect, panelBackground);
+            }
+
+            if (hoverBlend > 0.001f)
+            {
+                // Soft lift on hover instead of a bright square border.
+                GUI.color = new Color(1f, 1f, 1f, 0.35f * hoverEase);
+                DrawRoundedSurface(rect, panelHoverBackground);
+
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.22f * hoverEase);
+                DrawRoundedSurface(rect, surfaceRingCard);
+            }
+
+            GUI.color = UIThemeStyleRender.TextHeader;
+            GUI.Label(
+                new Rect(rect.x + 12f, rect.y + 6f, rect.width - 24f, 20f),
+                title,
+                UIThemeStyleRender.Section
+            );
+
+            // A short accent marker creates hierarchy without outlining every control.
+            GUI.color = new Color(
+                accent.r,
+                accent.g,
+                accent.b,
+                Mathf.Lerp(0.52f, 0.70f, hoverEase)
+            );
+            GUI.DrawTexture(
+                new Rect(rect.x + 12f, rect.y + 28f, Mathf.Lerp(24f, 32f, hoverEase), 1.5f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true
+            );
+
+            GUI.color = previous;
+        }
+
+        private static void DrawCardDivider(Rect rect)
+        {
+            Color previous = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, 0.055f);
+            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            GUI.color = previous;
+        }
+
+        private void DrawRestrictionNote(Rect rect, string text)
+        {
+            GUI.Label(rect, text, featureStatusStyle ?? bodyStyle);
+        }
+
+        private void DrawCardDescription(Rect rect, string text)
+        {
+            GUI.Label(rect, text, bodyStyle);
+        }
+
+        private static void DrawDivider(Rect rect)
+        {
+            Color previous = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, 0.075f);
+            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            GUI.color = previous;
+        }
+
+        // ============================================================
+        // MENU VISIBILITY / CURSOR
+        // ============================================================
+
+        private void SetMenuVisible(bool visible)
+        {
+            if (visible && (authorization == null || !authorization.IsAuthorized))
+                return;
+
+            if (visible == menuTargetVisible && (!visible || showMenu))
+                return;
+
+            if (visible)
+            {
+                SaveCursorState();
+                CenterWindowOnce();
+
+                menuTargetVisible = true;
+                menuCloseProgress = 1f;
+                Anim.SetMenuTarget(true);
+                showMenu = true;
+
+                // Hide Unity's system cursor; Cursor.cs draws our custom arrow.
+                Cursor.visible = false;
+                Cursor.lockState = CursorLockMode.None;
+
+                UIThemeStyleRender.NotifyWindowOpened();
+            }
+            else
+            {
+                // Preserve a smooth closing fade, but finish in about 0.12 seconds.
+                menuTargetVisible = false;
+                menuCloseProgress = 1f;
+                Anim.SetMenuTarget(false);
+            }
+        }
+
+        private void CenterWindowOnce()
+        {
+            if (windowPositionInitialized ||
+                Screen.width <= 0 ||
+                Screen.height <= 0)
+            {
+                return;
+            }
+
+            // Scale the workspace to the active resolution while keeping a usable
+            // minimum for the fixed-size controls on compact 16:9 displays.
+            float preferredWidth = Mathf.Clamp(Screen.width * 0.54f, 840f, 1000f);
+            float preferredHeight = Mathf.Clamp(Screen.height * 0.70f, 570f, 700f);
+            mainWindowRect.width = Mathf.Min(preferredWidth, Mathf.Max(1f, Screen.width - 20f));
+            mainWindowRect.height = Mathf.Min(preferredHeight, Mathf.Max(1f, Screen.height - 20f));
+
+            mainWindowRect.x = Mathf.Max(
+                10f,
+                (Screen.width - mainWindowRect.width) * 0.5f
+            );
+
+            mainWindowRect.y = Mathf.Max(
+                10f,
+                (Screen.height - mainWindowRect.height) * 0.5f
+            );
+
+            windowPositionInitialized = true;
+        }
+
+        private void ClampWindowToScreen()
+        {
+            float maxX = Mathf.Max(
+                10f,
+                Screen.width - mainWindowRect.width - 10f
+            );
+
+            float maxY = Mathf.Max(
+                10f,
+                Screen.height - mainWindowRect.height - 10f
+            );
+
+            mainWindowRect.x = Mathf.Clamp(
+                mainWindowRect.x,
+                10f,
+                maxX
+            );
+
+            mainWindowRect.y = Mathf.Clamp(
+                mainWindowRect.y,
+                10f,
+                maxY
+            );
+        }
+
+        private bool cursorStateSaved;
+        private bool previousCursorVisible;
+        private CursorLockMode previousCursorLockState;
+
+        private void SaveCursorState()
+        {
+            if (cursorStateSaved)
+                return;
+
+            previousCursorVisible = Cursor.visible;
+            previousCursorLockState = Cursor.lockState;
+            cursorStateSaved = true;
+        }
+
+        private void RestoreCursorState()
+        {
+            if (!cursorStateSaved)
+                return;
+
+            Cursor.visible = previousCursorVisible;
+            Cursor.lockState = previousCursorLockState;
+            cursorStateSaved = false;
+        }
+
+        // ============================================================
+        // PATCH ACCESSORS
+        // ============================================================
+
+        private bool RuntimeLicenseAuthorized => authorization != null && authorization.IsAuthorized;
+
+        public bool InvincibleEnabled => RuntimeLicenseAuthorized && invincible;
+        public bool InfiniteStaminaEnabled => RuntimeLicenseAuthorized && infiniteStamina;
+        public bool InfiniteJumpsEnabled => RuntimeLicenseAuthorized && infiniteJumps;
+        public bool NoTumbleEnabled => RuntimeLicenseAuthorized && noTumble;
+        public bool NoFallDamageEnabled => RuntimeLicenseAuthorized && noFallDamage;
+        public float WalkSpeedMultiplier => RuntimeLicenseAuthorized ? walkSpeedMultiplier : 1f;
+        public float CrouchSpeedMultiplier => RuntimeLicenseAuthorized ? crouchSpeedMultiplier : 1f;
+        public float SprintSpeedMultiplier => RuntimeLicenseAuthorized ? sprintSpeedMultiplier : 1f;
+        public float JumpForceMultiplier => RuntimeLicenseAuthorized ? jumpForceMultiplier : 1f;
+        public float GravityMultiplier => RuntimeLicenseAuthorized ? gravityMultiplier : 1f;
+        public bool UnlimitedGrabDistanceEnabled => RuntimeLicenseAuthorized && unlimitedGrabDistance;
+        public bool HighStrengthEnabled => RuntimeLicenseAuthorized && highStrength;
+        public bool NoOverloadEnabled => RuntimeLicenseAuthorized && noOverload;
+        public bool EnemyNoHoldTimeEnabled => RuntimeLicenseAuthorized && enemyNoHoldTime;
+        public bool EnemyNoAggroEnabled => RuntimeLicenseAuthorized && enemyNoAggro;
+        public bool InfiniteDeadHeadBatteryEnabled => RuntimeLicenseAuthorized && infiniteDeadHeadBattery;
+        public bool BetterVisionEnabled => RuntimeLicenseAuthorized && betterVision;
+        public bool MaxWeaponBatteryEnabled => RuntimeLicenseAuthorized && maxWeaponBattery;
+        public bool WeaponLaserEnabled => RuntimeLicenseAuthorized && weaponLaser;
+        public bool GunRapidFireEnabled => RuntimeLicenseAuthorized && gunRapidFire;
+        public float GunRapidFireCooldown => Mathf.Clamp(gunRapidFireCooldown, 0.05f, 1f);
+        public bool GunExtraBulletsEnabled => RuntimeLicenseAuthorized && gunExtraBullets;
+        public int GunBulletCount => Mathf.Clamp(gunBulletCount, 1, 10);
+        public bool GunSilentShotsEnabled => RuntimeLicenseAuthorized && gunSilentShots;
+        public bool GunNoMisfireEnabled => RuntimeLicenseAuthorized && gunNoMisfire;
+        public bool FlashlightCrawlEnabled => RuntimeLicenseAuthorized && flashlightCrawl;
+        public bool ValuableNoDamageEnabled => RuntimeLicenseAuthorized && valuableNoDamage;
+        public bool MapFilterEnabled => RuntimeLicenseAuthorized && mapFilterEnabled;
+        public bool HostOrSoloCached => cachedHostOrSolo;
+        public PlayerAvatar LocalPlayer => localPlayer;
+        public bool FreeShopEnabled => RuntimeLicenseAuthorized && freeShop;
+        public bool ShopPurchaseWithoutFundsEnabled => RuntimeLicenseAuthorized && shopBuyWithoutFunds;
+        public bool DamageMultiplierEnabled => RuntimeLicenseAuthorized && damageMultiplierEnabled;
+        public float DamageMultiplierValue => RuntimeLicenseAuthorized ? damageMultiplierValue : 1f;
+
+        public bool IsLocalPlayerController(PlayerController controller)
+        {
+            if (controller == null)
+                return false;
+
+            try
+            {
+                return
+                    PlayerController.instance == controller ||
+                    (
+                        localPlayer != null &&
+                        controller.GetComponentInParent<PlayerAvatar>() ==
+                        localPlayer
+                    );
+            }
+            catch
+            {
+                return PlayerController.instance == controller;
+            }
+        }
+
+        public bool IsMapBanned(int index)
+        {
+            return
+                mapFilterEnabled &&
+                bannedMapIndexes.Contains(index);
+        }
+
+        // ============================================================
+        // GUI STYLES
+        // ============================================================
+
+        private void EnsureStyles()
+        {
+            if (stylesInitialized)
+                return;
+
+            UIThemeStyleRender.EnsureInitialized();
+            EnsureCustomCursor();
+
+            modernWindowStyle = new GUIStyle(UIThemeStyleRender.Window())
+            {
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+
+            // Every colour comes from the active scheme (Frost / Mono / Violet). Surfaces are
+            // created at a size derived from their corner radius, so DrawRoundedSurface can
+            // 9-slice them and the corners stay perfectly round at any control size.
+            UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
+            Color white = Color.white;
+
+            windowBackground = CreateSurface(
+                RadiusWindow, pal.WindowA, BlendEdge(pal.WindowA, pal.Keyline, 0.22f));
+            panelBackground = CreateSurface(
+                RadiusCard, pal.PanelA, BlendEdge(pal.PanelA, white, 0.08f));
+            panelHoverBackground = CreateSurface(
+                RadiusCard, pal.HoverA, BlendEdge(pal.HoverA, pal.Accent, 0.28f));
+            fieldBackground = CreateSurface(
+                RadiusControl, pal.FieldA, BlendEdge(pal.FieldA, white, 0.07f));
+            fieldFocusBackground = CreateSurface(
+                RadiusControl, pal.FieldFocus, BlendEdge(pal.FieldFocus, pal.Accent, 0.60f));
+            buttonBackground = CreateSurface(
+                RadiusControl, pal.ButtonA, BlendEdge(pal.ButtonA, white, 0.08f));
+            buttonHoverBackground = CreateSurface(
+                RadiusControl, pal.ButtonHover, BlendEdge(pal.ButtonHover, pal.Accent, 0.30f));
+            buttonActiveBackground = CreateSurface(
+                RadiusControl, pal.ButtonActive, BlendEdge(pal.ButtonActive, pal.Accent, 0.55f));
+            toggleBackground = CreateSurface(
+                RadiusControl, pal.ToggleA, BlendEdge(pal.ToggleA, white, 0.06f));
+            toggleOnBackground = CreateSurface(
+                RadiusControl, pal.ToggleOnBg, BlendEdge(pal.ToggleOnBg, pal.Accent, 0.35f));
+            statusBackground = CreateSurface(
+                RadiusControl, pal.StatusA, BlendEdge(pal.StatusA, white, 0.07f));
+
+            // Switch track: 28x14 at radius 7 maps 1:1 onto the 34x14 track (nine-slice cap 7).
+            toggleTrackOffBackground = UIThemeStyleRender.CreateRoundedTexture(
+                28, 14, 7, pal.SwitchOff, pal.SwitchOff);
+            toggleTrackOnBackground = UIThemeStyleRender.CreateRoundedTexture(
+                28, 14, 7, pal.SwitchOn, pal.SwitchOn);
+            toggleThumbBackground = UIThemeStyleRender.CreateRoundedTexture(
+                24, 24, 12, pal.SwitchKnob, pal.SwitchKnob);
+            toggleThumbOnBackground = UIThemeStyleRender.CreateRoundedTexture(
+                24, 24, 12, pal.SwitchKnobOn, pal.SwitchKnobOn);
+
+            sliderTrack = UIThemeStyleRender.CreateRoundedTexture(
+                256, 32, 16, pal.SliderTrack, pal.SliderTrackEdge);
+            // A dedicated layered thumb gives the small slider handles a crisp
+            // silhouette, inner ring and subtle highlights instead of a flat dot.
+            sliderThumb = UIThemeStyleRender.CreateDetailedSliderThumbTexture(
+                pal.Accent, 0f);
+            sliderThumbHover = UIThemeStyleRender.CreateDetailedSliderThumbTexture(
+                pal.AccentGlow, 0.35f);
+            sliderThumbActive = UIThemeStyleRender.CreateDetailedSliderThumbTexture(
+                pal.AccentActive, 0.75f);
+
+            // Shared rounded fill/ring surfaces and scheme chips (SidebarRail.cs).
+            EnsureRailResources();
+
+            // Draw the window background manually in MainWindow so the Settings
+            // slider can actually control its opacity.
+            modernWindowStyle.normal.background = null;
+            modernWindowStyle.hover.background = null;
+            modernWindowStyle.active.background = null;
+            modernWindowStyle.focused.background = null;
+
+            modernFieldStyle = new GUIStyle(GUI.skin.textField)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 11,
+                border = new RectOffset(8, 8, 8, 8),
+                padding = new RectOffset(9, 9, 2, 2),
+                margin = new RectOffset(0, 0, 0, 0),
+                normal = { textColor = UIThemeStyleRender.TextHeader, background = fieldBackground },
+                hover = { textColor = UIThemeStyleRender.TextHeader, background = fieldFocusBackground },
+                focused = { textColor = UIThemeStyleRender.TextHeader, background = fieldFocusBackground },
+                active = { textColor = UIThemeStyleRender.TextHeader, background = fieldFocusBackground }
+            };
+
+            modernSliderStyle = new GUIStyle(GUI.skin.horizontalSlider)
+            {
+                fixedHeight = 8f,
+                margin = new RectOffset(0, 0, 0, 0),
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+
+            modernSliderStyle.normal.background = sliderTrack;
+            modernSliderStyle.hover.background = sliderTrack;
+            modernSliderStyle.active.background = sliderTrack;
+            modernSliderStyle.focused.background = sliderTrack;
+
+            modernSliderThumbStyle = new GUIStyle(GUI.skin.horizontalSliderThumb)
+            {
+                // Slightly larger than the old dot so the rim and highlight survive
+                // downsampling and stay legible in Movement and every other tab.
+                fixedWidth = 18f,
+                fixedHeight = 18f,
+                margin = new RectOffset(0, 0, -5, 0),
+                padding = new RectOffset(0, 0, 0, 0),
+                stretchWidth = false,
+                stretchHeight = false
+            };
+
+            modernSliderThumbStyle.normal.background = sliderThumb;
+            modernSliderThumbStyle.hover.background = sliderThumbHover;
+            modernSliderThumbStyle.active.background = sliderThumbActive;
+            modernSliderThumbStyle.focused.background = sliderThumbHover;
+
+            brandStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            brandStyle.normal.textColor = UIThemeStyleRender.TextHeader;
+            brandStyle.richText = true;
+
+            keyStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 9,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            keyStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            watermarkLiveStyle = new GUIStyle(keyStyle)
+            {
+                alignment = TextAnchor.MiddleRight,
+                fontSize = 7
+            };
+            watermarkLiveStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            watermarkIconStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 7,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            watermarkIconStyle.normal.textColor = Color.white;
+
+            watermarkBrandStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 9,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            watermarkBrandStyle.normal.textColor = Color.white;
+
+            watermarkRepoStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 8,
+                fontStyle = FontStyle.Normal,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            watermarkRepoStyle.normal.textColor = Color.white;
+
+            buttonStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(8, 8, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0),
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+            buttonStyle.normal.textColor = UIThemeStyleRender.TextHeader;
+
+            versionStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 8,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            versionStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            featureStatusStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 9,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            featureStatusStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            bodyStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 11,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            bodyStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+
+            sectionStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 9,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            sectionStyle.normal.textColor = UIThemeStyleRender.Accent;
+
+            expiryStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleRight,
+                fontSize = 9,
+                fontStyle = FontStyle.Normal,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0),
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+            expiryStyle.normal.textColor = pal.ExpiryText;
+
+            sidebarStyle = CreateSidebarStyle(null);
+            sidebarSelectedStyle = CreateSidebarStyle(null);
+
+            categorySelfIcon = CreateCategoryIconTexture(0);
+            categoryPlayersIcon = CreateCategoryIconTexture(1);
+            categoryVisualIcon = CreateCategoryIconTexture(2);
+            categoryWorldIcon = CreateCategoryIconTexture(3);
+            categoryMiscIcon = CreateCategoryIconTexture(4);
+
+            selfCardBackground = panelBackground;
+
+            EnsureEspLabelStyle(false);
+            EnsureEspItemLabelStyle(false);
+
+            // ESP label plates follow the scheme too (ESPStyle is shared by the ESP overlays).
+            ESPStyle.Panel = new Color(pal.WindowB.r, pal.WindowB.g, pal.WindowB.b, 1f);
+            ESPStyle.Text = pal.TextHeader;
+
+            builtThemeVersion = UIThemeStyleRender.ThemeVersion;
+            stylesInitialized = true;
+        }
+
+        private GUIStyle CreateSidebarStyle(Texture2D background)
+        {
+            GUIStyle style = new GUIStyle(GUI.skin.button)
+            {
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 6, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0),
+                fixedHeight = 25f
+            };
+
+            style.normal.background = background;
+            style.hover.background = background;
+            style.active.background = background;
+            style.focused.background = background;
+
+            style.normal.textColor = UIThemeStyleRender.TextMuted;
+            style.hover.textColor = UIThemeStyleRender.TextHeader;
+            style.active.textColor = UIThemeStyleRender.TextHeader;
+            style.focused.textColor = UIThemeStyleRender.TextHeader;
+
+            return style;
+        }
+
+        private void EnsureEspLabelStyle(bool forceRebuild)
+        {
+            if (!forceRebuild &&
+                espLabelStyle != null &&
+                espLabelStyle.fontSize == espFontSize)
+            {
+                return;
+            }
+
+            espLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = espFontSize,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0),
+                wordWrap = false
+            };
+
+            espLabelStyle.normal.textColor = Color.white;
+        }
+
+        private void EnsureEspItemLabelStyle(bool forceRebuild)
+        {
+            if (!forceRebuild &&
+                espItemLabelStyle != null &&
+                espItemLabelStyle.fontSize == espItemFontSize)
+            {
+                return;
+            }
+
+            espItemLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = espItemFontSize,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0),
+                wordWrap = false
+            };
+
+            espItemLabelStyle.normal.textColor = Color.white;
+        }
+
+        // ============================================================
+        // WORLD MASS ACTION
+        // ============================================================
+        // В MainController (partial)
+        public bool MenuInputBlocked => showMenu || menuTargetVisible;
+        private void RemoveAllLoot()
+        {
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Loot removal is available only in host/solo.";
+                return;
+            }
+
+            GameObject[] taggedItems;
+            try
+            {
+                taggedItems = GameObject.FindGameObjectsWithTag("Phys Grab Object");
+            }
+            catch
+            {
+                featureStatus = "Tag 'Phys Grab Object' not found.";
+                return;
+            }
+
+            HashSet<PhysGrabObject> uniqueObjects =
+                new HashSet<PhysGrabObject>();
+
+            for (int i = 0; i < taggedItems.Length; i++)
+            {
+                GameObject root = taggedItems[i];
+                if (root == null || !root.activeInHierarchy)
+                    continue;
+
+                if (root.GetComponentInParent<PlayerAvatar>() != null)
+                    continue;
+
+                if (root.GetComponentInParent<EnemyParent>() != null)
+                    continue;
+
+                PhysGrabObject phys = root.GetComponent<PhysGrabObject>();
+                if (phys == null)
+                    phys = root.GetComponentInChildren<PhysGrabObject>(true);
+                if (phys == null)
+                    continue;
+
+                uniqueObjects.Add(phys);
+            }
+
+            int removed = 0;
+
+            foreach (PhysGrabObject phys in uniqueObjects)
+            {
+                if (phys == null)
+                    continue;
+
+                try
+                {
+                    phys.DestroyPhysGrabObject();
+                    removed++;
+                }
+                catch { }
+            }
+
+            featureStatus = "Loot removed: " + removed + ".";
+        }
+
+    }
+}
