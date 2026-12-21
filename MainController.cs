@@ -433,11 +433,40 @@ namespace RepoInsighware
 
         // Live 3D preview rendered from the game's own item / valuable / cosmetic prefabs.
         // It is isolated on a private layer and never used by the real spawn path.
+        //
+        // Centering: the cloned prefab hangs under spawnPreviewPivot and the model is
+        // shifted inside that pivot until its combined renderer bounds are centred on
+        // SpawnPreviewWorldOrigin. Rotation and fit-scaling are applied to the pivot
+        // alone, so the pivot origin (the bounds centre) stays exactly on the camera
+        // axis at every rotation angle. Previously the model was rotated around its
+        // own prefab pivot, which is rarely the mesh centre, so items visibly orbited
+        // away from the middle of the frame while spinning.
         private const int SpawnPreviewLayer = 31;
+        private const int SpawnPreviewTextureWidth = 512;
+        private const int SpawnPreviewTextureHeight = 384;
+        private const float SpawnPreviewCameraFov = 30f;
+        private const float SpawnPreviewCameraDistance = 3.4f;
+        // Bounding-sphere diameter may occupy at most this share of the limiting
+        // frame dimension. A sphere bound fits from every rotation angle, so the
+        // item never clips while turning and never overflows after a 90-degree turn.
+        private const float SpawnPreviewFrameOccupancy = 0.78f;
+        // Silhouette calibration (see CalibrateSpawnPreviewSilhouette): the 3D
+        // bounds centre is only an approximation of the visible centre, because
+        // bounds include invisible/helper renderers and the perspective camera
+        // magnifies the far/near extents unevenly. The rendered picture itself
+        // is measured and centred, with a hard cap on how far it may shift a model.
+        private static readonly float[] SpawnPreviewCalibrationYaws = { 0f, 90f, 180f, 270f };
+        private const float SpawnPreviewSilhouetteMaxOccupancy = 0.86f;
+        private const float SpawnPreviewSilhouetteTargetOccupancy = 0.84f;
+        private const float SpawnPreviewMaxCenterShiftWorld = 0.75f;
         private static readonly Vector3 SpawnPreviewWorldOrigin = new Vector3(50000f, 50000f, 50000f);
+        private static readonly Vector3 SpawnPreviewCameraDirection =
+            new Vector3(0.45f, 0.32f, 1f).normalized;
+        private static readonly Color SpawnPreviewBackgroundColor = new Color(0.045f, 0.058f, 0.075f, 1f);
         private GameObject spawnPreviewRoot;
         private GameObject spawnPreviewModelObject;
         private Transform spawnPreviewModel;
+        private Transform spawnPreviewPivot;
         private Camera spawnPreviewCamera;
         private Light spawnPreviewKeyLight;
         private Light spawnPreviewFillLight;
@@ -445,12 +474,14 @@ namespace RepoInsighware
         private object spawnPreviewSelectionSource;
         private int spawnPreviewSelectionSection = -1;
         private bool spawnPreviewSelectionDirty = true;
-        private Vector3 spawnPreviewBaseScale = Vector3.one;
-        private Quaternion spawnPreviewBaseRotation = Quaternion.identity;
         private float spawnPreviewRotation;
+        private float spawnPreviewReadyTime;
         private string spawnPreviewName = "Select an entry";
         private string spawnPreviewKind = "GAME ASSET";
         private string spawnPreviewStatus = "Select an entry to see its in-game model.";
+        private string spawnPreviewUnavailableReason = "Select an entry to see its live preview.";
+        private GUIStyle spawnPreviewUnavailableTitleStyle;
+        private GUIStyle spawnPreviewUnavailableReasonStyle;
         private bool spawnPreviewHasModel;
 
         // Spawn browser state: one compact catalog view with stable source indices.
@@ -622,6 +653,7 @@ namespace RepoInsighware
         private const int TAB_COLLECTORS = 13;
         private const int TAB_SPOOFING = 14;
         private const int TAB_LOBBY = 15;
+        private const int TAB_VISUALIZER = 16;
 
         private struct TabDefinition
         {
@@ -648,6 +680,7 @@ namespace RepoInsighware
             new TabDefinition(TAB_LOBBY,    "LOBBY",   "Lobby"),
 
             new TabDefinition(TAB_ESP,      "VISUAL",  "ESP"),
+            new TabDefinition(TAB_VISUALIZER, "VISUAL",  "Visualizer"),
             new TabDefinition(TAB_OVERVIEW, "VISUAL",  "Overview"),
 
             new TabDefinition(TAB_SPAWN,    "WORLD",   "Spawn"),
@@ -868,6 +901,9 @@ namespace RepoInsighware
                 espExtractionPoints = false;
                 espTruck = false;
                 espCosmeticBoxes = false;
+                visualizerCartHud = false;
+                valuableRingEnabled = false;
+                sessionStatsEnabled = false;
                 return;
             }
 
@@ -877,6 +913,7 @@ namespace RepoInsighware
                 CleanupSpawnPreview();
 
             NameSpoofTick();
+            UpdateVisualizerTracking(dt);
             MenuBrandTick();
             LobbyForceStartTick();
 
@@ -897,7 +934,7 @@ namespace RepoInsighware
             RefreshLocalPlayer(false);
             RefreshHostState(false);
 
-            if (espItems)
+            if (espItems || valuableRingEnabled)
             {
                 itemEspScanTimer -= Time.unscaledDeltaTime;
 
@@ -1178,7 +1215,10 @@ namespace RepoInsighware
                 espPlayers ||
                 espExtractionPoints ||
                 espTruck ||
-                espCosmeticBoxes)
+                espCosmeticBoxes ||
+                visualizerCartHud ||
+                valuableRingEnabled ||
+                sessionStatsEnabled)
             {
                 EnsureStyles();
             }
@@ -1227,6 +1267,15 @@ namespace RepoInsighware
                     DrawCosmeticBoxEspOverlay();
 
                 DrawVisualWorldOverlay();
+
+                if (valuableRingEnabled)
+                    DrawValuableRingOverlay();
+
+                if (visualizerCartHud)
+                    DrawCartHudOverlay();
+
+                if (sessionStatsEnabled)
+                    DrawSessionStatsPlaque();
             }
 
             if (!showMenu)
@@ -1240,11 +1289,16 @@ namespace RepoInsighware
                 menuTargetVisible ? Anim.MenuProgress : menuCloseProgress
             );
             float ease = Anim.EaseOutCubic(progress);
+            // Entrance gets a whisper of overshoot so the window settles into
+            // place instead of decelerating flat; alpha stays on the cubic.
+            float openEase = menuTargetVisible && progress < 1f
+                ? Anim.EaseOutBack(progress, 1.25f)
+                : ease;
 
             Rect animatedRect = targetRect;
             // Keep the existing entrance motion; closing fades quickly in place.
-            animatedRect.x += menuTargetVisible ? Mathf.Lerp(-10f, 0f, ease) : 0f;
-            animatedRect.y += menuTargetVisible ? Mathf.Lerp(16f, 0f, ease) : 0f;
+            animatedRect.x += menuTargetVisible ? Mathf.Lerp(-10f, 0f, openEase) : 0f;
+            animatedRect.y += menuTargetVisible ? Mathf.Lerp(16f, 0f, openEase) : 0f;
 
             float alpha = menuTargetVisible ? ease : progress;
             Color previousGuiColor = GUI.color;
@@ -1649,12 +1703,14 @@ namespace RepoInsighware
             );
 
             float tabEase = Anim.EaseOutCubic(Anim.TabProgress);
-            float tabOffset = Mathf.Lerp(10f, 0f, tabEase);
+            float tabOffset = Mathf.Lerp(12f, 0f, tabEase);
+            // Directional slide: from the side the tab was opened from.
+            float tabOffsetX = Anim.TabDirection * Mathf.Lerp(18f, 0f, tabEase);
 
             Color previousContentColor = GUI.color;
-            GUI.color = new Color(1f, 1f, 1f, Mathf.Lerp(0.86f, 1f, tabEase));
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Lerp(0.82f, 1f, tabEase));
 
-            GUI.BeginGroup(new Rect(0f, tabOffset, pageWidth, contentHeight + 12f));
+            GUI.BeginGroup(new Rect(tabOffsetX, tabOffset, pageWidth, contentHeight + 12f));
             Rect page = new Rect(0f, 0f, pageWidth, contentHeight);
 
             // Visible slice of the page (page coordinates) so long tabs can skip off-screen work.
@@ -1674,6 +1730,7 @@ namespace RepoInsighware
                     case TAB_SPOOFING: DrawSpoofingTab(page); break;
                     case TAB_LOBBY: DrawLobbyTab(page); break;
                     case TAB_ESP: DrawEspTab(page); break;
+                    case TAB_VISUALIZER: DrawVisualizerTab(page); break;
                     case TAB_OVERVIEW: DrawOverviewTab(page); break;
                     case TAB_SPAWN: DrawSpawnTab(page); break;
                     case TAB_ENEMIES: DrawEnemiesTab(page); break;
@@ -1808,7 +1865,10 @@ namespace RepoInsighware
                     return GetEspTabContentHeight();
 
                 case TAB_OVERVIEW:
-                    return 400f + 12f + EspWorldVisualCardHeight;
+                    return 400f;
+
+                case TAB_VISUALIZER:
+                    return GetVisualizerContentHeight();
 
                 case TAB_COLLECTORS:
                     return 620f;
@@ -4433,6 +4493,7 @@ namespace RepoInsighware
 
             spawnActiveSection = section;
             spawnPreviewSelectionDirty = true;
+            Anim.RestartLocalTransition();
         }
 
         private object GetSelectedSpawnPreviewSource(out string displayName, out string kind)
@@ -4524,9 +4585,10 @@ namespace RepoInsighware
 
                 spawnPreviewName = "Nothing selected";
                 spawnPreviewKind = kind;
-                spawnPreviewStatus = catalogEmpty
-                    ? "No game prefab is available for this selection."
-                    : "The selected entry has no preview prefab.";
+                SetSpawnPreviewUnavailable(
+                    catalogEmpty
+                        ? "No game prefab is available for this selection."
+                        : "The selected entry has no preview prefab.");
                 spawnPreviewSelectionSource = null;
                 spawnPreviewSelectionSection = spawnActiveSection;
                 spawnPreviewSelectionDirty = false;
@@ -4544,12 +4606,78 @@ namespace RepoInsighware
                 PrepareSpawnPreview(source, displayName, kind);
             }
 
-            if (spawnPreviewModel == null || !spawnPreviewHasModel)
+            if (spawnPreviewPivot == null || !spawnPreviewHasModel)
                 return;
 
-            spawnPreviewRotation = (spawnPreviewRotation + deltaTime * 18f) % 360f;
-            spawnPreviewModel.localRotation =
-                Quaternion.AngleAxis(spawnPreviewRotation, Vector3.up) * spawnPreviewBaseRotation;
+            // Spin-up ramp: a fresh item eases into its turntable speed instead
+            // of jumping straight to full rotation on the first frame.
+            float spinRamp = Mathf.Clamp01(
+                (Time.unscaledTime - spawnPreviewReadyTime) / 0.55f);
+            float spinSpeed = 18f * Anim.Smooth01(spinRamp);
+            spawnPreviewRotation = (spawnPreviewRotation + deltaTime * spinSpeed) % 360f;
+            // Rotate the pivot, never the prefab clone: the pivot origin is the
+            // render-bounds centre, so the item turns in place in the middle of
+            // the frame instead of swinging around the prefab's own origin.
+            spawnPreviewPivot.localRotation =
+                Quaternion.AngleAxis(spawnPreviewRotation, Vector3.up);
+            spawnPreviewPivot.localPosition = Vector3.zero;
+        }
+
+        private void SetSpawnPreviewUnavailable(string reason)
+        {
+            spawnPreviewHasModel = false;
+            spawnPreviewStatus = "Photo unavailable.";
+            spawnPreviewUnavailableReason = string.IsNullOrEmpty(reason)
+                ? "This entry has no game prefab to render."
+                : reason;
+        }
+
+        private static bool IsFiniteSpawnPreviewVector(Vector3 value)
+        {
+            return !float.IsNaN(value.x) && !float.IsInfinity(value.x) &&
+                   !float.IsNaN(value.y) && !float.IsInfinity(value.y) &&
+                   !float.IsNaN(value.z) && !float.IsInfinity(value.z);
+        }
+
+        private static bool TryGetSpawnPreviewBounds(Renderer[] renderers, out Bounds bounds)
+        {
+            bounds = default(Bounds);
+            bool hasBounds = false;
+            if (renderers == null)
+                return false;
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null || !renderer.gameObject.activeInHierarchy)
+                    continue;
+
+                // Only real meshes may define the initial bounds. Particle,
+                // trail, line and similar helper renderers report huge or
+                // meaningless bounds and would drag the centre away from the
+                // visible item (the silhouette calibration below uses the
+                // actually drawn pixels, helpers included only if visible).
+                if (!(renderer is MeshRenderer) && !(renderer is SkinnedMeshRenderer))
+                    continue;
+
+                Bounds candidate = renderer.bounds;
+                if (!IsFiniteSpawnPreviewVector(candidate.center) ||
+                    !IsFiniteSpawnPreviewVector(candidate.size))
+                    continue;
+
+                if (!hasBounds)
+                {
+                    bounds = candidate;
+                    hasBounds = true;
+                }
+                else
+                {
+                    bounds.Encapsulate(candidate);
+                }
+            }
+
+            return hasBounds && IsFiniteSpawnPreviewVector(bounds.center) &&
+                   IsFiniteSpawnPreviewVector(bounds.size);
         }
 
         private void PrepareSpawnPreview(object source, string displayName, string kind)
@@ -4559,6 +4687,7 @@ namespace RepoInsighware
             spawnPreviewName = string.IsNullOrEmpty(displayName) ? "Selected entry" : displayName;
             spawnPreviewKind = kind;
             spawnPreviewHasModel = false;
+            spawnPreviewUnavailableReason = "";
 
             GameObject prefab = null;
             try
@@ -4567,13 +4696,18 @@ namespace RepoInsighware
             }
             catch (Exception ex)
             {
-                spawnPreviewStatus = "Game prefab load failed: " + (ex.InnerException ?? ex).Message;
+                UnityEngine.Debug.LogWarning("[SpawnPreview] Prefab load failed: " + ex);
+                SetSpawnPreviewUnavailable("The game prefab could not be loaded for this entry.");
                 return;
             }
 
             if (prefab == null)
             {
-                spawnPreviewStatus = "The game did not return a previewable prefab.";
+                // No local prefab exists for this entry (for example an item that
+                // only carries a network resource path). There is nothing to
+                // photograph, so the card shows the explicit placeholder instead
+                // of a blank or stale frame.
+                SetSpawnPreviewUnavailable("This entry has no local game prefab to render.");
                 return;
             }
 
@@ -4587,13 +4721,27 @@ namespace RepoInsighware
                 spawnPreviewRoot.transform.rotation = Quaternion.identity;
                 spawnPreviewRoot.transform.localScale = Vector3.one;
 
+                // The pivot sits exactly on the world origin. The prefab clone is
+                // shifted inside it (below) until its bounds centre coincides with
+                // the pivot origin; from then on the pivot can be scaled and spun
+                // freely without the item drifting out of the frame centre.
+                GameObject pivotObject = new GameObject("IW Spawn Preview Pivot");
+                pivotObject.hideFlags = HideFlags.HideAndDontSave;
+                pivotObject.layer = SpawnPreviewLayer;
+                spawnPreviewPivot = pivotObject.transform;
+                spawnPreviewPivot.SetParent(spawnPreviewRoot.transform, false);
+                spawnPreviewPivot.localPosition = Vector3.zero;
+                spawnPreviewPivot.localRotation = Quaternion.identity;
+                spawnPreviewPivot.localScale = Vector3.one;
+
                 // Parent under an inactive root so Awake / OnEnable on gameplay scripts
                 // do not run for the preview clone. The real game prefab is never modified.
                 spawnPreviewModelObject = UnityEngine.Object.Instantiate(
-                    prefab, spawnPreviewRoot.transform, false);
+                    prefab, spawnPreviewPivot, false);
                 if (spawnPreviewModelObject == null)
                 {
-                    spawnPreviewStatus = "Could not create a local preview instance.";
+                    SetSpawnPreviewUnavailable("A local preview instance could not be created.");
+                    ReleaseSpawnPreviewModel();
                     return;
                 }
 
@@ -4613,8 +4761,6 @@ namespace RepoInsighware
                 spawnPreviewRoot.SetActive(true);
 
                 Renderer[] renderers = spawnPreviewModelObject.GetComponentsInChildren<Renderer>(true);
-                Bounds combined = default(Bounds);
-                bool hasBounds = false;
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     Renderer renderer = renderers[i];
@@ -4628,67 +4774,365 @@ namespace RepoInsighware
                     SkinnedMeshRenderer skinned = renderer as SkinnedMeshRenderer;
                     if (skinned != null)
                         skinned.updateWhenOffscreen = true;
-
-                    Bounds bounds = renderer.bounds;
-                    if (!hasBounds)
-                    {
-                        combined = bounds;
-                        hasBounds = true;
-                    }
-                    else
-                    {
-                        combined.Encapsulate(bounds);
-                    }
                 }
 
-                if (!hasBounds)
+                Bounds combined;
+                if (!TryGetSpawnPreviewBounds(renderers, out combined))
                 {
-                    spawnPreviewStatus = "This game prefab has no active renderers.";
+                    SetSpawnPreviewUnavailable("This prefab has no visible mesh to photograph.");
                     ReleaseSpawnPreviewModel();
                     return;
                 }
 
-                Vector3 size = combined.size;
-                float largest = Mathf.Max(size.x, Mathf.Max(size.y, size.z));
-                if (largest < 0.001f || float.IsNaN(largest) || float.IsInfinity(largest))
-                    largest = 1f;
+                // Centre pass 1: pivot/root are at the origin with identity
+                // rotation and unit scale, so a world-space offset can be applied
+                // 1:1 as a local offset of the clone inside the pivot.
+                spawnPreviewModel.localPosition -= combined.center - SpawnPreviewWorldOrigin;
 
-                float fitScale = 1.55f / largest;
-                spawnPreviewBaseScale = spawnPreviewModel.localScale;
-                spawnPreviewBaseRotation = spawnPreviewModel.localRotation;
-                spawnPreviewModel.localScale = spawnPreviewBaseScale * fitScale;
-                spawnPreviewModel.localPosition = Vector3.zero;
-
-                Bounds scaledBounds = default(Bounds);
-                bool hasScaledBounds = false;
-                for (int i = 0; i < renderers.Length; i++)
+                // Centre pass 2: recomputing after the shift removes any residue
+                // from skinned bounds or a non-zero prefab root transform.
+                Bounds centred;
+                if (TryGetSpawnPreviewBounds(renderers, out centred))
                 {
-                    Renderer renderer = renderers[i];
-                    if (renderer == null || !renderer.gameObject.activeInHierarchy)
-                        continue;
-
-                    if (!hasScaledBounds)
-                    {
-                        scaledBounds = renderer.bounds;
-                        hasScaledBounds = true;
-                    }
-                    else
-                    {
-                        scaledBounds.Encapsulate(renderer.bounds);
-                    }
+                    spawnPreviewModel.localPosition -= centred.center - SpawnPreviewWorldOrigin;
+                    combined = centred;
                 }
 
-                if (hasScaledBounds)
-                    spawnPreviewModel.position += SpawnPreviewWorldOrigin - scaledBounds.center;
+                // Frame by bounding sphere, not by the largest axis at angle zero:
+                // a sphere keeps the same screen size at every turntable angle, so
+                // a long item turning sideways neither clips nor shrinks off-centre.
+                Vector3 size = combined.size;
+                if (!IsFiniteSpawnPreviewVector(size))
+                    size = Vector3.one;
+                float radius = 0.5f * size.magnitude;
+                if (radius < 0.001f || float.IsNaN(radius) || float.IsInfinity(radius))
+                    radius = 0.5f;
 
+                float halfFovTan = Mathf.Tan(0.5f * SpawnPreviewCameraFov * Mathf.Deg2Rad);
+                float visibleHeight = 2f * SpawnPreviewCameraDistance * halfFovTan;
+                float previewAspect = (float)SpawnPreviewTextureWidth / SpawnPreviewTextureHeight;
+                float visibleWidth = visibleHeight * previewAspect;
+                float limitingDimension = Mathf.Min(visibleWidth, visibleHeight);
+                float targetDiameter = limitingDimension * SpawnPreviewFrameOccupancy;
+                float fitScale = targetDiameter / (2f * radius);
+                if (float.IsNaN(fitScale) || float.IsInfinity(fitScale) || fitScale <= 0f)
+                    fitScale = 1f;
+
+                // Uniform pivot scale grows the item around its bounds centre:
+                // the centre stays on the origin (and on the camera axis).
+                spawnPreviewPivot.localPosition = Vector3.zero;
+                spawnPreviewPivot.localRotation = Quaternion.identity;
+                spawnPreviewPivot.localScale = Vector3.one * fitScale;
+
+                // Bounds centre is not always the visible centre (this is what
+                // left half of the prefabs sitting too high in the frame), so
+                // refine the centring against the rendered silhouette itself.
+                CalibrateSpawnPreviewSilhouette();
+
+                spawnPreviewReadyTime = Time.unscaledTime;
                 spawnPreviewStatus = "Live model from game assets · auto-rotating";
+                spawnPreviewUnavailableReason = "";
                 spawnPreviewHasModel = true;
             }
             catch (Exception ex)
             {
-                spawnPreviewStatus = "Preview setup failed: " + (ex.InnerException ?? ex).Message;
+                UnityEngine.Debug.LogWarning("[SpawnPreview] Preview setup failed: " + ex);
                 ReleaseSpawnPreviewModel();
+                // Set after the release so the reason shown in the frame is the
+                // failure above, not a leftover message from the previous entry.
+                SetSpawnPreviewUnavailable("The preview model could not be built for this entry.");
             }
+        }
+
+        // Measures the actually rendered silhouette in the preview RenderTexture:
+        // pixel bounding box of everything that differs from the clear colour
+        // (sampled from the image corners, so no colour-space assumptions).
+        // Rows/columns are only counted when they hold at least a couple of
+        // sampled pixels, so single stray sparkle pixels cannot drag the box.
+        private bool TryMeasureSpawnPreviewSilhouette(
+            out int minX, out int maxX, out int minY, out int maxY)
+        {
+            minX = 0;
+            maxX = 0;
+            minY = 0;
+            maxY = 0;
+            if (spawnPreviewCamera == null || spawnPreviewTexture == null)
+                return false;
+
+            int width = spawnPreviewTexture.width;
+            int height = spawnPreviewTexture.height;
+            if (width < 4 || height < 4)
+                return false;
+
+            RenderTexture previousActive = RenderTexture.active;
+            Texture2D scratch = null;
+            try
+            {
+                spawnPreviewCamera.Render();
+                RenderTexture.active = spawnPreviewTexture;
+                scratch = new Texture2D(width, height, TextureFormat.RGBA32, false);
+                scratch.ReadPixels(new Rect(0f, 0f, width, height), 0, 0, false);
+                scratch.Apply(false);
+
+                Color32[] pixels = scratch.GetPixels32();
+                if (pixels == null || pixels.Length < width * height)
+                    return false;
+
+                int bottomLeft = (height - 1) * width;
+                int backgroundR = (pixels[0].r + pixels[width - 1].r + pixels[bottomLeft].r + pixels[width * height - 1].r) / 4;
+                int backgroundG = (pixels[0].g + pixels[width - 1].g + pixels[bottomLeft].g + pixels[width * height - 1].g) / 4;
+                int backgroundB = (pixels[0].b + pixels[width - 1].b + pixels[bottomLeft].b + pixels[width * height - 1].b) / 4;
+
+                int[] columnCounts = new int[width];
+                int[] rowCounts = new int[height];
+                int total = 0;
+                for (int y = 0; y < height; y += 2)
+                {
+                    int rowOffset = y * width;
+                    for (int x = 0; x < width; x += 2)
+                    {
+                        Color32 pixel = pixels[rowOffset + x];
+                        int difference =
+                            Math.Abs(pixel.r - backgroundR) +
+                            Math.Abs(pixel.g - backgroundG) +
+                            Math.Abs(pixel.b - backgroundB);
+                        if (difference > 30)
+                        {
+                            columnCounts[x]++;
+                            rowCounts[y]++;
+                            total++;
+                        }
+                    }
+                }
+
+                if (total < 40)
+                    return false;
+
+                // Prefer extents backed by at least two sampled pixels; fall
+                // back to single sampled pixels for very thin items.
+                for (int minSamples = 2; minSamples >= 1; minSamples--)
+                {
+                    minX = -1;
+                    maxX = -1;
+                    minY = -1;
+                    maxY = -1;
+                    for (int x = 0; x < width; x++)
+                    {
+                        if (columnCounts[x] < minSamples) continue;
+                        if (minX < 0) minX = x;
+                        maxX = x;
+                    }
+                    for (int y = 0; y < height; y++)
+                    {
+                        if (rowCounts[y] < minSamples) continue;
+                        if (minY < 0) minY = y;
+                        maxY = y;
+                    }
+                    if (minX >= 0 && minY >= 0 && maxX >= minX && maxY >= minY)
+                        return true;
+                }
+
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                RenderTexture.active = previousActive;
+                if (scratch != null)
+                {
+                    try { UnityEngine.Object.Destroy(scratch); } catch { }
+                }
+            }
+        }
+
+        // Refines the bounds-based centring with the picture that is actually
+        // drawn. The 3D AABB centre can sit well away from the visible centre
+        // (invisible/helper geometry inside the bounds, and perspective making
+        // the top of an elevated-camera shot larger than the bottom), which
+        // showed up as whole items sitting too high in the frame.
+        //
+        // The silhouette box is measured at four turntable angles. Each angle's
+        // needed screen-space shift is converted back into pivot space and
+        // averaged: a shift fixed in pivot space rotates together with the
+        // item, so the visual centre stays in the middle at every angle instead
+        // of only at the angle it was measured at. The same measurements cap
+        // the on-screen size, so no angle can clip against the frame top.
+        // Any failure simply keeps the bounds-based result from before.
+        private void CalibrateSpawnPreviewSilhouette()
+        {
+            if (spawnPreviewPivot == null || spawnPreviewModel == null ||
+                spawnPreviewCamera == null || spawnPreviewTexture == null)
+                return;
+
+            int width = spawnPreviewTexture.width;
+            int height = spawnPreviewTexture.height;
+            if (width < 4 || height < 4)
+                return;
+
+            float pivotScale = spawnPreviewPivot.localScale.x;
+            if (float.IsNaN(pivotScale) || float.IsInfinity(pivotScale) || pivotScale <= 0f)
+                pivotScale = 1f;
+
+            int calibrationCount = SpawnPreviewCalibrationYaws.Length;
+            bool[] hasSample = new bool[calibrationCount];
+            float[] centreX = new float[calibrationCount];
+            float[] centreY = new float[calibrationCount];
+            float maxOccupancy = 0f;
+            int usableSamples = 0;
+
+            for (int i = 0; i < calibrationCount; i++)
+            {
+                spawnPreviewPivot.localRotation =
+                    Quaternion.AngleAxis(SpawnPreviewCalibrationYaws[i], Vector3.up);
+                spawnPreviewPivot.localPosition = Vector3.zero;
+
+                int minX, maxX, minY, maxY;
+                if (!TryMeasureSpawnPreviewSilhouette(out minX, out maxX, out minY, out maxY))
+                    continue;
+
+                hasSample[i] = true;
+                centreX[i] = (minX + maxX) * 0.5f;
+                centreY[i] = (minY + maxY) * 0.5f;
+                float occupancy = Mathf.Max(
+                    (maxX - minX + 1) / (float)width,
+                    (maxY - minY + 1) / (float)height);
+                if (!float.IsNaN(occupancy) && !float.IsInfinity(occupancy) && occupancy > maxOccupancy)
+                    maxOccupancy = occupancy;
+                usableSamples++;
+            }
+
+            if (usableSamples == 0)
+            {
+                spawnPreviewPivot.localRotation = Quaternion.identity;
+                spawnPreviewPivot.localPosition = Vector3.zero;
+                return;
+            }
+
+            // Read-back orientation self-check: shift the model by a known
+            // amount along the camera up/right axes and observe which way the
+            // measured pixel box moves. This makes the correction direction
+            // correct regardless of how the platform orders texture rows.
+            float xSign = 1f;
+            float ySign = 1f;
+            if (hasSample[0])
+            {
+                spawnPreviewPivot.localRotation = Quaternion.identity;
+                spawnPreviewPivot.localPosition = Vector3.zero;
+                Vector3 cameraRight = spawnPreviewCamera.transform.right;
+                Vector3 cameraUp = spawnPreviewCamera.transform.up;
+                Vector3 baseLocalPosition = spawnPreviewModel.localPosition;
+                const float probeWorldShift = 0.12f;
+                int probeMinX, probeMaxX, probeMinY, probeMaxY;
+
+                spawnPreviewModel.localPosition =
+                    baseLocalPosition + cameraUp * (probeWorldShift / pivotScale);
+                if (TryMeasureSpawnPreviewSilhouette(
+                        out probeMinX, out probeMaxX, out probeMinY, out probeMaxY))
+                {
+                    float movedY = (probeMinY + probeMaxY) * 0.5f - centreY[0];
+                    if (movedY < -2f) ySign = -1f;
+                    else if (movedY > 2f) ySign = 1f;
+                }
+                spawnPreviewModel.localPosition = baseLocalPosition;
+
+                spawnPreviewModel.localPosition =
+                    baseLocalPosition + cameraRight * (probeWorldShift / pivotScale);
+                if (TryMeasureSpawnPreviewSilhouette(
+                        out probeMinX, out probeMaxX, out probeMinY, out probeMaxY))
+                {
+                    float movedX = (probeMinX + probeMaxX) * 0.5f - centreX[0];
+                    if (movedX < -2f) xSign = -1f;
+                    else if (movedX > 2f) xSign = 1f;
+                }
+                spawnPreviewModel.localPosition = baseLocalPosition;
+            }
+
+            float visibleHeightWorld =
+                2f * SpawnPreviewCameraDistance *
+                Mathf.Tan(0.5f * SpawnPreviewCameraFov * Mathf.Deg2Rad);
+            float worldPerPixel = visibleHeightWorld / height;
+            Transform cameraTransform = spawnPreviewCamera.transform;
+            Vector3 sumLocalShift = Vector3.zero;
+            int shiftSamples = 0;
+
+            for (int i = 0; i < calibrationCount; i++)
+            {
+                if (!hasSample[i])
+                    continue;
+
+                float offsetXPixels = xSign * (centreX[i] - (width - 1) * 0.5f);
+                float offsetYPixels = ySign * (centreY[i] - (height - 1) * 0.5f);
+                Vector3 worldShift =
+                    cameraTransform.right * (-offsetXPixels * worldPerPixel) +
+                    cameraTransform.up * (-offsetYPixels * worldPerPixel);
+
+                // World shift -> pivot space at this yaw. The pivot scale is
+                // uniform, so dividing by it yields the model-local offset
+                // that produces exactly this world shift at any yaw.
+                Quaternion inverseYaw =
+                    Quaternion.AngleAxis(-SpawnPreviewCalibrationYaws[i], Vector3.up);
+                Vector3 localShift = inverseYaw * worldShift / pivotScale;
+                if (!IsFiniteSpawnPreviewVector(localShift))
+                    continue;
+
+                sumLocalShift += localShift;
+                shiftSamples++;
+            }
+
+            if (shiftSamples > 0)
+            {
+                Vector3 averageShift = sumLocalShift / shiftSamples;
+                float maxLocalShift = SpawnPreviewMaxCenterShiftWorld / pivotScale;
+                float shiftMagnitude = averageShift.magnitude;
+                if (!float.IsNaN(shiftMagnitude) && !float.IsInfinity(shiftMagnitude) &&
+                    shiftMagnitude > maxLocalShift && shiftMagnitude > 0f)
+                {
+                    averageShift *= maxLocalShift / shiftMagnitude;
+                }
+
+                if (IsFiniteSpawnPreviewVector(averageShift))
+                    spawnPreviewModel.localPosition += averageShift;
+            }
+
+            // Size safety from the same measurements: if any measured angle
+            // fills more than the cap of the frame, shrink around the pivot
+            // (the bounds/visual centre) until it fits with margin.
+            if (maxOccupancy > SpawnPreviewSilhouetteMaxOccupancy &&
+                !float.IsNaN(maxOccupancy) && !float.IsInfinity(maxOccupancy) && maxOccupancy > 0f)
+            {
+                float correction = SpawnPreviewSilhouetteTargetOccupancy / maxOccupancy;
+                if (!float.IsNaN(correction) && !float.IsInfinity(correction) && correction < 1f)
+                    spawnPreviewPivot.localScale *= correction;
+            }
+
+            spawnPreviewPivot.localRotation = Quaternion.identity;
+            spawnPreviewPivot.localPosition = Vector3.zero;
+        }
+
+        // Places the preview camera on a fixed three-quarter product angle and
+        // aims it at the world origin, which is exactly where PrepareSpawnPreview
+        // centres every item. Re-asserted on every Ensure call so the framing can
+        // never drift even if something else touched the camera.
+        private void ApplySpawnPreviewCameraFraming()
+        {
+            if (spawnPreviewCamera == null)
+                return;
+
+            Transform cameraTransform = spawnPreviewCamera.transform;
+            cameraTransform.position =
+                SpawnPreviewWorldOrigin + SpawnPreviewCameraDirection * SpawnPreviewCameraDistance;
+            cameraTransform.LookAt(SpawnPreviewWorldOrigin);
+
+            spawnPreviewCamera.fieldOfView = SpawnPreviewCameraFov;
+            float aspect = (float)SpawnPreviewTextureWidth / SpawnPreviewTextureHeight;
+            if (aspect > 0f && !float.IsNaN(aspect) && !float.IsInfinity(aspect))
+                spawnPreviewCamera.aspect = aspect;
+            spawnPreviewCamera.nearClipPlane = 0.03f;
+            spawnPreviewCamera.farClipPlane = 18f;
+            spawnPreviewCamera.rect = new Rect(0f, 0f, 1f, 1f);
         }
 
         private bool EnsureSpawnPreviewResources()
@@ -4703,10 +5147,11 @@ namespace RepoInsighware
                         UnityEngine.Object.Destroy(spawnPreviewTexture);
                     }
 
-                    spawnPreviewTexture = new RenderTexture(384, 288, 16, RenderTextureFormat.ARGB32)
+                    spawnPreviewTexture = new RenderTexture(
+                        SpawnPreviewTextureWidth, SpawnPreviewTextureHeight, 16, RenderTextureFormat.ARGB32)
                     {
                         name = "IW_SpawnPreview_RT",
-                        antiAliasing = 2,
+                        antiAliasing = 4,
                         filterMode = FilterMode.Bilinear,
                         wrapMode = TextureWrapMode.Clamp,
                         hideFlags = HideFlags.HideAndDontSave
@@ -4720,21 +5165,17 @@ namespace RepoInsighware
                     GameObject cameraObject = new GameObject("IW Spawn Preview Camera");
                     cameraObject.hideFlags = HideFlags.HideAndDontSave;
                     cameraObject.layer = SpawnPreviewLayer;
-                    cameraObject.transform.position = SpawnPreviewWorldOrigin + new Vector3(0f, 0f, -3.2f);
-                    cameraObject.transform.rotation = Quaternion.identity;
 
                     spawnPreviewCamera = cameraObject.AddComponent<Camera>();
                     spawnPreviewCamera.clearFlags = CameraClearFlags.SolidColor;
-                    spawnPreviewCamera.backgroundColor = new Color(0.045f, 0.058f, 0.075f, 1f);
+                    spawnPreviewCamera.backgroundColor = SpawnPreviewBackgroundColor;
                     spawnPreviewCamera.cullingMask = previewMask;
-                    spawnPreviewCamera.fieldOfView = 30f;
-                    spawnPreviewCamera.nearClipPlane = 0.03f;
-                    spawnPreviewCamera.farClipPlane = 18f;
                     spawnPreviewCamera.useOcclusionCulling = false;
                     spawnPreviewCamera.allowHDR = false;
                     spawnPreviewCamera.allowMSAA = true;
                     spawnPreviewCamera.targetTexture = spawnPreviewTexture;
                     spawnPreviewCamera.depth = 100f;
+                    ApplySpawnPreviewCameraFraming();
                     // Enabled as a normal camera so the preview works with both
                     // Built-in and Scriptable Render Pipelines.
                     spawnPreviewCamera.enabled = true;
@@ -4742,7 +5183,9 @@ namespace RepoInsighware
                 else
                 {
                     spawnPreviewCamera.targetTexture = spawnPreviewTexture;
+                    spawnPreviewCamera.backgroundColor = SpawnPreviewBackgroundColor;
                     spawnPreviewCamera.cullingMask = previewMask;
+                    ApplySpawnPreviewCameraFraming();
                     spawnPreviewCamera.enabled = true;
                 }
 
@@ -4756,7 +5199,7 @@ namespace RepoInsighware
                     spawnPreviewKeyLight = lightObject.AddComponent<Light>();
                     spawnPreviewKeyLight.type = LightType.Directional;
                     spawnPreviewKeyLight.color = new Color(0.82f, 0.90f, 1f, 1f);
-                    spawnPreviewKeyLight.intensity = 1.05f;
+                    spawnPreviewKeyLight.intensity = 1.15f;
                     spawnPreviewKeyLight.cullingMask = previewMask;
                 }
 
@@ -4770,7 +5213,7 @@ namespace RepoInsighware
                     spawnPreviewFillLight = lightObject.AddComponent<Light>();
                     spawnPreviewFillLight.type = LightType.Directional;
                     spawnPreviewFillLight.color = new Color(0.58f, 0.72f, 0.88f, 1f);
-                    spawnPreviewFillLight.intensity = 0.42f;
+                    spawnPreviewFillLight.intensity = 0.5f;
                     spawnPreviewFillLight.cullingMask = previewMask;
                 }
 
@@ -4788,7 +5231,8 @@ namespace RepoInsighware
             }
             catch (Exception ex)
             {
-                spawnPreviewStatus = "Preview resources failed: " + (ex.InnerException ?? ex).Message;
+                UnityEngine.Debug.LogWarning("[SpawnPreview] Preview resources failed: " + ex);
+                SetSpawnPreviewUnavailable("Preview resources could not be created.");
                 return false;
             }
         }
@@ -4862,14 +5306,24 @@ namespace RepoInsighware
                 try { spawnPreviewRoot.SetActive(false); } catch { }
             }
 
-            if (spawnPreviewModelObject != null)
+            // Destroying the pivot destroys the cloned model with it and leaves
+            // no empty pivot objects accumulating under the preview root.
+            if (spawnPreviewPivot != null)
+            {
+                try { UnityEngine.Object.Destroy(spawnPreviewPivot.gameObject); } catch { }
+            }
+            else if (spawnPreviewModelObject != null)
             {
                 try { UnityEngine.Object.Destroy(spawnPreviewModelObject); } catch { }
             }
 
+            spawnPreviewPivot = null;
             spawnPreviewModelObject = null;
             spawnPreviewModel = null;
             spawnPreviewHasModel = false;
+            // Status and unavailable reason intentionally survive a release: the
+            // card must keep explaining why the "PHOTO UNAVAILABLE" frame is shown
+            // instead of falling back to a blank or stale previous item image.
         }
 
         private void CleanupSpawnPreview()
@@ -4918,6 +5372,57 @@ namespace RepoInsighware
             spawnPreviewTexture = null;
         }
 
+        private static Rect GetCenteredSpawnPreviewRect(Rect area, float aspect)
+        {
+            if (area.width <= 1f || area.height <= 1f ||
+                aspect <= 0f || float.IsNaN(aspect) || float.IsInfinity(aspect))
+                return area;
+
+            float fittedWidth = area.width;
+            float fittedHeight = fittedWidth / aspect;
+            if (fittedHeight > area.height)
+            {
+                fittedHeight = area.height;
+                fittedWidth = fittedHeight * aspect;
+            }
+
+            // Equal margins on both axes (and both sides): the fitted rect is
+            // geometrically centred in its area, never pinned to a corner.
+            float x = area.x + (area.width - fittedWidth) * 0.5f;
+            float y = area.y + (area.height - fittedHeight) * 0.5f;
+            return new Rect(x, y, fittedWidth, fittedHeight);
+        }
+
+        private void EnsureSpawnPreviewPlaceholderStyles()
+        {
+            if (spawnPreviewUnavailableTitleStyle != null && spawnPreviewUnavailableReasonStyle != null)
+                return;
+
+            spawnPreviewUnavailableTitleStyle = new GUIStyle(sectionStyle ?? GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            spawnPreviewUnavailableTitleStyle.normal.textColor = UIThemeStyleRender.TextHeader;
+
+            spawnPreviewUnavailableReasonStyle = new GUIStyle(featureStatusStyle ?? GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 10,
+                fontStyle = FontStyle.Normal,
+                wordWrap = true,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
+            };
+            spawnPreviewUnavailableReasonStyle.normal.textColor = UIThemeStyleRender.TextMuted;
+        }
+
         private void DrawSpawnPreviewImage(Rect rect)
         {
             Color previous = GUI.color;
@@ -4932,18 +5437,77 @@ namespace RepoInsighware
                 DrawRoundedSurface(rect, panelBackground);
             }
 
-            if (spawnPreviewTexture != null && spawnPreviewHasModel)
+            const float pad = 6f;
+            Rect inner = new Rect(
+                rect.x + pad,
+                rect.y + pad,
+                Mathf.Max(1f, rect.width - pad * 2f),
+                Mathf.Max(1f, rect.height - pad * 2f));
+
+            bool hasPhoto = spawnPreviewHasModel &&
+                            spawnPreviewTexture != null &&
+                            spawnPreviewTexture.IsCreated();
+            float textureAspect = spawnPreviewTexture != null && spawnPreviewTexture.height > 0
+                ? (float)spawnPreviewTexture.width / spawnPreviewTexture.height
+                : (float)SpawnPreviewTextureWidth / SpawnPreviewTextureHeight;
+            Rect fitted = GetCenteredSpawnPreviewRect(inner, textureAspect);
+
+            // Fill the whole inner area with the camera clear colour first. The
+            // render texture's background is exactly this colour, so any bars
+            // around the aspect-fitted photo blend in seamlessly instead of
+            // showing a mismatched square patch over the panel.
+            GUI.color = SpawnPreviewBackgroundColor;
+            GUI.DrawTexture(inner, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+            if (hasPhoto)
             {
-                GUI.color = Color.white;
-                GUI.DrawTexture(rect, spawnPreviewTexture, ScaleMode.ScaleToFit, true);
+                // Brief fade-in when a new item's photo appears; settled frames
+                // (the overwhelming majority) take the plain white path.
+                float fadeT = Mathf.Clamp01(
+                    (Time.unscaledTime - spawnPreviewReadyTime) / 0.3f);
+                GUI.color = fadeT >= 1f
+                    ? Color.white
+                    : new Color(1f, 1f, 1f, Anim.EaseOutCubic(fadeT));
+                GUI.DrawTexture(fitted, spawnPreviewTexture, ScaleMode.StretchToFill, true);
+
+                if (surfaceRingControl != null)
+                {
+                    DrawRoundedSurface(fitted, surfaceRingControl);
+                }
             }
             else
             {
-                GUI.color = UIThemeStyleRender.TextMuted;
+                // Every entry gets a frame: either its live photo, or this explicit
+                // centred placeholder. Never a blank box and never the previous
+                // item's image left behind after the selection moved on.
+                EnsureSpawnPreviewPlaceholderStyles();
+
+                if (surfaceRingControl != null)
+                {
+                    GUI.color = Color.white;
+                    DrawRoundedSurface(inner, surfaceRingControl);
+                }
+
+                string reason = !string.IsNullOrEmpty(spawnPreviewUnavailableReason)
+                    ? spawnPreviewUnavailableReason
+                    : spawnPreviewStatus;
+                const float titleHeight = 20f;
+                const float reasonHeight = 30f;
+                const float blockHeight = titleHeight + 4f + reasonHeight;
+                float blockY = inner.y + Mathf.Max(0f, (inner.height - blockHeight) * 0.5f);
+
+                GUI.color = Color.white;
                 GUI.Label(
-                    new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 16f),
-                    spawnPreviewStatus,
-                    bodyStyle);
+                    new Rect(inner.x + 10f, blockY, Mathf.Max(1f, inner.width - 20f), titleHeight),
+                    "PHOTO UNAVAILABLE",
+                    spawnPreviewUnavailableTitleStyle ?? bodyStyle);
+
+                GUI.color = Color.white;
+                GUI.Label(
+                    new Rect(inner.x + 14f, blockY + titleHeight + 4f,
+                        Mathf.Max(1f, inner.width - 28f), reasonHeight),
+                    reason,
+                    spawnPreviewUnavailableReasonStyle ?? featureStatusStyle ?? bodyStyle);
             }
 
             GUI.color = previous;
@@ -4999,12 +5563,40 @@ namespace RepoInsighware
 
             Rect content = new Rect(area.x, tabY + tabHeight + 10f, area.width, 370f);
 
-            if (spawnActiveSection == SpawnSectionItems)
-                DrawItemSpawnSection(content);
-            else if (spawnActiveSection == SpawnSectionValuables)
-                DrawSpawnCatalogSection(content, true);
-            else
-                DrawSpawnCosmeticBoxes(content);
+            // Short fade/slide when switching sub-sections. The group itself is
+            // always present (offset 0 when settled) so the nested scroll views
+            // keep stable control IDs and never lose their scroll position at
+            // the end of the animation; only the tint is skipped when settled.
+            float sectionEase = Anim.LocalTransitionEase(0.26f);
+            bool sectionAnimating = sectionEase < 0.999f;
+            Color previousSectionColor = GUI.color;
+            if (sectionAnimating)
+            {
+                Color sectionColor = GUI.color;
+                sectionColor.a *= Mathf.Lerp(0.65f, 1f, sectionEase);
+                GUI.color = sectionColor;
+            }
+
+            GUI.BeginGroup(new Rect(
+                0f,
+                sectionAnimating ? Mathf.Lerp(8f, 0f, sectionEase) : 0f,
+                area.width,
+                area.height));
+            try
+            {
+                if (spawnActiveSection == SpawnSectionItems)
+                    DrawItemSpawnSection(content);
+                else if (spawnActiveSection == SpawnSectionValuables)
+                    DrawSpawnCatalogSection(content, true);
+                else
+                    DrawSpawnCosmeticBoxes(content);
+            }
+            finally
+            {
+                GUI.EndGroup();
+                if (sectionAnimating)
+                    GUI.color = previousSectionColor;
+            }
 
             float statusY = content.yMax - area.y + 7f;
             DrawStatus(area, statusY);
@@ -5200,7 +5792,10 @@ namespace RepoInsighware
                 DrawRoundedSurface(rect, buttonActiveBackground);
             }
 
-            GUI.color = selected ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted;
+            // Text brightens with the hover fade instead of snapping on/off.
+            GUI.color = selected
+                ? UIThemeStyleRender.TextHeader
+                : Color.Lerp(UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, hoverBlend * 0.9f);
             GUI.Label(
                 new Rect(rect.x + 10f, rect.y + 4f, rect.width - 24f, 19f),
                 record.Label,
@@ -5819,7 +6414,10 @@ namespace RepoInsighware
                 DrawRoundedSurface(rect, buttonActiveBackground);
             }
 
-            GUI.color = selected ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted;
+            // Text brightens with the hover fade instead of snapping on/off.
+            GUI.color = selected
+                ? UIThemeStyleRender.TextHeader
+                : Color.Lerp(UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, hoverBlend * 0.9f);
             GUI.Label(
                 new Rect(rect.x + 10f, rect.y + 1f, rect.width - 34f, rect.height - 2f),
                 label,
@@ -6811,11 +7409,8 @@ namespace RepoInsighware
             DrawSlider(flashValuesInner, 0f, "Intensity", ref flashlightIntensityMultiplier, 0.5f, 10f, "0.0x");
             DrawSlider(flashValuesInner, 28f, "Angle", ref flashlightAngle, 10f, 179f, "0°");
 
-            // WORLD VISUALS (noise indicator + enemy trajectory)
-            float visualsY = flashValuesY + 105f + 12f;
-            DrawWorldVisualsCard(new Rect(area.x, visualsY, area.width, EspWorldVisualCardHeight));
-
-            float statusY = visualsY - area.y + EspWorldVisualCardHeight + 8f;
+            // WORLD VISUALS moved to VISUAL -> Visualizer.
+            float statusY = flashValuesY - area.y + 105f + 8f;
             DrawStatus(area, statusY);
         }
 
@@ -8108,27 +8703,39 @@ namespace RepoInsighware
                 float hoverBlend = Anim.HoverProgress(rect, label, hover, Anim.KindButtonHover);
                 float pressBlend = Anim.PressProgress(rect, label, Anim.KindButtonPress);
 
+                // Tactile press: the button dips in by a couple of pixels while
+                // its press flash decays, then settles back. Idle buttons draw
+                // at the untouched rect, so hit areas never change.
+                float pressInset = pressBlend * 1.5f;
+                Rect drawRect = pressInset > 0.01f
+                    ? new Rect(
+                        rect.x + pressInset,
+                        rect.y + pressInset * 0.6f,
+                        Mathf.Max(1f, rect.width - pressInset * 2f),
+                        Mathf.Max(1f, rect.height - pressInset * 1.2f))
+                    : rect;
+
                 GUI.color = Color.white;
-                DrawRoundedSurface(rect, buttonBackground);
+                DrawRoundedSurface(drawRect, buttonBackground);
 
                 if (hoverBlend > 0.001f)
                 {
                     GUI.color = new Color(1f, 1f, 1f, hoverBlend);
-                    DrawRoundedSurface(rect, buttonHoverBackground);
+                    DrawRoundedSurface(drawRect, buttonHoverBackground);
                 }
 
                 if (pressBlend > 0.001f)
                 {
                     GUI.color = new Color(1f, 1f, 1f, pressBlend);
-                    DrawRoundedSurface(rect, buttonActiveBackground);
+                    DrawRoundedSurface(drawRect, buttonActiveBackground);
                 }
 
                 // A single soft specular line reads as glass while keeping the
                 // text and the action hierarchy crisp.
                 GUI.color = new Color(1f, 1f, 1f, 0.09f + hoverBlend * 0.08f);
                 GUI.DrawTexture(
-                    new Rect(rect.x + RadiusControl, rect.y + 1f,
-                        Mathf.Max(0f, rect.width - RadiusControl * 2f), 1f),
+                    new Rect(drawRect.x + RadiusControl, drawRect.y + 1f,
+                        Mathf.Max(0f, drawRect.width - RadiusControl * 2f), 1f),
                     Texture2D.whiteTexture,
                     ScaleMode.StretchToFill,
                     true);
@@ -8138,21 +8745,21 @@ namespace RepoInsighware
                 if (accentAlpha > 0.001f)
                 {
                     GUI.color = new Color(accent.r, accent.g, accent.b, accentAlpha);
-                    DrawRoundedSurface(rect, surfaceFillControl);
+                    DrawRoundedSurface(drawRect, surfaceFillControl);
                 }
 
                 float ringAlpha = Mathf.Clamp01(hoverBlend * 0.30f + pressBlend * 0.35f);
                 if (ringAlpha > 0.001f)
                 {
                     GUI.color = new Color(accent.r, accent.g, accent.b, ringAlpha);
-                    DrawRoundedSurface(rect, surfaceRingControl);
+                    DrawRoundedSurface(drawRect, surfaceRingControl);
                 }
 
                 // Underline is inset by the corner radius so it never pokes outside the curve.
                 GUI.color = new Color(accent.r, accent.g, accent.b,
                     Mathf.Lerp(0.13f, 0.28f, Mathf.Max(hoverBlend, pressBlend * 0.6f)));
                 GUI.DrawTexture(
-                    new Rect(rect.x + RadiusControl, rect.yMax - 2f, Mathf.Max(0f, rect.width - RadiusControl * 2f), 2f),
+                    new Rect(drawRect.x + RadiusControl, drawRect.yMax - 2f, Mathf.Max(0f, drawRect.width - RadiusControl * 2f), 2f),
                     Texture2D.whiteTexture,
                     ScaleMode.StretchToFill,
                     true
@@ -8161,7 +8768,7 @@ namespace RepoInsighware
                 GUI.color = Color.white;
 
                 GUI.Label(
-                    new Rect(rect.x + 8f, rect.y + 1f, rect.width - 16f, rect.height - 2f),
+                    new Rect(drawRect.x + 8f, drawRect.y + 1f, Mathf.Max(1f, drawRect.width - 16f), Mathf.Max(1f, drawRect.height - 2f)),
                     label,
                     buttonStyle
                 );
@@ -8375,7 +8982,8 @@ namespace RepoInsighware
                 "0%"
             );
 
-            // Colour scheme: Frost / Mono / Violet. Applied between GUI events (RequestScheme).
+            // Colour scheme: Frost / Mono / Violet / Aurora (living accent).
+            // Applied between GUI events (RequestScheme).
             DrawSchemePicker(
                 new Rect(
                     card.x + 14f,
@@ -8385,10 +8993,20 @@ namespace RepoInsighware
                 )
             );
 
+            // Aurora accent circles pop in only while Aurora is the active scheme.
+            UIThemeStyleRender.DrawAuroraAccentPicker(
+                new Rect(
+                    card.x + 14f,
+                    card.y + 170f,
+                    card.width - 28f,
+                    30f
+                )
+            );
+
             GUI.Label(
                 new Rect(
                     card.x + 14f,
-                    card.y + 174f,
+                    card.y + 208f,
                     card.width - 28f,
                     52f
                 ),

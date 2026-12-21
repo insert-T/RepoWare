@@ -18,7 +18,8 @@ namespace Insightware.Styles
         public const int SchemeFrost = 0;
         public const int SchemeMono = 1;
         public const int SchemeViolet = 2;
-        public const int SchemeCount = 3;
+        public const int SchemeAurora = 3;
+        public const int SchemeCount = 4;
 
         public sealed class ThemePalette
         {
@@ -71,7 +72,7 @@ namespace Insightware.Styles
             public Color ScrollThumbHover;
         }
 
-        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet" };
+        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet", "Aurora" };
 
         private static Color Rgba(float r, float g, float b, float a = 1f)
         {
@@ -168,6 +169,53 @@ namespace Insightware.Styles
                     p.ScrollThumbHover = Rgba(0.70f, 0.62f, 0.98f, 0.98f);
                     break;
 
+                case SchemeAurora:
+                {
+                    // Living dark-blue glass. The static palette is tinted by the
+                    // chosen Aurora accent; the Accent/AccentGlow properties
+                    // additionally drift around that hue every frame.
+                    Color auroraBase = GetAuroraBaseAccent(auroraAccentChoice);
+                    p.Name = "Aurora";
+                    p.Accent = auroraBase;
+                    p.AccentGlow = Color.Lerp(auroraBase, Color.white, 0.35f);
+                    p.AccentDim = Color.Lerp(auroraBase, Color.black, 0.78f);
+                    p.AccentActive = Color.Lerp(auroraBase, Color.white, 0.18f);
+                    p.BrandFrom = Rgba(0.95f, 0.97f, 1.00f);
+                    p.BrandTo = auroraBase;
+                    p.TileFill = Rgba(0.030f, 0.050f, 0.110f, 0.50f);
+                    p.TileBorder = Rgba(0.30f, 0.45f, 0.80f, 0.50f);
+                    p.TextHeader = Rgba(0.95f, 0.96f, 0.99f);
+                    p.TextMuted = Rgba(0.58f, 0.64f, 0.78f);
+                    p.ExpiryText = Rgba(0.80f, 0.87f, 1.00f);
+                    p.BgTop = Rgba(0.040f, 0.055f, 0.110f, 0.97f);
+                    p.BgBottom = Rgba(0.025f, 0.035f, 0.075f, 0.97f);
+                    p.Keyline = Rgba(0.40f, 0.60f, 0.98f);
+                    p.WindowA = Rgba(0.025f, 0.040f, 0.085f, 0.98f);
+                    p.WindowB = Rgba(0.018f, 0.030f, 0.065f, 0.98f);
+                    p.PanelA = Rgba(0.045f, 0.060f, 0.115f, 0.99f);
+                    p.PanelB = Rgba(0.035f, 0.048f, 0.095f, 0.99f);
+                    p.HoverA = Rgba(0.070f, 0.090f, 0.160f, 0.99f);
+                    p.FieldA = Rgba(0.030f, 0.045f, 0.090f);
+                    p.FieldFocus = Rgba(0.055f, 0.080f, 0.150f);
+                    p.ButtonA = Rgba(0.055f, 0.075f, 0.135f, 0.99f);
+                    p.ButtonHover = Rgba(0.080f, 0.110f, 0.190f);
+                    p.ButtonActive = Rgba(0.110f, 0.160f, 0.270f);
+                    p.ToggleA = Rgba(0.040f, 0.055f, 0.105f);
+                    Color auroraToggleOn = Color.Lerp(auroraBase, Color.black, 0.72f);
+                    p.ToggleOnBg = new Color(auroraToggleOn.r, auroraToggleOn.g, auroraToggleOn.b, 0.90f);
+                    p.StatusA = Rgba(0.040f, 0.055f, 0.100f, 0.96f);
+                    p.SwitchOff = Rgba(0.18f, 0.22f, 0.34f);
+                    p.SwitchOn = new Color(auroraBase.r, auroraBase.g, auroraBase.b, 0.96f);
+                    p.SwitchKnob = Rgba(0.92f, 0.95f, 1.00f);
+                    p.SwitchKnobOn = Rgba(0.96f, 0.98f, 1.00f);
+                    p.SliderTrack = Rgba(0.17f, 0.21f, 0.33f);
+                    p.SliderTrackEdge = Rgba(0.13f, 0.17f, 0.27f);
+                    p.ScrollTrack = Rgba(0.05f, 0.08f, 0.16f, 0.60f);
+                    p.ScrollThumb = Color.Lerp(auroraBase, Color.black, 0.35f);
+                    p.ScrollThumbHover = Color.Lerp(auroraBase, Color.white, 0.25f);
+                    break;
+                }
+
                 default:
                     // Frost: the original graphite + cool blue scheme.
                     p.Name = "Frost";
@@ -218,6 +266,227 @@ namespace Insightware.Styles
         private static ThemePalette currentPalette = BuildPalette(SchemeMono);
         private static int themeVersion;
 
+        // ============================================================
+        // AURORA LIVING ACCENT
+        // 0 Mono (black & white), 1 Deep Blue, 2 Violet, 3 Emerald.
+        // The baked palette uses the static base colour of the choice; the
+        // Accent/AccentGlow properties drift around it once per frame.
+        // ============================================================
+        private const string AuroraAccentPrefKey = "Insightware.UI.AuroraAccent";
+        private static readonly string[] auroraAccentNames = { "Mono", "Deep Blue", "Violet", "Emerald" };
+        private static readonly float[] auroraAccentHoverT = new float[4];
+        private static int auroraAccentChoice = 1;
+        private static float auroraRevealTime = -100f;
+        private static float auroraAnimFrame = -1f;
+        private static Color auroraAnimAccent;
+        private static Color auroraAnimGlow;
+        private static Texture2D auroraDiscTexture;
+
+        public static bool IsAuroraActive
+        {
+            get { return schemeIndex == SchemeAurora; }
+        }
+
+        public static int AuroraAccentChoice
+        {
+            get { return auroraAccentChoice; }
+        }
+
+        public static string AuroraAccentName(int choice)
+        {
+            return auroraAccentNames[Mathf.Clamp(choice, 0, auroraAccentNames.Length - 1)];
+        }
+
+        private static Color GetAuroraBaseAccent(int choice)
+        {
+            switch (choice)
+            {
+                case 0: return Rgba(0.92f, 0.92f, 0.94f);
+                case 2: return Rgba(0.62f, 0.50f, 1.00f);
+                case 3: return Rgba(0.30f, 0.90f, 0.70f);
+                default: return Rgba(0.32f, 0.55f, 1.00f);
+            }
+        }
+
+        public static void SetAuroraAccentChoice(int choice)
+        {
+            choice = Mathf.Clamp(choice, 0, auroraAccentNames.Length - 1);
+            if (choice == auroraAccentChoice)
+                return;
+
+            auroraAccentChoice = choice;
+            swatchCache = null;
+
+            try
+            {
+                PlayerPrefs.SetInt(AuroraAccentPrefKey, choice);
+                PlayerPrefs.Save();
+            }
+            catch (Exception)
+            {
+                // Persistence is best-effort only.
+            }
+
+            // Rebuild baked surfaces in the new hue on the next GUI event.
+            if (schemeIndex == SchemeAurora)
+            {
+                currentPalette = BuildPalette(SchemeAurora);
+                themeVersion++;
+            }
+        }
+
+        private static Color GetAuroraAnimatedAccent(bool glow)
+        {
+            float frame = Time.frameCount;
+            if (frame != auroraAnimFrame)
+            {
+                auroraAnimFrame = frame;
+                float t = Time.unscaledTime;
+                if (auroraAccentChoice == 0)
+                {
+                    float v = 0.84f + 0.11f * Mathf.Sin(t * 0.55f);
+                    auroraAnimAccent = new Color(v, v, v, 1f);
+                    auroraAnimGlow = new Color(1f, 1f, 1f, 1f);
+                }
+                else
+                {
+                    float baseHue = auroraAccentChoice == 1 ? 0.60f :
+                                    auroraAccentChoice == 2 ? 0.74f : 0.44f;
+                    float hue = Mathf.Repeat(baseHue + 0.045f * Mathf.Sin(t * 0.32f), 1f);
+                    auroraAnimAccent = Color.HSVToRGB(hue, 0.72f, 0.96f);
+                    auroraAnimGlow = Color.HSVToRGB(hue, 0.45f, 1f);
+                }
+            }
+
+            return glow ? auroraAnimGlow : auroraAnimAccent;
+        }
+
+        private static void EnsureAuroraDiscTexture()
+        {
+            if (auroraDiscTexture != null)
+                return;
+
+            const int size = 64;
+            auroraDiscTexture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "IW_AuroraDisc",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear
+            };
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x / (float)(size - 1) - 0.5f) * 2f;
+                    float dy = (y / (float)(size - 1) - 0.5f) * 2f;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01((0.98f - d) / 0.12f);
+                    a = a * a * (3f - 2f * a);
+                    auroraDiscTexture.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+                }
+            }
+            auroraDiscTexture.Apply(false);
+        }
+
+        /// <summary>
+        /// Colour circles for the living Aurora accent. They gently pop in
+        /// (staggered, with a small overshoot) after Aurora is selected.
+        /// Draw this in a reserved row; it is a no-op for other schemes.
+        /// </summary>
+        public static void DrawAuroraAccentPicker(Rect row)
+        {
+            if (schemeIndex != SchemeAurora)
+                return;
+
+            EnsureAuroraDiscTexture();
+            Event e = Event.current;
+            Color previous = GUI.color;
+
+            GUI.color = Color.white;
+            GUI.Label(
+                new Rect(row.x, row.y, 112f, row.height),
+                "Aurora accent",
+                labelStyle ?? GUI.skin.label);
+
+            const float baseSize = 24f;
+            const float spacing = 36f;
+            float startX = row.x + 116f;
+            float centreY = row.y + row.height * 0.5f;
+
+            for (int i = 0; i < auroraAccentNames.Length; i++)
+            {
+                Rect baseRect = new Rect(
+                    startX + i * spacing,
+                    centreY - baseSize * 0.5f,
+                    baseSize,
+                    baseSize);
+                bool hovered = e != null && baseRect.Contains(e.mousePosition);
+                bool selected = i == auroraAccentChoice;
+
+                if (e != null && e.type == EventType.MouseDown && hovered && e.button == 0)
+                {
+                    e.Use();
+                    SetAuroraAccentChoice(i);
+                    selected = true;
+                }
+
+                if (e == null || e.type != EventType.Repaint)
+                    continue;
+
+                auroraAccentHoverT[i] = Mathf.MoveTowards(
+                    auroraAccentHoverT[i], hovered ? 1f : 0f, SafeDelta * 10f);
+
+                float rt = Mathf.Clamp01(
+                    (Time.unscaledTime - auroraRevealTime - i * 0.08f) / 0.45f);
+                if (rt <= 0.001f)
+                    continue;
+
+                float inv = rt - 1f;
+                float back = 1f + 2.4f * inv * inv * inv + 1.4f * inv * inv;
+                float alpha = rt * rt * (3f - 2f * rt);
+                float scale = (0.55f + 0.45f * back) *
+                              (1f + 0.10f * auroraAccentHoverT[i]) *
+                              (selected ? 1.08f : 1f);
+                float size = baseSize * Mathf.Max(0.1f, scale);
+                Rect circle = new Rect(
+                    baseRect.x + baseRect.width * 0.5f - size * 0.5f,
+                    centreY - size * 0.5f,
+                    size,
+                    size);
+
+                if (selected)
+                {
+                    float ringSize = size * 1.24f;
+                    GUI.color = new Color(1f, 1f, 1f, 0.85f * alpha);
+                    GUI.DrawTexture(
+                        new Rect(
+                            baseRect.x + baseRect.width * 0.5f - ringSize * 0.5f,
+                            centreY - ringSize * 0.5f,
+                            ringSize,
+                            ringSize),
+                        auroraDiscTexture,
+                        ScaleMode.StretchToFill,
+                        true);
+                }
+
+                Color choiceColor = GetAuroraBaseAccent(i);
+                GUI.color = new Color(choiceColor.r, choiceColor.g, choiceColor.b, alpha);
+                GUI.DrawTexture(circle, auroraDiscTexture, ScaleMode.StretchToFill, true);
+            }
+
+            if (e != null && e.type == EventType.Repaint)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.9f);
+                GUI.Label(
+                    new Rect(startX + auroraAccentNames.Length * spacing + 2f,
+                        row.y, 120f, row.height),
+                    AuroraAccentName(auroraAccentChoice),
+                    labelStyle ?? GUI.skin.label);
+            }
+
+            GUI.color = previous;
+        }
+
         private const string SchemePrefKey = "Insightware.UI.Scheme";
         private const string LiquidGlassMonoMigrationKey = "Insightware.UI.LiquidGlassMonoV1";
 
@@ -253,6 +522,8 @@ namespace Insightware.Styles
             schemeIndex = scheme;
             currentPalette = BuildPalette(scheme);
             themeVersion++;
+            if (scheme == SchemeAurora)
+                auroraRevealTime = Time.unscaledTime;
 
             if (persist)
             {
@@ -273,6 +544,16 @@ namespace Insightware.Styles
         /// <summary>Reads the saved scheme (if any). Call once from the controller's Awake.</summary>
         public static void LoadSavedScheme()
         {
+            try
+            {
+                auroraAccentChoice = Mathf.Clamp(
+                    PlayerPrefs.GetInt(AuroraAccentPrefKey, 1), 0, auroraAccentNames.Length - 1);
+            }
+            catch (Exception)
+            {
+                // Best-effort only; the Deep Blue default stays.
+            }
+
             try
             {
                 // Apply the approved monochrome Liquid Glass direction once when
@@ -315,8 +596,14 @@ namespace Insightware.Styles
 
         public static Color BgTop { get { return currentPalette.BgTop; } }
         public static Color BgBottom { get { return currentPalette.BgBottom; } }
-        public static Color Accent { get { return currentPalette.Accent; } }
-        public static Color AccentGlow { get { return currentPalette.AccentGlow; } }
+        public static Color Accent
+        {
+            get { return schemeIndex == SchemeAurora ? GetAuroraAnimatedAccent(false) : currentPalette.Accent; }
+        }
+        public static Color AccentGlow
+        {
+            get { return schemeIndex == SchemeAurora ? GetAuroraAnimatedAccent(true) : currentPalette.AccentGlow; }
+        }
         public static Color AccentDim { get { return currentPalette.AccentDim; } }
         public static Color TextHeader { get { return currentPalette.TextHeader; } }
         public static Color TextMuted { get { return currentPalette.TextMuted; } }
@@ -2385,6 +2672,11 @@ namespace Insightware.Styles
                         )
                     );
 
+                // Eased hover for the drawn glow/brightness; the underlying
+                // MoveTowards state stays linear and allocation-free.
+                float hoverEase =
+                    a.hoverT * a.hoverT * (3f - 2f * a.hoverT);
+
                 Color previous =
                     GUI.color;
 
@@ -2394,7 +2686,7 @@ namespace Insightware.Styles
                         a.tint;
 
                     glow.a =
-                        a.hoverT *
+                        hoverEase *
                         0.10f *
                         alphaMul;
 
@@ -2404,16 +2696,16 @@ namespace Insightware.Styles
                     Rect gr =
                         new Rect(
                             rect.x -
-                            4f * a.hoverT,
+                            4f * hoverEase,
 
                             rect.y -
-                            3f * a.hoverT,
+                            3f * hoverEase,
 
                             rect.width +
-                            8f * a.hoverT,
+                            8f * hoverEase,
 
                             rect.height +
-                            6f * a.hoverT
+                            6f * hoverEase
                         );
 
                     GUI.DrawTexture(
@@ -2426,7 +2718,7 @@ namespace Insightware.Styles
 
                 float brightness =
                     1f +
-                    a.hoverT * 0.045f -
+                    hoverEase * 0.045f -
                     a.pressT * 0.10f;
 
                 Color draw =

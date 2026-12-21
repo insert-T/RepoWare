@@ -7269,6 +7269,11 @@ namespace RepoInsighware
             public float ValueReadAt;
             public float OffsetY;
             public float OffsetValidUntil;
+            // Visualizer ground ring: base offset below the live centre and the
+            // world-space ring radius, refreshed alongside the label offset.
+            public float BaseOffsetY;
+            public float RingRadiusWorld = 0.55f;
+            public bool BaseValid;
         }
 
         private readonly Dictionary<int, ItemEspRootCache> itemEspRootCache =
@@ -7378,7 +7383,7 @@ namespace RepoInsighware
                 // or neither category can be shown.
                 if (valuable != null)
                 {
-                    if (!espItemShowValuables)
+                    if (!espItemShowValuables && !valuableRingEnabled)
                         continue;
                 }
                 else
@@ -7392,7 +7397,10 @@ namespace RepoInsighware
 
                 Vector3 basePosition = root.transform.position;
                 float distance = Vector3.Distance(playerPosition, basePosition);
-                if (distance > espItemMaxDistance)
+                float maxTargetDistance = Mathf.Max(
+                    espItemMaxDistance,
+                    valuableRingEnabled ? valuableRingMaxDistance : 0f);
+                if (distance > maxTargetDistance)
                     continue;
 
                 Renderer[] renderers = rootCache.Renderers;
@@ -7504,14 +7512,15 @@ namespace RepoInsighware
             float now = Time.unscaledTime;
             if (now >= cache.OffsetValidUntil)
             {
-                cache.OffsetY = ComputeItemLabelOffset(target, livePosition);
+                cache.OffsetY = ComputeItemLabelOffset(target, livePosition, cache);
                 cache.OffsetValidUntil = now + 0.25f;
             }
 
             return livePosition + Vector3.up * cache.OffsetY;
         }
 
-        private static float ComputeItemLabelOffset(ItemEspTarget target, Vector3 livePosition)
+        private static float ComputeItemLabelOffset(
+            ItemEspTarget target, Vector3 livePosition, ItemLabelCache cache)
         {
             float verticalOffset = 0.35f;
             Bounds bounds = default(Bounds);
@@ -7543,6 +7552,18 @@ namespace RepoInsighware
                 float topDelta = bounds.max.y - livePosition.y;
                 if (topDelta > 0.10f && topDelta < 10f)
                     verticalOffset = Mathf.Max(0.20f, topDelta + 0.05f);
+
+                if (cache != null)
+                {
+                    cache.BaseOffsetY = bounds.min.y - livePosition.y;
+                    cache.RingRadiusWorld = Mathf.Clamp(
+                        Mathf.Max(bounds.size.x, bounds.size.z) * 0.58f, 0.25f, 2.5f);
+                    cache.BaseValid = true;
+                }
+            }
+            else if (cache != null)
+            {
+                cache.BaseValid = false;
             }
 
             return verticalOffset;

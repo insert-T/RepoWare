@@ -384,7 +384,7 @@ namespace RepoInsighware
                 if (e == null || e.type != EventType.Repaint)
                     continue;
 
-                float blend = Anim.HoverProgress(r, "seg:" + labels[i], hover, Anim.KindButtonHover);
+                float blend = Anim.HoverProgress(r, "seg", i, hover, Anim.KindButtonHover);
                 Color previous = GUI.color;
 
                 if (buttonBackground != null)

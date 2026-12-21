@@ -397,7 +397,7 @@ namespace RepoInsighware
             if (e != null && e.type == EventType.Repaint)
             {
                 bool hover = r.Contains(e.mousePosition);
-                float hb = Anim.HoverProgress(r, "lobrow:" + row.Actor + ":" + row.Name, hover, Anim.KindCardHover);
+                float hb = Anim.HoverProgress(r, "lobrow", row.Actor, hover, Anim.KindCardHover);
                 Color previous = GUI.color;
 
                 GUI.color = new Color(1f, 1f, 1f, 0.54f + 0.12f * hb);

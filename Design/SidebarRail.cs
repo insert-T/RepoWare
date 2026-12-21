@@ -32,7 +32,7 @@ namespace RepoInsighware
         private const float RadiusControl = 6f;
         private const float RadiusCard = 8f;
         private const float RadiusWindow = 10f;
-        private const float SettingsInterfaceCardHeight = 242f;
+        private const float SettingsInterfaceCardHeight = 276f;
 
         private const string RailPrefKey = "Insightware.UI.RailCollapsed";
         private const string VersionLabel = "v3.1.1";
@@ -375,7 +375,22 @@ namespace RepoInsighware
                 FinishUpgradeLevelEdit(true);
 
             long perfSwitch = System.Diagnostics.Stopwatch.GetTimestamp();
-            Anim.PlayTabTransition();
+
+            // Slide direction follows travel along the rail: a lower tab enters
+            // from the right, a higher one from the left.
+            int direction = 1;
+            int previousIndex = -1;
+            int newIndex = -1;
+            for (int i = 0; i < sidebarTabs.Length; i++)
+            {
+                if (sidebarTabs[i].Id == activeTab)
+                    previousIndex = i;
+                if (sidebarTabs[i].Id == entry.Id)
+                    newIndex = i;
+            }
+            if (previousIndex >= 0 && newIndex >= 0 && newIndex < previousIndex)
+                direction = -1;
+            Anim.PlayTabTransition(direction);
             activeTab = entry.Id;
             contentScroll = Vector2.zero;
             UIThemeStyleRender.NotifyTabChanged();

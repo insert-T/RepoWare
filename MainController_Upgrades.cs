@@ -258,7 +258,7 @@ namespace RepoInsighware
 
             if (e != null && e.type == EventType.Repaint)
             {
-                float hb = Anim.HoverProgress(r, "upg:" + entry.Id, hover, Anim.KindCardHover);
+                float hb = Anim.HoverProgress(r, "upg", entry.Id, hover, Anim.KindCardHover);
                 Color previous = GUI.color;
 
                 // Translucent rounded tile and restrained glass rim.

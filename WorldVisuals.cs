@@ -1,5 +1,5 @@
 // WorldVisuals.cs  —  partial class extension for MainController
-// VISUAL → Overview tab → "WORLD VISUALS" card.
+// VISUAL → Visualizer tab → "WORLD VISUALS" card (moved from Overview).
 //
 // Feature A  —  Noise Indicator  (3D sound spheres)
 //   The game alerts enemies through EnemyDirector.SetInvestigate(position, radius, ...).

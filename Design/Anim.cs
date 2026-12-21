@@ -26,11 +26,13 @@ namespace RepoInsighware.Design
         {
             public Rect Rect;
             public string Label;
+            public int SubId;
             public int Kind;
 
             public bool Equals(TweenKey other)
             {
                 return Rect.Equals(other.Rect) &&
+                       SubId == other.SubId &&
                        Kind == other.Kind &&
                        string.Equals(Label, other.Label, StringComparison.Ordinal);
             }
@@ -47,6 +49,7 @@ namespace RepoInsighware.Design
                     int hash = 17;
                     hash = hash * 31 + Rect.GetHashCode();
                     hash = hash * 31 + (Label == null ? 0 : StringComparer.Ordinal.GetHashCode(Label));
+                    hash = hash * 31 + SubId;
                     hash = hash * 31 + Kind;
                     return hash;
                 }
@@ -70,10 +73,15 @@ namespace RepoInsighware.Design
         private static float menuTarget;
         private static float tabProgress = 1f;
         private static float tabVelocity;
+        private static float tabDirection = 1f;
+        // Singleton local transition (spawn sub-sections): time-based, so it
+        // needs no dictionary entry and allocates nothing while running.
+        private static float localTransitionStart = -100f;
         private static int lastTickFrame = -1;
 
         public static float MenuProgress => menuProgress;
         public static float TabProgress => tabProgress;
+        public static float TabDirection => tabDirection;
 
         /// <summary>Reset transient animation state when the controller is created/destroyed.</summary>
         public static void Reset()
@@ -83,6 +91,8 @@ namespace RepoInsighware.Design
             menuTarget = 0f;
             tabProgress = 1f;
             tabVelocity = 0f;
+            tabDirection = 1f;
+            localTransitionStart = -100f;
             lastTickFrame = -1;
             Tweens.Clear();
             TweenIds.Clear();
@@ -108,8 +118,45 @@ namespace RepoInsighware.Design
         /// <summary>Starts a short content transition when the user changes tabs.</summary>
         public static void PlayTabTransition()
         {
+            PlayTabTransition(1f);
+        }
+
+        /// <summary>
+        /// Starts the tab transition sliding from the direction of travel:
+        /// moving down the rail enters from the right, moving up from the left.
+        /// </summary>
+        public static void PlayTabTransition(float direction)
+        {
             tabProgress = 0f;
             tabVelocity = 0f;
+            if (direction < -0.01f)
+                tabDirection = -1f;
+            else if (direction > 0.01f)
+                tabDirection = 1f;
+        }
+
+        /// <summary>Restarts the singleton local (sub-section) transition.</summary>
+        public static void RestartLocalTransition()
+        {
+            localTransitionStart = Time.unscaledTime;
+        }
+
+        /// <summary>
+        /// Eased 0..1 progress of the local transition. Returns exactly 1 when
+        /// settled (the common case), so callers can skip all offset/alpha work.
+        /// </summary>
+        public static float LocalTransitionEase(float duration)
+        {
+            if (duration <= 0.001f)
+                return 1f;
+
+            float t = (Time.unscaledTime - localTransitionStart) / duration;
+            if (!(t < 1f))
+                return 1f;
+            if (t <= 0f || float.IsNaN(t))
+                return 0f;
+
+            return EaseOutCubic(t);
         }
 
         /// <summary>Advance all animations once per Unity frame.</summary>
@@ -124,19 +171,24 @@ namespace RepoInsighware.Design
             if (dt <= 0f)
                 return;
 
-            float menuSmoothTime = menuTarget > menuProgress ? 0.235f : 0.18f;
-            menuProgress = Mathf.SmoothDamp(
-                menuProgress,
-                menuTarget,
-                ref menuVelocity,
-                menuSmoothTime,
-                9f,
-                dt);
-
-            if (Mathf.Abs(menuProgress - menuTarget) < 0.001f)
+            // Settled values cost nothing: SmoothDamp is skipped entirely once
+            // the menu rests at its target (the idle case for most frames).
+            if (!(menuProgress == menuTarget && menuVelocity == 0f))
             {
-                menuProgress = menuTarget;
-                menuVelocity = 0f;
+                float menuSmoothTime = menuTarget > menuProgress ? 0.235f : 0.18f;
+                menuProgress = Mathf.SmoothDamp(
+                    menuProgress,
+                    menuTarget,
+                    ref menuVelocity,
+                    menuSmoothTime,
+                    9f,
+                    dt);
+
+                if (Mathf.Abs(menuProgress - menuTarget) < 0.001f)
+                {
+                    menuProgress = menuTarget;
+                    menuVelocity = 0f;
+                }
             }
 
             if (tabProgress < 0.9999f)
@@ -162,18 +214,23 @@ namespace RepoInsighware.Design
                     continue;
                 }
 
-                tween.Value = Mathf.SmoothDamp(
-                    tween.Value,
-                    tween.Target,
-                    ref tween.Velocity,
-                    tween.SmoothTime,
-                    14f,
-                    dt);
-
-                if (Mathf.Abs(tween.Value - tween.Target) < 0.0015f)
+                // Most cached tweens are settled most of the time; skip the
+                // SmoothDamp math for them and only run the prune check below.
+                if (!(tween.Value == tween.Target && tween.Velocity == 0f))
                 {
-                    tween.Value = tween.Target;
-                    tween.Velocity = 0f;
+                    tween.Value = Mathf.SmoothDamp(
+                        tween.Value,
+                        tween.Target,
+                        ref tween.Velocity,
+                        tween.SmoothTime,
+                        14f,
+                        dt);
+
+                    if (Mathf.Abs(tween.Value - tween.Target) < 0.0015f)
+                    {
+                        tween.Value = tween.Target;
+                        tween.Velocity = 0f;
+                    }
                 }
 
                 bool settled = tween.Value == tween.Target && Mathf.Abs(tween.Velocity) < 0.001f;
@@ -198,6 +255,27 @@ namespace RepoInsighware.Design
             return 1f - inv * inv * inv;
         }
 
+        /// <summary>Classic smoothstep (0 at both ends' slopes, raised-cosine feel).</summary>
+        public static float Smooth01(float value)
+        {
+            float t = Mathf.Clamp01(value);
+            return t * t * (3f - 2f * t);
+        }
+
+        /// <summary>
+        /// Ease-out with a small overshoot past 1 near the end, for a gentle
+        /// "settle" bounce on entrances. Callers that need a hard 0..1 range
+        /// (alpha, sizes) should keep using EaseOutCubic/Smooth01.
+        /// </summary>
+        public static float EaseOutBack(float value, float overshoot = 1.35f)
+        {
+            float t = Mathf.Clamp01(value);
+            float inv = t - 1f;
+            float c1 = overshoot;
+            float c3 = c1 + 1f;
+            return 1f + c3 * inv * inv * inv + c1 * inv * inv;
+        }
+
         /// <summary>Small continuous pulse for a selected navigation marker.</summary>
         public static float Pulse01(float unscaledTime, float frequency)
         {
@@ -207,7 +285,16 @@ namespace RepoInsighware.Design
         /// <summary>Fades a UI control toward its current hover state.</summary>
         public static float HoverProgress(Rect rect, string label, bool hovered, int kind)
         {
-            TweenKey id = MakeKey(rect, label, kind);
+            return HoverProgress(rect, label, 0, hovered, kind);
+        }
+
+        /// <summary>
+        /// HoverProgress keyed by a constant label plus a numeric sub-id, so
+        /// per-row keys need no string concatenation allocation on Repaint.
+        /// </summary>
+        public static float HoverProgress(Rect rect, string label, int subId, bool hovered, int kind)
+        {
+            TweenKey id = MakeKey(rect, label, subId, kind);
             Tween tween = GetOrCreate(id, 0f, 0.105f);
             tween.Target = hovered ? 1f : 0f;
             tween.SmoothTime = 0.105f;
@@ -288,7 +375,12 @@ namespace RepoInsighware.Design
 
         private static TweenKey MakeKey(Rect rect, string label, int kind)
         {
-            return new TweenKey { Rect = rect, Label = label, Kind = kind };
+            return new TweenKey { Rect = rect, Label = label, SubId = 0, Kind = kind };
+        }
+
+        private static TweenKey MakeKey(Rect rect, string label, int subId, int kind)
+        {
+            return new TweenKey { Rect = rect, Label = label, SubId = subId, Kind = kind };
         }
     }
 }
