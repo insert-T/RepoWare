@@ -6371,6 +6371,199 @@ namespace RepoInsighware
         // ESP OVERLAYS
         // ============================================================
 
+        // Player ESP box palette: desaturated, sub-70% alpha hairlines so the box
+        // reads as a hint rather than a frame competing with the gameplay.
+        private static readonly Color playerBoxAlive =
+            new Color(0.74f, 0.87f, 0.92f, 0.58f);
+        private static readonly Color playerBoxAliveEdge =
+            new Color(0.74f, 0.87f, 0.92f, 0.13f);
+        private static readonly Color playerBoxDead =
+            new Color(0.56f, 0.61f, 0.66f, 0.44f);
+        private static readonly Color playerBoxDeadEdge =
+            new Color(0.56f, 0.61f, 0.66f, 0.09f);
+
+        // Renderer lists are re-resolved twice a second per player; the bounds
+        // themselves are read live every frame so the box tracks animation and
+        // movement instead of lagging behind the character.
+        private readonly Dictionary<int, Renderer[]> playerEspRendererCache =
+            new Dictionary<int, Renderer[]>(8);
+        private readonly Dictionary<int, float> playerEspRendererRefreshAt =
+            new Dictionary<int, float>(8);
+        private const float PlayerEspRendererRefreshInterval = 0.5f;
+
+        private Renderer[] GetPlayerEspRenderers(PlayerAvatar player)
+        {
+            int key = player.GetInstanceID();
+            float now = Time.unscaledTime;
+            float refreshAt;
+            Renderer[] renderers;
+
+            if (playerEspRendererRefreshAt.TryGetValue(key, out refreshAt) &&
+                now < refreshAt &&
+                playerEspRendererCache.TryGetValue(key, out renderers))
+                return renderers;
+
+            if (playerEspRendererCache.Count > 16)
+            {
+                // Drops renderers of players who left the lobby.
+                playerEspRendererCache.Clear();
+                playerEspRendererRefreshAt.Clear();
+            }
+
+            try
+            {
+                renderers = player.GetComponentsInChildren<Renderer>(true);
+            }
+            catch
+            {
+                renderers = null;
+            }
+
+            if (renderers == null)
+                return null;
+
+            playerEspRendererCache[key] = renderers;
+            playerEspRendererRefreshAt[key] = now + PlayerEspRendererRefreshInterval;
+            return renderers;
+        }
+
+        private bool TryGetPlayerEspBounds(PlayerAvatar player, out Bounds bounds)
+        {
+            bounds = default(Bounds);
+
+            Renderer[] renderers = GetPlayerEspRenderers(player);
+            if (renderers == null)
+                return false;
+
+            bool has = false;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null || !renderer.enabled ||
+                    !renderer.gameObject.activeInHierarchy)
+                    continue;
+
+                // Particles, trails and beams would blow the silhouette up; only
+                // mesh-like renderers describe the character.
+                if (renderer is ParticleSystemRenderer ||
+                    renderer is TrailRenderer ||
+                    renderer is LineRenderer)
+                    continue;
+
+                if (!has)
+                {
+                    bounds = renderer.bounds;
+                    has = true;
+                }
+                else
+                {
+                    bounds.Encapsulate(renderer.bounds);
+                }
+            }
+
+            return has;
+        }
+
+        // Projects the eight bounds corners and takes the screen-space extremes,
+        // which stays correct under any FOV or camera angle.
+        private bool TryGetPlayerEspBoxRect(
+            Camera cam,
+            PlayerAvatar player,
+            Transform anchor,
+            out Rect rect)
+        {
+            rect = default(Rect);
+
+            Bounds bounds;
+            if (!TryGetPlayerEspBounds(player, out bounds))
+            {
+                // Fallback silhouette when the avatar exposes no mesh renderer:
+                // a neutral, capsule-sized estimate anchored at the feet.
+                Vector3 center = anchor.position + Vector3.up * 0.9f;
+                bounds = new Bounds(center, new Vector3(0.8f, 1.8f, 0.8f));
+            }
+
+            Vector3 min = bounds.min;
+            Vector3 max = bounds.max;
+
+            float xMin = float.MaxValue, xMax = float.MinValue;
+            float yMin = float.MaxValue, yMax = float.MinValue;
+            bool any = false;
+
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = new Vector3(
+                    (i & 1) == 0 ? min.x : max.x,
+                    (i & 2) == 0 ? min.y : max.y,
+                    (i & 4) == 0 ? min.z : max.z);
+
+                Vector3 viewport = EspWorldToViewport(cam, corner);
+                if (viewport.z <= 0f)
+                    continue;
+
+                float sx = viewport.x * Screen.width;
+                float sy = (1f - viewport.y) * Screen.height;
+
+                if (sx < xMin) xMin = sx;
+                if (sx > xMax) xMax = sx;
+                if (sy < yMin) yMin = sy;
+                if (sy > yMax) yMax = sy;
+                any = true;
+            }
+
+            if (!any)
+                return false;
+
+            rect = Rect.MinMaxRect(xMin, yMin, xMax, yMax);
+
+            // Ignore degenerate projections (corner-on view, extreme angles).
+            return rect.width >= 4f && rect.height >= 4f;
+        }
+
+        // A single 1px stroke. The colour keeps the caller's GUI.color alpha so
+        // overlays composited through GUI.color stay predictable.
+        private static void DrawEspStroke(float x, float y, float width, float height, Color color)
+        {
+            Color previous = GUI.color;
+            GUI.color = new Color(color.r, color.g, color.b, color.a * previous.a);
+            GUI.DrawTexture(
+                new Rect(x, y, width, height),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+            GUI.color = previous;
+        }
+
+        // Corner brackets over a whisper-faint full outline. Everything stays at
+        // hairline thickness and low alpha so the box never cuts into the eyes.
+        private static void DrawEspScreenBox(Rect rect, Color bracket, Color edge)
+        {
+            if (rect.width < 6f || rect.height < 6f)
+                return;
+
+            DrawEspStroke(rect.x, rect.y, rect.width, 1f, edge);
+            DrawEspStroke(rect.x, rect.yMax - 1f, rect.width, 1f, edge);
+            DrawEspStroke(rect.x, rect.y, 1f, rect.height, edge);
+            DrawEspStroke(rect.xMax - 1f, rect.y, 1f, rect.height, edge);
+
+            const float t = 1f;
+            float length = Mathf.Clamp(
+                Mathf.Min(rect.width, rect.height) * 0.28f, 6f, 24f);
+
+            // Top-left.
+            DrawEspStroke(rect.x, rect.y, length, t, bracket);
+            DrawEspStroke(rect.x, rect.y, t, length, bracket);
+            // Top-right.
+            DrawEspStroke(rect.xMax - length, rect.y, length, t, bracket);
+            DrawEspStroke(rect.xMax - t, rect.y, t, length, bracket);
+            // Bottom-left.
+            DrawEspStroke(rect.x, rect.yMax - t, length, t, bracket);
+            DrawEspStroke(rect.x, rect.yMax - length, t, length, bracket);
+            // Bottom-right.
+            DrawEspStroke(rect.xMax - length, rect.yMax - t, length, t, bracket);
+            DrawEspStroke(rect.xMax - t, rect.yMax - length, t, length, bracket);
+        }
+
         private void DrawPlayerEspOverlay()
         {
             if (!EspShouldDraw())
@@ -6387,6 +6580,10 @@ namespace RepoInsighware
             PlayerAvatar local = localPlayer != null ? localPlayer : PlayerAvatar.instance;
             Vector3 playerPosition = local != null ? local.transform.position : cam.transform.position;
 
+            bool drawLabel = espPlayerShowName || espPlayerShowDistance;
+            bool drawBox = espPlayerShowBox;
+            GUIStyle labelStyle = espLabelStyle != null ? espLabelStyle : GUI.skin.label;
+
             Color previousColor = GUI.color;
 
             for (int i = 0; i < playerEntries.Count; i++)
@@ -6402,27 +6599,52 @@ namespace RepoInsighware
                 if (anchor == null)
                     continue;
 
+                bool isDead = IsPlayerDeadSet(player);
+
+                // The box is optional and independent from the two label lines.
+                bool hasBox = false;
+                Rect boxRect = default(Rect);
+                if (drawBox)
+                    hasBox = TryGetPlayerEspBoxRect(cam, player, anchor, out boxRect);
+
                 Vector3 world = anchor.position + Vector3.up * 1.75f;
                 Vector3 viewport = EspWorldToViewport(cam, world);
 
-                if (viewport.z <= 0f || viewport.x < 0f || viewport.x > 1f ||
-                    viewport.y < 0f || viewport.y > 1f)
+                if (!hasBox &&
+                    (viewport.z <= 0f || viewport.x < 0f || viewport.x > 1f ||
+                     viewport.y < 0f || viewport.y > 1f))
                     continue;
 
                 float distance = Vector3.Distance(playerPosition, world);
-                string label = GetPlayerEspLabel(player, distance);
+                string label = drawLabel ? GetPlayerEspLabel(player, distance) : null;
 
-                bool isDead = IsPlayerDeadSet(player);
+                if (string.IsNullOrEmpty(label) && !hasBox)
+                    continue;
+
                 Color labelColor = isDead
                     ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
-                    : new Color(0.70f, 0.83f, 0.90f, 0.94f);
+                    : new Color(0.72f, 0.84f, 0.90f, 0.94f);
 
-                DrawEspTextAtViewport(
-                    viewport,
-                    label,
-                    labelColor,
-                    espLabelStyle != null ? espLabelStyle : GUI.skin.label
-                );
+                if (hasBox)
+                {
+                    DrawEspScreenBox(
+                        boxRect,
+                        isDead ? playerBoxDead : playerBoxAlive,
+                        isDead ? playerBoxDeadEdge : playerBoxAliveEdge);
+                }
+
+                if (string.IsNullOrEmpty(label))
+                    continue;
+
+                // With a box the label rides just above it; otherwise it keeps
+                // the classic head anchor.
+                Vector2 labelPos = hasBox
+                    ? new Vector2(boxRect.center.x, boxRect.yMin - 2f)
+                    : new Vector2(
+                        viewport.x * Screen.width,
+                        (1f - viewport.y) * Screen.height);
+
+                DrawEspTextAtScreen(labelPos, label, labelColor, labelStyle);
             }
 
             GUI.color = previousColor;
@@ -6594,10 +6816,27 @@ namespace RepoInsighware
             if (string.IsNullOrEmpty(text))
                 return;
 
-            Vector2 screenPos = new Vector2(
-                viewport.x * Screen.width,
-                (1f - viewport.y) * Screen.height
+            DrawEspTextAtScreen(
+                new Vector2(
+                    viewport.x * Screen.width,
+                    (1f - viewport.y) * Screen.height
+                ),
+                text,
+                color,
+                style
             );
+        }
+
+        // Screen-space variant used by overlays that already resolved a pixel
+        // position (e.g. the player box rides on top of its bracket rectangle).
+        private void DrawEspTextAtScreen(
+            Vector2 screenPos,
+            string text,
+            Color color,
+            GUIStyle style)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
 
             SyncEspFontSize(style != null ? style.fontSize : 0);
             ESPStyle.DrawStyled(
@@ -6771,13 +7010,15 @@ namespace RepoInsighware
         private string GetPlayerEspLabel(PlayerAvatar player, float distance)
         {
             string name = GetPlayerEspName(player);
-            bool showDistance = espShowDistance;
-            int flags = showDistance ? 1 : 0;
+
+            // Names and distance are toggled independently for players, so both
+            // flags live in the cache key and take effect immediately.
+            bool showName = espPlayerShowName;
+            bool showDistance = espPlayerShowDistance;
+            int flags = (showName ? 1 : 0) | (showDistance ? 2 : 0);
             int rounded = showDistance ? Mathf.RoundToInt(distance) : 0;
             int key = player.GetInstanceID();
 
-            // Include the distance toggle in the cache key so changing the setting
-            // takes effect immediately, even when the rounded distance is unchanged.
             EspLabelCacheEntry entry;
             if (playerLabelCache.TryGetValue(key, out entry) &&
                 entry.Distance == rounded &&
@@ -6785,8 +7026,10 @@ namespace RepoInsighware
                 string.Equals(entry.Name, name, StringComparison.Ordinal))
                 return entry.Text;
 
-            // Use the same name / distance layout as monsters and item labels.
-            string text = BuildEspLabelText(name, rounded, showDistance);
+            // Same name / distance layout as monsters and item labels; an empty
+            // primary yields a distance-only or fully empty label.
+            string primaryText = showName ? name : null;
+            string text = BuildEspLabelText(primaryText, rounded, showDistance);
 
             if (playerLabelCache.Count > 128)
                 playerLabelCache.Clear();
@@ -6861,7 +7104,9 @@ namespace RepoInsighware
                 ESPStyle.DrawStyled(
                     screenPos,
                     label,
-                    new Color(0.84f, 0.58f, 0.54f, 0.94f)
+                    // Muted rose rather than a saturated red: readable at a
+                    // glance without burning the eyes during long sessions.
+                    new Color(0.82f, 0.65f, 0.62f, 0.92f)
                 );
             }
 
@@ -7128,17 +7373,20 @@ namespace RepoInsighware
                 ValuableObject valuable = rootCache.Valuable;
                 ItemAttributes attributes = rootCache.Attributes;
 
-                if (espItemValuablesOnly)
+                // The two categories are filtered independently: valuables and
+                // regular props can each be highlighted on or off, so both, one
+                // or neither category can be shown.
+                if (valuable != null)
                 {
-                    // Valuable mode intentionally excludes ordinary props/items.
-                    if (valuable == null)
+                    if (!espItemShowValuables)
                         continue;
                 }
                 else
                 {
-                    // Regular-item mode intentionally excludes valuables, even if a
-                    // valuable prefab also contains ItemAttributes.
-                    if (valuable != null || attributes == null)
+                    // Regular items require ItemAttributes; bare level geometry
+                    // is never shown. A valuable prefab that also carries
+                    // ItemAttributes still counts as a valuable.
+                    if (!espItemShowRegular || attributes == null)
                         continue;
                 }
 

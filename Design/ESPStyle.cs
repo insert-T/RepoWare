@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace RepoInsighware.Design
@@ -9,7 +9,9 @@ namespace RepoInsighware.Design
         public static FontStyle FontStyle = FontStyle.Normal;
         public static TextAnchor TextAlignment = TextAnchor.MiddleCenter;
 
-        public static float BackgroundAlpha = 0.66f;
+        // Kept low so the glass plate floats behind the text instead of stamping
+        // a hard dark rectangle onto the scene.
+        public static float BackgroundAlpha = 0.60f;
         public static float DotSize = 3.2f;
         public static float LineThickness = 1.0f;
         public static float LineAlpha = 0.16f;
@@ -64,6 +66,8 @@ namespace RepoInsighware.Design
             RefreshStyleIfNeeded();
         }
 
+        // Single-line plate renderer. Combined name + distance labels are laid
+        // out by DrawStyled instead, so this card never grows a second row.
         public static void DrawLabel(
             Vector2 screenPos,
             string text,
@@ -76,66 +80,7 @@ namespace RepoInsighware.Design
             Init();
 
             Color previous = GUI.color;
-            string nameText;
-            string distanceText;
 
-            // Reuse the distance already included in the label. This supports both
-            // "Name [99m]" and "Name\\n[99m]" without changing distance calculation
-            // or any DrawLabel/DrawStyled call sites.
-            if (TrySplitDistanceText(text, out nameText, out distanceText))
-            {
-                GUIContent nameContent = new GUIContent(nameText);
-                GUIContent distanceContent = new GUIContent(distanceText);
-                Vector2 nameSize = labelStyle.CalcSize(nameContent);
-                Vector2 distanceSize = labelStyle.CalcSize(distanceContent);
-
-                float lineHeight = Mathf.Max(
-                    FontSize + 4f,
-                    Mathf.Max(nameSize.y, distanceSize.y));
-                const float lineSpacing = 1f;
-                float width = Mathf.Max(nameSize.x, distanceSize.x) + 12f;
-                float height = lineHeight * 2f + lineSpacing + 6f;
-
-                Rect rect = new Rect(
-                    screenPos.x - width * 0.5f,
-                    screenPos.y - height * 0.5f,
-                    width,
-                    height);
-
-                DrawLabelBackground(rect, withBackground, previous);
-
-                Rect nameRect = new Rect(
-                    rect.x + 6f,
-                    rect.y + 2f,
-                    rect.width - 12f,
-                    lineHeight);
-                Rect distanceRect = new Rect(
-                    rect.x + 6f,
-                    nameRect.yMax + lineSpacing,
-                    rect.width - 12f,
-                    lineHeight);
-
-                labelStyle.normal.textColor = Color.white;
-
-                GUI.color = new Color(
-                    color.r,
-                    color.g,
-                    color.b,
-                    color.a * previous.a);
-                GUI.Label(nameRect, nameContent, labelStyle);
-
-                GUI.color = new Color(
-                    DistanceTextColor.r,
-                    DistanceTextColor.g,
-                    DistanceTextColor.b,
-                    DistanceTextColor.a * previous.a);
-                GUI.Label(distanceRect, distanceContent, labelStyle);
-
-                GUI.color = previous;
-                return;
-            }
-
-            // Keep the original one-line rendering unchanged for labels without distance.
             GUIContent content = new GUIContent(text);
             Vector2 size = labelStyle.CalcSize(content);
 
@@ -294,6 +239,89 @@ namespace RepoInsighware.Design
             GUI.color = previousColor;
         }
 
+        // Combined "name + distance" labels keep the glass card to a single
+        // line: the name sits in the plate and the distance rides underneath
+        // as bare muted text. The card therefore never grows a second row
+        // (which used to leave a large, mostly empty background behind the
+        // short distance string). The connector line stops at the bottom of
+        // the group instead of running through the text.
+        private static void DrawSplitLabel(
+            Vector2 screenPos,
+            string nameText,
+            string distanceText,
+            Color color)
+        {
+            Color previous = GUI.color;
+
+            GUIContent nameContent = new GUIContent(nameText);
+            Vector2 nameSize = labelStyle.CalcSize(nameContent);
+
+            float lineHeight = Mathf.Max(FontSize + 4f, nameSize.y);
+            float plateWidth = nameSize.x + 12f;
+            float plateHeight = lineHeight + 6f;
+
+            GUIContent distanceContent = new GUIContent(distanceText);
+            float distanceHeight = Mathf.Max(
+                FontSize + 4f,
+                labelStyle.CalcSize(distanceContent).y);
+
+            // The whole group floats a short gap above the dot.
+            const float anchorGap = 10f;
+            const float lineSpacing = 1f;
+
+            float groupBottom = screenPos.y - anchorGap;
+            float distanceTop = groupBottom - distanceHeight;
+            float plateTop = distanceTop - lineSpacing - plateHeight;
+
+            Rect plateRect = new Rect(
+                screenPos.x - plateWidth * 0.5f,
+                plateTop,
+                plateWidth,
+                plateHeight);
+
+            DrawConnectionLine(
+                screenPos,
+                new Vector2(screenPos.x, groupBottom),
+                color);
+
+            DrawLabelBackground(plateRect, true, previous);
+
+            labelStyle.normal.textColor = Color.white;
+            GUI.color = new Color(
+                color.r,
+                color.g,
+                color.b,
+                color.a * previous.a);
+            GUI.Label(plateRect, nameContent, labelStyle);
+
+            // Bare distance line: a 1px dark shadow keeps it readable on
+            // bright scenes without bringing a second card back.
+            Rect distanceRect = new Rect(
+                plateRect.x,
+                distanceTop,
+                plateRect.width,
+                distanceHeight);
+
+            GUI.color = new Color(0f, 0f, 0f, 0.45f * previous.a);
+            GUI.Label(
+                new Rect(
+                    distanceRect.x + 1f,
+                    distanceRect.y + 1f,
+                    distanceRect.width,
+                    distanceRect.height),
+                distanceContent,
+                labelStyle);
+
+            GUI.color = new Color(
+                DistanceTextColor.r,
+                DistanceTextColor.g,
+                DistanceTextColor.b,
+                DistanceTextColor.a * previous.a);
+            GUI.Label(distanceRect, distanceContent, labelStyle);
+
+            GUI.color = previous;
+        }
+
         public static void DrawStyled(
             Vector2 screenPos,
             string text,
@@ -303,6 +331,20 @@ namespace RepoInsighware.Design
 
             if (string.IsNullOrEmpty(text))
                 return;
+
+            Init();
+
+            string nameText;
+            string distanceText;
+
+            // Name + distance pairs are laid out by DrawSplitLabel so the
+            // glass plate stays one line tall; everything else keeps the
+            // classic centred single-line card.
+            if (TrySplitDistanceText(text, out nameText, out distanceText))
+            {
+                DrawSplitLabel(screenPos, nameText, distanceText, color);
+                return;
+            }
 
             Vector2 textPos = new Vector2(
                 screenPos.x,

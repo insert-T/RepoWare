@@ -136,6 +136,7 @@ namespace RepoInsighware
         private static bool visualNoiseHookTried;
 
         private static Material visualLineMaterial;
+        private static bool visualLineMaterialWarned;
         private static Camera visualCamera;
         private static float visualCameraNextSearch;
 
@@ -350,8 +351,21 @@ namespace RepoInsighware
             // Camera.main may be a spectator/UI camera and makes world-anchored
             // paths and ETA labels drift away from the map.
             Camera cam = GetEspCamera();
-            if (cam == null || !cam.isActiveAndEnabled || cam.orthographic || !VisualEnsureLineMaterial())
+            if (cam == null || !cam.isActiveAndEnabled || cam.orthographic)
                 return;
+
+            if (!VisualEnsureLineMaterial())
+            {
+                // The only remaining silent exit: say it once instead of
+                // dropping every frame without a trace.
+                if (!visualLineMaterialWarned)
+                {
+                    visualLineMaterialWarned = true;
+                    Debug.LogWarning(
+                        "[WorldVisuals] Hidden/Internal-Colored shader not found; world visuals stay hidden.");
+                }
+                return;
+            }
 
             VisualEnsureTables();
             VisualPrepareFrame(cam);
@@ -599,10 +613,13 @@ namespace RepoInsighware
                     if (now >= cache.NextUpdate)
                     {
                         cache.NextUpdate = now + 2f;
-                        cache.Agent = parent.GetComponentInChildren<NavMeshAgent>(true);
+                        cache.Agent = VisualFindAgent(parent, cache.EnemyObj);
+                        VisualTrajectoryDiagAgent(cache.Agent);
                     }
                     continue;
                 }
+
+                VisualTrajectoryDiagAgent(agent);
 
                 Vector3 enemyPos = agent.transform.position;
                 float sqr = (enemyPos - camPos).sqrMagnitude;
@@ -753,12 +770,92 @@ namespace RepoInsighware
         private static VisualPathCache VisualCreateCache(EnemyParent parent, float now)
         {
             VisualPathCache c = new VisualPathCache();
-            c.Agent = parent.GetComponentInChildren<NavMeshAgent>(true);
             c.Name = VisualCleanName(parent.name);
             c.NameYou = c.Name + "  [YOU]";
             c.LastSeen = now;
             VisualBindEnemyObjects(parent, c);
+            c.Agent = VisualFindAgent(parent, c.EnemyObj);
             return c;
+        }
+
+        // Resolves the Unity NavMeshAgent behind an enemy. The plain child search
+        // is only the first attempt: REPO exposes its agent as Enemy.NavMeshAgent
+        // (an EnemyNavMeshAgent wrapper that may sit outside the EnemyParent
+        // hierarchy or hold the component while it is toggled), so the wrapper is
+        // unwrapped by reflection as a fallback.
+        private static NavMeshAgent VisualFindAgent(EnemyParent parent, object enemyObj)
+        {
+            NavMeshAgent agent = null;
+            try
+            {
+                agent = parent.GetComponentInChildren<NavMeshAgent>(true);
+            }
+            catch
+            {
+            }
+
+            if (agent != null)
+                return agent;
+
+            if (enemyObj == null)
+                return null;
+
+            object wrapper = VisualGetMember2(enemyObj, "NavMeshAgent", "navMeshAgent");
+            if (wrapper == null)
+                return null;
+
+            NavMeshAgent direct = wrapper as NavMeshAgent;
+            if (direct != null)
+                return direct;
+
+            object inner = VisualGetMember2(wrapper, "NavMeshAgent", "navMeshAgent");
+            if (inner == null)
+                inner = VisualGetMember2(wrapper, "agent", "Agent");
+
+            return inner as NavMeshAgent;
+        }
+
+        // One-shot diagnostics so a silent "nothing draws" case can be told apart
+        // from "no agent", "agent never paths" and "paths read fine".
+        private static bool visualTrajectoryDiagAgentLogged;
+        private static bool visualTrajectoryDiagOutcomeLogged;
+
+        private static void VisualTrajectoryDiagAgent(NavMeshAgent agent)
+        {
+            if (visualTrajectoryDiagAgentLogged || !visualEnemyTrajectory)
+                return;
+            visualTrajectoryDiagAgentLogged = true;
+
+            if (agent == null)
+            {
+                Debug.Log("[WorldVisuals] Trajectory: no NavMeshAgent resolved " +
+                    "(child search + Enemy.NavMeshAgent wrapper both failed).");
+                return;
+            }
+
+            try
+            {
+                Debug.Log("[WorldVisuals] Trajectory: agent resolved. active=" +
+                    agent.isActiveAndEnabled + " onNavMesh=" + agent.isOnNavMesh +
+                    " hasPath=" + agent.hasPath + ".");
+            }
+            catch (Exception ex)
+            {
+                Debug.Log("[WorldVisuals] Trajectory: agent resolved, state read failed: " +
+                    ex.Message);
+            }
+        }
+
+        private static void VisualTrajectoryDiagOutcome(bool readPath, bool usedFallback)
+        {
+            if (visualTrajectoryDiagOutcomeLogged || !visualEnemyTrajectory)
+                return;
+            visualTrajectoryDiagOutcomeLogged = true;
+
+            Debug.Log(usedFallback
+                ? "[WorldVisuals] Trajectory: agent will not expose a path (disabled / " +
+                  "off-mesh / pending) — drawing a direct segment to its destination."
+                : "[WorldVisuals] Trajectory: navmesh path read successfully.");
         }
 
         // Finds the game's "Enemy" and "EnemyVision" components without a compile-time
@@ -805,29 +902,90 @@ namespace RepoInsighware
             VisualReadEnemyState(c);
             c.HasLivePath = false;
 
-            if (agent.isActiveAndEnabled && agent.isOnNavMesh && agent.hasPath)
+            Vector3 enemyPos;
+            try
             {
-                c.Count = 0;
-                c.SmoothCount = 0;
-                c.Valid = false;
-                NavMeshPath path = agent.path;
-                c.Count = path.GetCornersNonAlloc(c.Corners);
-                c.Destination = agent.destination;
-
-                float v = agent.velocity.magnitude;
-                if (v < 0.35f) v = agent.speed;
-                c.Speed = c.Speed <= 0.01f ? v : Mathf.Lerp(c.Speed, v, 0.35f);
-
-                c.Heading = hasPlayer &&
-                    (c.Destination - playerPos).sqrMagnitude < VisualHeadingRadius * VisualHeadingRadius;
-
-                if (c.Count > 1)
-                {
-                    VisualBuildSmooth(c);
-                    c.Valid = c.SmoothCount > 1;
-                    c.HasLivePath = c.Valid;
-                }
+                enemyPos = agent.transform.position;
             }
+            catch
+            {
+                return;
+            }
+
+            Vector3 destination = c.Destination;
+            float velocity = -1f;
+            float speedSetting = -1f;
+            int corners = 0;
+            bool readPath = false;
+
+            // Unity throws on several reads while the agent is disabled or off the
+            // nav mesh (REPO toggles the component), so every access is guarded.
+            // The previous strict gate (active && onNavMesh && hasPath) silently
+            // produced nothing in those states, which looked like a dead feature.
+            try
+            {
+                if (agent.hasPath)
+                {
+                    NavMeshPath path = agent.path;
+                    corners = path.GetCornersNonAlloc(c.Corners);
+                    readPath = corners > 1;
+                }
+
+                destination = agent.destination;
+                velocity = agent.velocity.magnitude;
+                speedSetting = agent.speed;
+            }
+            catch
+            {
+                readPath = false;
+            }
+
+            if (readPath)
+            {
+                VisualTrajectoryDiagOutcome(true, false);
+            }
+            else if (VisualDestinationUsable(destination, enemyPos))
+            {
+                // Fallback: the agent knows where it is going but will not hand
+                // out a path right now (disabled / off-mesh / pending). Draw a
+                // direct segment so the trajectory degrades instead of vanishing.
+                c.Corners[0] = enemyPos;
+                c.Corners[1] = destination;
+                corners = 2;
+                readPath = true;
+                VisualTrajectoryDiagOutcome(false, true);
+            }
+
+            if (!readPath)
+                return;   // keep the last good path — same as the old behaviour
+
+            c.Count = corners;
+            c.Destination = destination;
+
+            float v = velocity >= 0f ? velocity : 0f;
+            if (v < 0.35f && speedSetting > 0f)
+                v = speedSetting;
+            c.Speed = c.Speed <= 0.01f ? v : Mathf.Lerp(c.Speed, v, 0.35f);
+
+            c.Heading = hasPlayer &&
+                (destination - playerPos).sqrMagnitude < VisualHeadingRadius * VisualHeadingRadius;
+
+            c.Valid = false;
+            VisualBuildSmooth(c);
+            c.Valid = c.SmoothCount > 1;
+            c.HasLivePath = c.Valid;
+        }
+
+        // A destination is only usable for the straight-segment fallback when it
+        // was actually set (never-set reads come back as Vector3.zero) and lies a
+        // sane distance away from the monster.
+        private static bool VisualDestinationUsable(Vector3 destination, Vector3 from)
+        {
+            if (destination.sqrMagnitude < 0.0001f)
+                return false;
+
+            float sqr = (destination - from).sqrMagnitude;
+            return sqr > 0.25f && sqr < 150f * 150f;
         }
 
         private static void VisualReadEnemyState(VisualPathCache c)

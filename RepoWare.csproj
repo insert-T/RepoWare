@@ -90,7 +90,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets/InsightwareProductIcon.png">
+    <EmbeddedResource Include="Design\Assets\InsightwareProductIcon.png">
       <LogicalName>RepoInsighware.Assets.InsightwareProductIcon.png</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

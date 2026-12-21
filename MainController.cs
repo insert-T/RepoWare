@@ -212,6 +212,11 @@ namespace RepoInsighware
         // ============================================================
 
         private bool espPlayers;
+        // Player label elements are chosen independently: names, distance and the
+        // soft bracket box each get their own toggle in the ESP subtab.
+        private bool espPlayerShowName = true;
+        private bool espPlayerShowDistance = true;
+        private bool espPlayerShowBox;
         private bool playerChams;
         private bool playerChamsThinOutline;
         private int selectedPlayerIndex;
@@ -264,8 +269,10 @@ namespace RepoInsighware
         private bool espItemShowName = true;
         private bool espItemShowValue = true;
         private bool espItemShowDistance;
-        // Off: regular items; on: valuable objects only.
-        private bool espItemValuablesOnly;
+        // Item categories are filtered independently so both, either or neither
+        // can be highlighted (two toggles instead of a single valuables-only mode).
+        private bool espItemShowRegular = true;
+        private bool espItemShowValuables = true;
         private float espItemMaxDistance = 25f;
         private int espItemFontSize = 12;
         private int espItemMaxLabels = 35;
@@ -6419,7 +6426,7 @@ namespace RepoInsighware
         private const float EspCardHeaderHeight = 36f;
         private const float EspMonsterCardHeight = 214f;
         private const float EspPlayerCardHeight = 196f;
-        private const float EspItemCardHeight = 232f;
+        private const float EspItemCardHeight = 254f;
         private const float EspMarkerCardHeight = 112f;
         private const float EspMarkerRowGap = 12f;
         private const float EspCosmeticCardHeight = 66f;
@@ -6440,7 +6447,7 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "ESP",
-                "Monsters, players, items and world markers — labels and chams grouped per target."
+                "Monsters, players, items and world markers — labels, boxes and chams grouped per target."
             );
 
             float y = area.y + 49f;
@@ -6462,10 +6469,9 @@ namespace RepoInsighware
             DrawSliderInt(monsterLabelSliders, 28f, "Text Size", ref espFontSize, 11, 20);
             DrawSlider(monsterLabelSliders, 56f, "Height", ref espHeightOffset, 0.2f, 2.5f, "0.0");
 
-            DrawEspChamsColumnWithOutline(
+            DrawEspChamsColumn(
                 right,
                 "Enable Monster Chams", ref monsterChams,
-                ref monsterChamsThinOutline,
                 ref monsterChamsShowVisible,
                 ref monsterChamsOpacity,
                 ref monsterChamsMaxDistance);
@@ -6482,13 +6488,15 @@ namespace RepoInsighware
             DrawEspColumnTitle(right, "CHAMS");
 
             DrawToggle(EspRow(left, 0f), "Show Players Through Walls", ref espPlayers);
-            GUI.Label(EspRow(left, 28f, 36f),
-                "Displays remote player names and distance labels.", bodyStyle);
+            DrawToggle(EspRow(left, 22f), "Names", ref espPlayerShowName);
+            DrawToggle(EspRow(left, 44f), "Distance", ref espPlayerShowDistance);
+            DrawToggle(EspRow(left, 66f), "Box", ref espPlayerShowBox);
+            GUI.Label(EspRow(left, 92f, 30f),
+                "Soft labels and a light outline box for remote players.", bodyStyle);
 
-            DrawEspChamsColumnWithOutline(
+            DrawEspChamsColumn(
                 right,
                 "Enable Player Chams", ref playerChams,
-                ref playerChamsThinOutline,
                 ref playerChamsShowVisible,
                 ref playerChamsOpacity,
                 ref playerChamsMaxDistance);
@@ -6510,8 +6518,9 @@ namespace RepoInsighware
             DrawToggle(EspRow(left, 22f), "Show Item Name", ref espItemShowName);
             DrawToggle(EspRow(left, 44f), "Show Value", ref espItemShowValue);
             DrawToggle(EspRow(left, 66f), "Show Distance", ref espItemShowDistance);
-            DrawToggle(EspRow(left, 88f), "Valuables Only (off = regular items)", ref espItemValuablesOnly);
-            Rect itemLabelSliders = EspRow(left, 116f, 50f);
+            DrawToggle(EspRow(left, 88f), "Regular Items", ref espItemShowRegular);
+            DrawToggle(EspRow(left, 110f), "Valuables", ref espItemShowValuables);
+            Rect itemLabelSliders = EspRow(left, 138f, 50f);
             DrawSlider(itemLabelSliders, 0f, "Range", ref espItemMaxDistance, 10f, 60f, "0m");
             DrawSliderInt(itemLabelSliders, 28f, "Max Labels", ref espItemMaxLabels, 10, 80);
 
@@ -6599,27 +6608,8 @@ namespace RepoInsighware
             return new Rect(column.x, column.y + 18f + y, column.width, height);
         }
 
-        // Monster / player Chams with an independent, optional thin silhouette outline.
-        // Valuable Chams continue using the compact legacy block below.
-        private void DrawEspChamsColumnWithOutline(
-            Rect column,
-            string enableLabel,
-            ref bool enabled,
-            ref bool thinOutline,
-            ref bool showVisible,
-            ref float opacity,
-            ref float maxDistance)
-        {
-            DrawToggle(EspRow(column, 0f), enableLabel, ref enabled);
-            DrawToggle(EspRow(column, 22f), "Show Visible Parts", ref showVisible);
-            DrawToggle(EspRow(column, 44f), "Thin Outline", ref thinOutline);
-
-            Rect sliders = EspRow(column, 76f, 50f);
-            DrawSlider(sliders, 0f, "Opacity", ref opacity, 0.10f, 1.00f, "0.00");
-            DrawSlider(sliders, 28f, "Range", ref maxDistance, 100f, 3000f, "0m");
-        }
-
-        // Identical compact chams block for valuables.
+        // Compact chams block shared by monsters, players and valuables:
+        // enable, visibility split, opacity and range — no extra visual toggles.
         private void DrawEspChamsColumn(
             Rect column,
             string enableLabel,
@@ -6643,7 +6633,9 @@ namespace RepoInsighware
 
             Color previous = GUI.color;
             Color accent = UIThemeStyleRender.Accent;
-            GUI.color = new Color(accent.r, accent.g, accent.b, 0.65f);
+            // Kept deliberately faint so the divider separates sections without
+            // pulling the eye away from the controls.
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.42f);
             GUI.DrawTexture(
                 new Rect(area.x + area.width * 0.5f - 22f, y - 0.5f, 44f, 2f),
                 Texture2D.whiteTexture,
