@@ -7048,8 +7048,8 @@ namespace RepoInsighware
             GUI.color = previousGuiColor;
         }
 
-        // ESPStyle renders every ESP label. Its size used to stay at the default 12, so the
-        // Text Size sliders (espFontSize / espItemFontSize) had no effect. ESPStyle keeps one
+        // ESPStyle renders every ESP label; this applies the size of the label kind being
+        // drawn (EspLabelFontSize for monsters, espItemFontSize for items). ESPStyle keeps one
         // GUIStyle per size, so switching between monster, item and player sizes is cheap.
         private static void SyncEspFontSize(int size)
         {
@@ -7328,7 +7328,7 @@ namespace RepoInsighware
                     continue;
 
                 Vector3 anchorWorld =
-                    enemy.CenterTransform.position + Vector3.up * espHeightOffset;
+                    enemy.CenterTransform.position + Vector3.up * EspLabelHeightOffset;
 
                 float distance = Vector3.Distance(playerPosition, anchorWorld);
                 if (distance > espMaxDistance)
@@ -7352,7 +7352,7 @@ namespace RepoInsighware
                     (1f - viewport.y) * Screen.height
                 );
 
-                SyncEspFontSize(espFontSize);
+                SyncEspFontSize(EspLabelFontSize);
                 ESPStyle.DrawStyled(
                     screenPos,
                     label,

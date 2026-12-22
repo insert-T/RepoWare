@@ -278,8 +278,10 @@ namespace RepoInsighware
         private bool espShowName = true;
         private bool espShowDistance = true;
         private float espMaxDistance = 250f;
-        private float espHeightOffset = 0.3f;
-        private int espFontSize = 14;
+        // Fixed label metrics: no longer user-adjustable (the Text Size and Height
+        // sliders were removed from the ESP tab).
+        private const float EspLabelHeightOffset = 0.3f;
+        private const int EspLabelFontSize = 14;
 
         private bool espItems;
         private bool espItemShowName = true;
@@ -1271,13 +1273,6 @@ namespace RepoInsighware
                 if (espMonsters)
                 {
                     EnsureEspLabelStyle(false);
-
-                    if (espLabelStyle != null &&
-                        espLabelStyle.fontSize != espFontSize)
-                    {
-                        EnsureEspLabelStyle(true);
-                    }
-
                     DrawMonsterEspOverlay();
                 }
 
@@ -1623,6 +1618,7 @@ namespace RepoInsighware
             ReleaseThemeSurfaceExtras();
             NavIcons.Release();
             EspWorldIcons.Release();
+            EspPreviewArt.Release();
             ESPStyle.Release();
             Watermarkss.WmReleaseResources();
             ProductIconAsset.Release();
@@ -6962,270 +6958,6 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // ESP
-        // ============================================================
-
-        // ---- ESP tab layout metrics (shared by DrawEspTab and GetContentHeight) ----
-        private const float EspSectionGap = 16f;
-        private const float EspCardHeaderHeight = 36f;
-        private const float EspGlobalCardHeight = 76f;
-        private const float EspMonsterCardHeight = 214f;
-        private const float EspPlayerCardHeight = 196f;
-        private const float EspItemCardHeight = 254f;
-        private const float EspMarkerCardHeight = 112f;
-        private const float EspMarkerRowGap = 12f;
-        private const float EspCosmeticCardHeight = 66f;
-
-        private static float GetEspTabContentHeight()
-        {
-            return 49f +
-                   EspGlobalCardHeight + EspSectionGap +
-                   EspMonsterCardHeight + EspSectionGap +
-                   EspPlayerCardHeight + EspSectionGap +
-                   EspItemCardHeight + EspSectionGap +
-                   EspMarkerCardHeight + EspMarkerRowGap +
-                   EspCosmeticCardHeight + 8f +
-                   28f + 24f;
-        }
-
-        private void DrawEspTab(Rect area)
-        {
-            DrawPageHeader(
-                area,
-                "ESP",
-                "Monsters, players, items and world markers — labels, boxes and chams grouped per target."
-            );
-
-            float y = area.y + 49f;
-            Rect left;
-            Rect right;
-
-            // ── 0. GLOBAL ──────────────────────────────────────────────────
-            Rect globalCard = new Rect(area.x, y, area.width, EspGlobalCardHeight);
-            DrawCard(globalCard, "GLOBAL");
-            DrawToggle(
-                new Rect(globalCard.x + 12f, globalCard.y + 38f, globalCard.width - 24f, 20f),
-                "ESP Distance Opacity",
-                ref espDistanceFadeEnabled);
-            DrawCardDescription(
-                new Rect(globalCard.x + 12f, globalCard.y + 58f, globalCard.width - 24f, 16f),
-                "Farther objects draw dimmer, but the colour never fades away completely.");
-
-            y += EspGlobalCardHeight;
-            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
-            y += EspSectionGap;
-
-            // ── 1. MONSTERS ────────────────────────────────────────────────
-            Rect monsterCard = new Rect(area.x, y, area.width, EspMonsterCardHeight);
-            DrawCard(monsterCard, "MONSTER ESP");
-            GetEspColumns(monsterCard, out left, out right);
-            DrawEspColumnTitle(left, "LABELS");
-            DrawEspColumnTitle(right, "CHAMS");
-
-            DrawToggle(EspRow(left, 0f), "Monster Labels", ref espMonsters);
-            DrawToggle(EspRow(left, 22f), "Show Name", ref espShowName);
-            DrawToggle(EspRow(left, 44f), "Show Distance", ref espShowDistance);
-            Rect monsterLabelSliders = EspRow(left, 72f, 78f);
-            DrawSlider(monsterLabelSliders, 0f, "Range", ref espMaxDistance, 25f, 300f, "0m");
-            DrawSliderInt(monsterLabelSliders, 28f, "Text Size", ref espFontSize, 11, 20);
-            DrawSlider(monsterLabelSliders, 56f, "Height", ref espHeightOffset, 0.2f, 2.5f, "0.0");
-
-            DrawEspChamsColumn(
-                right,
-                "Enable Monster Chams", ref monsterChams,
-                ref monsterChamsShowVisible,
-                ref monsterChamsOpacity,
-                ref monsterChamsMaxDistance);
-
-            y += EspMonsterCardHeight;
-            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
-            y += EspSectionGap;
-
-            // ── 2. PLAYERS ─────────────────────────────────────────────────
-            Rect playerCard = new Rect(area.x, y, area.width, EspPlayerCardHeight);
-            DrawCard(playerCard, "PLAYER ESP");
-            GetEspColumns(playerCard, out left, out right);
-            DrawEspColumnTitle(left, "LABELS");
-            DrawEspColumnTitle(right, "CHAMS");
-
-            DrawToggle(EspRow(left, 0f), "Show Players Through Walls", ref espPlayers);
-            DrawToggle(EspRow(left, 22f), "Names", ref espPlayerShowName);
-            DrawToggle(EspRow(left, 44f), "Distance", ref espPlayerShowDistance);
-            DrawToggle(EspRow(left, 66f), "Box", ref espPlayerShowBox);
-            GUI.Label(EspRow(left, 92f, 30f),
-                "Soft labels and a light outline box for remote players.", bodyStyle);
-
-            DrawEspChamsColumn(
-                right,
-                "Enable Player Chams", ref playerChams,
-                ref playerChamsShowVisible,
-                ref playerChamsOpacity,
-                ref playerChamsMaxDistance);
-
-            y += EspPlayerCardHeight;
-            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
-            y += EspSectionGap;
-
-            // ── 3. ITEMS ───────────────────────────────────────────────────
-            // Valuable chams are restricted to ValuableDirector's valuableList in
-            // RepoFunctions.cs, rather than every physics-tagged prop.
-            Rect itemCard = new Rect(area.x, y, area.width, EspItemCardHeight);
-            DrawCard(itemCard, "ITEM ESP");
-            GetEspColumns(itemCard, out left, out right);
-            DrawEspColumnTitle(left, "LABELS");
-            DrawEspColumnTitle(right, "VALUABLE CHAMS");
-
-            DrawToggle(EspRow(left, 0f), "Item Labels", ref espItems);
-            DrawToggle(EspRow(left, 22f), "Show Item Name", ref espItemShowName);
-            DrawToggle(EspRow(left, 44f), "Show Value", ref espItemShowValue);
-            DrawToggle(EspRow(left, 66f), "Show Distance", ref espItemShowDistance);
-            DrawToggle(EspRow(left, 88f), "Regular Items", ref espItemShowRegular);
-            DrawToggle(EspRow(left, 110f), "Valuables", ref espItemShowValuables);
-            Rect itemLabelSliders = EspRow(left, 138f, 50f);
-            DrawSlider(itemLabelSliders, 0f, "Range", ref espItemMaxDistance, 10f, 60f, "0m");
-            DrawSliderInt(itemLabelSliders, 28f, "Max Labels", ref espItemMaxLabels, 10, 80);
-
-            DrawEspChamsColumn(
-                right,
-                "Enable Valuable Chams", ref itemChams,
-                ref itemChamsShowVisible,
-                ref itemChamsOpacity,
-                ref itemChamsMaxDistance);
-
-            y += EspItemCardHeight;
-            DrawEspSectionSeparator(area, y + EspSectionGap * 0.5f);
-            y += EspSectionGap;
-
-            // ── 4. WORLD MARKERS (truck, collectors, cosmetic boxes) ───────
-            const float markerGap = 12f;
-            float columnWidth = (area.width - markerGap) * 0.5f;
-
-            Rect truckCard = new Rect(area.x, y, columnWidth, EspMarkerCardHeight);
-            DrawCard(truckCard, "TRUCK ESP");
-            DrawEspCardIcon(truckCard, EspWorldIcons.Truck);
-            DrawToggle(new Rect(truckCard.x + 12f, truckCard.y + 34f,
-                truckCard.width - 24f, 20f), "Truck Through Walls", ref espTruck);
-            if (DrawActionButton(new Rect(truckCard.x + 12f, truckCard.y + 70f,
-                truckCard.width - 24f, 26f), "Teleport To Truck", UIThemeStyleRender.Accent))
-            {
-                TeleportToTruck();
-            }
-
-            Rect collectorCard = new Rect(area.x + columnWidth + markerGap, y,
-                columnWidth, EspMarkerCardHeight);
-            DrawCard(collectorCard, "COLLECTOR ESP");
-            DrawEspCardIcon(collectorCard, EspWorldIcons.Collector);
-            DrawToggle(new Rect(collectorCard.x + 12f, collectorCard.y + 34f,
-                collectorCard.width - 24f, 20f), "Collection Points Through Walls", ref espExtractionPoints);
-            if (DrawActionButton(new Rect(collectorCard.x + 12f, collectorCard.y + 70f,
-                collectorCard.width - 24f, 26f), "Next Collector TP", UIThemeStyleRender.Accent))
-            {
-                TeleportToNextExtractionPoint();
-            }
-
-            y += EspMarkerCardHeight + EspMarkerRowGap;
-
-            Rect cosmeticCard = new Rect(area.x, y, columnWidth, EspCosmeticCardHeight);
-            DrawCard(cosmeticCard, "COSMETIC BOX ESP");
-            DrawEspCardIcon(cosmeticCard, EspWorldIcons.Cosmetic);
-            DrawToggle(new Rect(cosmeticCard.x + 12f, cosmeticCard.y + 34f,
-                cosmeticCard.width - 24f, 20f), "Cosmetic Box Labels", ref espCosmeticBoxes);
-
-            Rect headCard = new Rect(area.x + columnWidth + markerGap, y,
-                columnWidth, EspCosmeticCardHeight);
-            DrawCard(headCard, "DEAD HEAD ESP");
-            DrawEspCardIcon(headCard, EspWorldIcons.Skull);
-            DrawToggle(new Rect(headCard.x + 12f, headCard.y + 34f,
-                headCard.width - 24f, 20f), "Dead Heads Through Walls", ref espDeadHeads);
-
-            y += EspCosmeticCardHeight;
-            DrawStatus(area, y - area.y + 8f);
-        }
-
-        // Splits a card into two inner columns (with a hairline gutter divider).
-        private void GetEspColumns(Rect card, out Rect left, out Rect right)
-        {
-            const float padding = 12f;
-            const float gutter = 26f;
-
-            float columnWidth = (card.width - padding * 2f - gutter) * 0.5f;
-            float top = card.y + EspCardHeaderHeight;
-            float height = card.height - EspCardHeaderHeight - 8f;
-
-            left = new Rect(card.x + padding, top, columnWidth, height);
-            right = new Rect(card.x + padding + columnWidth + gutter, top, columnWidth, height);
-
-            DrawCardDivider(new Rect(
-                card.x + padding + columnWidth + gutter * 0.5f,
-                top + 2f,
-                1f,
-                height - 4f));
-        }
-
-        private void DrawEspColumnTitle(Rect column, string text)
-        {
-            GUI.Label(
-                new Rect(column.x, column.y, column.width, 16f),
-                text,
-                featureStatusStyle ?? bodyStyle);
-        }
-
-        // A control row inside a column; column content starts under its title.
-        private static Rect EspRow(Rect column, float y, float height = 20f)
-        {
-            return new Rect(column.x, column.y + 18f + y, column.width, height);
-        }
-
-        // Compact chams block shared by monsters, players and valuables:
-        // enable, visibility split, opacity and range — no extra visual toggles.
-        private void DrawEspChamsColumn(
-            Rect column,
-            string enableLabel,
-            ref bool enabled,
-            ref bool showVisible,
-            ref float opacity,
-            ref float maxDistance)
-        {
-            DrawToggle(EspRow(column, 0f), enableLabel, ref enabled);
-            DrawToggle(EspRow(column, 22f), "Show Visible Parts", ref showVisible);
-
-            Rect sliders = EspRow(column, 50f, 50f);
-            DrawSlider(sliders, 0f, "Opacity", ref opacity, 0.10f, 1.00f, "0.00");
-            DrawSlider(sliders, 28f, "Range", ref maxDistance, 100f, 3000f, "0m");
-        }
-
-        // Thin full-width hairline with a short accent bar in the centre.
-        private static void DrawEspSectionSeparator(Rect area, float y)
-        {
-            DrawDivider(new Rect(area.x, y, area.width, 1f));
-
-            Color previous = GUI.color;
-            Color accent = UIThemeStyleRender.Accent;
-            // Kept deliberately faint so the divider separates sections without
-            // pulling the eye away from the controls.
-            GUI.color = new Color(accent.r, accent.g, accent.b, 0.42f);
-            GUI.DrawTexture(
-                new Rect(area.x + area.width * 0.5f - 22f, y - 0.5f, 44f, 2f),
-                Texture2D.whiteTexture,
-                ScaleMode.StretchToFill,
-                true);
-            GUI.color = previous;
-        }
-
-        // Marker icon in the top-right corner of a card.
-        private static void DrawEspCardIcon(Rect card, Texture2D icon)
-        {
-            if (icon == null)
-                return;
-
-            GUI.DrawTexture(
-                new Rect(card.xMax - 12f - 26f, card.y + 3f, 26f, 26f),
-                icon,
-                ScaleMode.ScaleToFit,
-                true);
-        }
-
-        // ============================================================
         // OVERVIEW
         // ============================================================
 
@@ -9865,7 +9597,7 @@ namespace RepoInsighware
         {
             if (!forceRebuild &&
                 espLabelStyle != null &&
-                espLabelStyle.fontSize == espFontSize)
+                espLabelStyle.fontSize == EspLabelFontSize)
             {
                 return;
             }
@@ -9873,7 +9605,7 @@ namespace RepoInsighware
             espLabelStyle = new GUIStyle(GUI.skin.label)
             {
                 alignment = TextAnchor.MiddleCenter,
-                fontSize = espFontSize,
+                fontSize = EspLabelFontSize,
                 fontStyle = FontStyle.Bold,
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0),
