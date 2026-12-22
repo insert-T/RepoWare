@@ -217,17 +217,13 @@ namespace RepoInsighware
                 Rect row = new Rect(0f, i * (rowHeight + rowGap), innerWidth, rowHeight);
 
                 bool selected = i == collectorSelected;
-                Color rowColor = new Color(0.13f, 0.15f, 0.18f, 0.95f);
-
                 Color prev = GUI.color;
-                GUI.color = selected
-                    ? Color.Lerp(rowColor, UIThemeStyleRender.Accent, 0.16f)
-                    : rowColor;
-                GUI.DrawTexture(row, Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                DrawRoundedSurface(row, selected ? buttonActiveBackground : buttonBackground);
                 if (selected)
                 {
                     GUI.color = UIThemeStyleRender.Accent;
-                    GUI.DrawTexture(new Rect(row.x, row.y, 2f, row.height), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(row.x, row.y + 6f, 2f, row.height - 12f), Texture2D.whiteTexture);
                 }
                 GUI.color = prev;
 

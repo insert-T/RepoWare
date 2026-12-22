@@ -143,6 +143,7 @@ namespace RepoInsighware
             ReleaseOwnedTexture(ref sliderThumbHover);
             ReleaseOwnedTexture(ref sliderThumbActive);
             ReleaseOwnedTexture(ref statusBackground);
+            ReleaseOwnedTexture(ref popupBackground);
             ReleaseThemeSurfaceExtras();
 
             // The category icons are re-created together with the other styles.
@@ -621,10 +622,10 @@ namespace RepoInsighware
             Color previous = GUI.color;
 
             GUI.color = new Color(0f, 0f, 0f, 0.35f * railUiAlpha);
-            DrawRoundedSurface(new Rect(tip.x - 1f, tip.y + 1f, tip.width + 2f, tip.height + 2f), panelBackground);
+            DrawRoundedSurface(new Rect(tip.x - 1f, tip.y + 1f, tip.width + 2f, tip.height + 2f), popupBackground);
 
             GUI.color = new Color(1f, 1f, 1f, railUiAlpha);
-            DrawRoundedSurface(tip, panelBackground);
+            DrawRoundedSurface(tip, popupBackground);
 
             Color header = UIThemeStyleRender.TextHeader;
             GUI.color = new Color(header.r, header.g, header.b, railUiAlpha);

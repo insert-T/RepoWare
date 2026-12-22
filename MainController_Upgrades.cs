@@ -155,8 +155,13 @@ namespace RepoInsighware
             Color accent = UIThemeStyleRender.Accent;
             Color resetAccent = new Color(0.68f, 0.68f, 0.71f, 1f);
 
-            if (DrawActionButton(new Rect(area.x, y, area.width, UpTopBarH), "Apply Purchased Upgrades", accent))
+            float topButtonWidth = (area.width - rowGap) * 0.5f;
+            if (DrawActionButton(new Rect(area.x, y, topButtonWidth, UpTopBarH), "Apply Purchased Upgrades", accent))
                 ApplyPurchasedShopUpgrades();
+
+            if (DrawActionButton(new Rect(area.x + topButtonWidth + rowGap, y, topButtonWidth, UpTopBarH),
+                "Max All (" + UpgradePipMax + ")", accent))
+                MaxAllUpgrades();
 
             y += UpTopBarH + rowGap;
             float resetButtonWidth = (area.width - rowGap) * 0.5f;

@@ -1,0 +1,659 @@
+using HarmonyLib;
+using Insightware.Styles;
+using RepoInsighware.Design;
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace RepoInsighware
+{
+    // Patch 4.6.7: Max All, dead head ESP, third person / free camera,
+    // loot totals, exact money and quota loot teleport.
+    public partial class MainController
+    {
+        // Reads a game field of any visibility; returns the fallback when it does not exist.
+        private static T ReadGame<T>(object instance, string field, T fallback = default(T))
+        {
+            if (instance == null || (instance is UnityEngine.Object o && o == null))
+                return fallback;
+
+            try
+            {
+                FieldInfo info = AccessTools.Field(instance.GetType(), field);
+                if (info != null && info.GetValue(instance) is T value)
+                    return value;
+            }
+            catch { }
+
+            return fallback;
+        }
+
+        // Writes a game field of any visibility; silently ignored when it does not exist.
+        private static void WriteGame(object instance, string field, object value)
+        {
+            if (instance == null)
+                return;
+
+            try { AccessTools.Field(instance.GetType(), field)?.SetValue(instance, value); }
+            catch { }
+        }
+
+        // ============================================================
+        // MAX ALL UPGRADES
+        // ============================================================
+
+        // Raises every own upgrade below the pip limit up to it; higher levels are left alone.
+        private void MaxAllUpgrades()
+        {
+            RefreshLocalPlayer(true);
+            if (localPlayer == null || string.IsNullOrEmpty(localSteamId) || PunManager.instance == null)
+            {
+                featureStatus = "Upgrades are not available right now.";
+                return;
+            }
+
+            int raised = 0;
+            for (int i = 0; i < upgradeEntries.Length; i++)
+            {
+                int id = upgradeEntries[i].Id;
+                if (GetAppliedUpgradeCount(id) >= UpgradePipMax)
+                    continue;
+
+                SetUpgradeLevel(id, "Upgrade", UpgradePipMax);
+                raised++;
+            }
+
+            featureStatus = raised == 0
+                ? "All upgrades are already at " + UpgradePipMax + " or higher."
+                : "Max All: " + raised + " upgrades set to " + UpgradePipMax + ".";
+        }
+
+        // ============================================================
+        // DEAD HEAD ESP
+        // ============================================================
+
+        private bool espDeadHeads;
+        private PlayerDeathHead[] deadHeadCache = new PlayerDeathHead[0];
+        private float deadHeadCacheExpire;
+        private GUIStyle deadHeadNameStyle;
+
+        // Draws a skull marker, distance and owner name over every dead player's head.
+        private void DrawDeadHeadEspOverlay()
+        {
+            if (!EspShouldDraw())
+                return;
+
+            Camera cam = GetEspCamera();
+            if (cam == null || !cam.isActiveAndEnabled)
+                return;
+
+            // Heads are searched once per second; their positions are read live.
+            if (Time.unscaledTime >= deadHeadCacheExpire)
+            {
+                deadHeadCacheExpire = Time.unscaledTime + 1f;
+                deadHeadCache = UnityEngine.Object.FindObjectsOfType<PlayerDeathHead>();
+            }
+
+            if (deadHeadNameStyle == null)
+            {
+                deadHeadNameStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.LowerCenter,
+                    fontSize = 13,
+                    fontStyle = FontStyle.Bold,
+                    richText = false
+                };
+                deadHeadNameStyle.normal.textColor = new Color(1f, 0.45f, 0.40f, 1f);
+            }
+
+            Vector3 origin = localPlayer != null ? localPlayer.transform.position : cam.transform.position;
+
+            for (int i = 0; i < deadHeadCache.Length; i++)
+            {
+                PlayerDeathHead head = deadHeadCache[i];
+                // "triggered" is set only while the owner is dead and the head is in the level.
+                if (head == null || !ReadGame(head, "triggered", false))
+                    continue;
+
+                PhysGrabObject body = ReadGame<PhysGrabObject>(head, "physGrabObject");
+                Vector3 world = body != null ? body.transform.position : head.transform.position;
+
+                Vector3 viewport = EspWorldToViewport(cam, world + Vector3.up * 0.5f);
+                if (viewport.z <= 0f)
+                    continue;
+
+                float distance = Vector3.Distance(origin, world);
+                DrawEspWorldIcon(EspWorldIcons.Skull, viewport, distance);
+
+                string name = ReadGame(ReadGame<PlayerAvatar>(head, "playerAvatar"), "playerName", "Player");
+                float x = viewport.x * Screen.width;
+                float y = (1f - viewport.y) * Screen.height;
+                GUI.Label(new Rect(x - 100f, y - 42f, 200f, 20f), name, deadHeadNameStyle);
+            }
+        }
+
+        // ============================================================
+        // THIRD PERSON / FREE CAMERA
+        // ============================================================
+
+        private bool thirdPersonEnabled;
+        private bool freeCameraEnabled;
+        private float thirdPersonDistance = 2.8f;
+        private float freeCameraSpeed = 8f;
+
+        private bool freeCameraStarted;
+        private Vector3 freeCameraPosition;
+        private float freeCameraYaw;
+        private float freeCameraPitch;
+        private object freeCameraOwner;
+
+        private bool cameraHooked;
+        private Coroutine cameraRestoreRoutine;
+        private bool cameraOffsetApplied;
+        private Transform cameraOffsetTarget;
+        private Vector3 cameraSavedPosition;
+        private Quaternion cameraSavedRotation;
+        private MethodInfo showSelfMethod;
+
+        // Runs every frame: handles hotkeys, free camera movement and hook lifetime.
+        private void CameraModesTick()
+        {
+            if (HotkeyAllowed(bindThirdPersonKey) && Input.GetKeyDown(bindThirdPersonKey))
+            {
+                thirdPersonEnabled = !thirdPersonEnabled;
+                featureStatus = "Third Person: " + (thirdPersonEnabled ? "ON" : "OFF");
+            }
+
+            if (HotkeyAllowed(bindFreeCameraKey) && Input.GetKeyDown(bindFreeCameraKey))
+            {
+                freeCameraEnabled = !freeCameraEnabled;
+                featureStatus = "Free Camera: " + (freeCameraEnabled ? "ON" : "OFF");
+            }
+
+            // Safety net in case the end-of-frame restore did not run.
+            RestoreCameraOffset();
+
+            if (freeCameraEnabled)
+                FreeCameraTick();
+            else
+                freeCameraStarted = false;
+
+            bool active = thirdPersonEnabled || freeCameraEnabled;
+            if (active && !cameraHooked)
+            {
+                Camera.onPreCull += ApplyCameraOffset;
+                cameraRestoreRoutine = StartCoroutine(CameraRestoreLoop());
+                cameraHooked = true;
+            }
+            else if (!active && cameraHooked)
+            {
+                ReleaseCameraModes();
+            }
+
+            // The local body is hidden in first person; keep it visible while looking from outside.
+            if (active && localPlayer != null)
+            {
+                object visuals = ReadGame<PlayerAvatarVisuals>(localPlayer, "playerAvatarVisuals");
+                if (visuals != null)
+                {
+                    if (showSelfMethod == null)
+                        showSelfMethod = AccessTools.Method(typeof(PlayerAvatarVisuals), "ShowSelfOverride");
+                    showSelfMethod?.Invoke(visuals, new object[] { 0.2f });
+                }
+            }
+        }
+
+        // Moves the free camera and keeps the character still while it is active.
+        private void FreeCameraTick()
+        {
+            Camera cam = GetEspCamera();
+            if (cam == null || localPlayer == null)
+            {
+                freeCameraEnabled = false;
+                return;
+            }
+
+            if (!freeCameraStarted)
+            {
+                if (noclipEnabled)
+                    SetNoclipEnabled(false);
+
+                freeCameraStarted = true;
+                freeCameraOwner = localPlayer;
+                freeCameraPosition = cam.transform.position;
+                Vector3 angles = cam.transform.eulerAngles;
+                freeCameraYaw = angles.y;
+                freeCameraPitch = angles.x > 180f ? angles.x - 360f : angles.x;
+            }
+            else if (!ReferenceEquals(freeCameraOwner, localPlayer))
+            {
+                // A new level created a new player: the old camera position is meaningless.
+                freeCameraEnabled = false;
+                return;
+            }
+
+            if (PlayerController.instance != null)
+                PlayerController.instance.InputDisable(0.1f);
+            if (CameraAim.Instance != null)
+                CameraAim.Instance.OverrideAimStop();
+
+            // While the menu is open the camera stays where it is.
+            if (showMenu)
+                return;
+
+            freeCameraYaw += Input.GetAxisRaw("Mouse X") * 2f;
+            freeCameraPitch = Mathf.Clamp(freeCameraPitch - Input.GetAxisRaw("Mouse Y") * 2f, -89f, 89f);
+
+            Quaternion rotation = Quaternion.Euler(freeCameraPitch, freeCameraYaw, 0f);
+            Vector3 move = Vector3.zero;
+            if (Input.GetKey(KeyCode.W)) move += rotation * Vector3.forward;
+            if (Input.GetKey(KeyCode.S)) move -= rotation * Vector3.forward;
+            if (Input.GetKey(KeyCode.D)) move += rotation * Vector3.right;
+            if (Input.GetKey(KeyCode.A)) move -= rotation * Vector3.right;
+            if (Input.GetKey(KeyCode.Space)) move += Vector3.up;
+            if (Input.GetKey(KeyCode.LeftControl)) move -= Vector3.up;
+
+            float speed = freeCameraSpeed * (Input.GetKey(KeyCode.LeftShift) ? 3f : 1f);
+            freeCameraPosition += Vector3.ClampMagnitude(move, 1f) * speed * Time.unscaledDeltaTime;
+        }
+
+        // Offsets the game camera only while the frame is rendered, so aiming and grabbing
+        // logic keeps using the real first-person camera.
+        private void ApplyCameraOffset(Camera rendering)
+        {
+            if (cameraOffsetApplied || rendering == null)
+                return;
+
+            Camera main = GetEspCamera();
+            if (main == null || (rendering != main && !rendering.transform.IsChildOf(main.transform)))
+                return;
+
+            Transform t = main.transform;
+            Vector3 position;
+            Quaternion rotation;
+
+            if (freeCameraEnabled && freeCameraStarted)
+            {
+                position = freeCameraPosition;
+                rotation = Quaternion.Euler(freeCameraPitch, freeCameraYaw, 0f);
+            }
+            else if (thirdPersonEnabled && localPlayer != null && !ReadGame(localPlayer, "deadSet", false))
+            {
+                // Pull the camera back, but stop in front of walls.
+                Vector3 back = -t.forward * thirdPersonDistance + Vector3.up * 0.25f;
+                float length = back.magnitude;
+                Vector3 direction = back / length;
+                if (Physics.SphereCast(t.position, 0.2f, direction, out RaycastHit hit, length,
+                        SemiFunc.LayerMaskGetVisionObstruct(), QueryTriggerInteraction.Ignore))
+                    length = hit.distance;
+
+                position = t.position + direction * length;
+                rotation = t.rotation;
+            }
+            else
+            {
+                return;
+            }
+
+            cameraOffsetTarget = t;
+            cameraSavedPosition = t.localPosition;
+            cameraSavedRotation = t.localRotation;
+            t.SetPositionAndRotation(position, rotation);
+            cameraOffsetApplied = true;
+        }
+
+        // Puts the game camera back exactly where the game left it.
+        private void RestoreCameraOffset()
+        {
+            if (!cameraOffsetApplied)
+                return;
+
+            cameraOffsetApplied = false;
+            if (cameraOffsetTarget != null)
+            {
+                cameraOffsetTarget.localPosition = cameraSavedPosition;
+                cameraOffsetTarget.localRotation = cameraSavedRotation;
+            }
+        }
+
+        // Restores the camera after all rendering and ESP drawing of the frame.
+        private IEnumerator CameraRestoreLoop()
+        {
+            WaitForEndOfFrame endOfFrame = new WaitForEndOfFrame();
+            while (true)
+            {
+                yield return endOfFrame;
+                RestoreCameraOffset();
+            }
+        }
+
+        // Removes the render hook and leaves the camera in its normal state.
+        private void ReleaseCameraModes()
+        {
+            Camera.onPreCull -= ApplyCameraOffset;
+            if (cameraRestoreRoutine != null)
+                StopCoroutine(cameraRestoreRoutine);
+            cameraRestoreRoutine = null;
+            cameraHooked = false;
+            RestoreCameraOffset();
+        }
+
+        // Overview card with both camera modes, their sliders and hotkeys.
+        private void DrawCameraModesCard(Rect card)
+        {
+            DrawCard(card, "CAMERA MODES");
+
+            const float gap = 16f;
+            float x = card.x + 12f;
+            float width = card.width - 24f;
+            float column = (width - gap) * 0.5f;
+
+            DrawToggle(new Rect(x, card.y + 35f, column, 20f), "Third Person", ref thirdPersonEnabled);
+            DrawSlider(new Rect(x, card.y + 60f, column, 22f), 0f, "Distance", ref thirdPersonDistance, 1f, 6f, "0.0m");
+            DrawToggle(new Rect(x + column + gap, card.y + 35f, column, 20f), "Free Camera", ref freeCameraEnabled);
+            DrawSlider(new Rect(x + column + gap, card.y + 60f, column, 22f), 0f, "Speed", ref freeCameraSpeed, 2f, 25f, "0");
+
+            DrawKeybindRow(new Rect(x, card.y + 90f, width, 22f), BindThirdPerson, "Third Person key", KeyCode.F3, true);
+            DrawKeybindRow(new Rect(x, card.y + 116f, width, 22f), BindFreeCamera, "Free Camera key", KeyCode.F4, true);
+
+            GUI.Label(new Rect(x, card.y + 143f, width, 20f),
+                "Free camera: close the menu, then WASD, mouse, Space / Ctrl, Shift = fast.", bodyStyle);
+        }
+
+        // ============================================================
+        // LOOT TOTALS / QUOTA TELEPORT / EXACT MONEY
+        // ============================================================
+
+        private float lootRefreshAt;
+        private long lootLevelValue;
+        private int lootLevelCount;
+        private long lootCartValue;
+        private int lootCartCount;
+        private string setMoneyInput = "100";
+        private bool quotaTeleportRunning;
+
+        // Current dollar value of one valuable.
+        private static float LootValue(ValuableObject valuable)
+        {
+            return ReadGame(valuable, "dollarValueCurrent", 0f);
+        }
+
+        // Recounts loot on the level and in all carts, at most twice per second.
+        private void RefreshLootTotals()
+        {
+            if (Time.unscaledTime < lootRefreshAt)
+                return;
+            lootRefreshAt = Time.unscaledTime + 0.5f;
+
+            double level = 0;
+            lootLevelCount = 0;
+            ValuableDirector director = ValuableDirector.instance;
+            if (director != null && director.valuableList != null)
+            {
+                foreach (ValuableObject valuable in director.valuableList)
+                {
+                    if (valuable == null)
+                        continue;
+                    level += LootValue(valuable);
+                    lootLevelCount++;
+                }
+            }
+            lootLevelValue = (long)level;
+
+            lootCartValue = 0;
+            PhysGrabCart[] carts = UnityEngine.Object.FindObjectsOfType<PhysGrabCart>();
+            lootCartCount = carts.Length;
+            foreach (PhysGrabCart cart in carts)
+                lootCartValue += ReadGame(cart, "haulCurrent", 0);
+        }
+
+        // Reports the active extraction point, its goal and the value already inside it.
+        private bool TryGetActiveQuota(out ExtractionPoint point, out int goal, out int placed,
+            out HashSet<GameObject> inside)
+        {
+            point = null;
+            goal = 0;
+            placed = 0;
+            inside = new HashSet<GameObject>();
+
+            RoundDirector director = RoundDirector.instance;
+            if (director == null || !ReadGame(director, "extractionPointActive", false))
+                return false;
+
+            point = ReadGame<ExtractionPoint>(director, "extractionPointCurrent");
+            if (point == null)
+                return false;
+
+            goal = ReadGame(point, "haulGoal", 0);
+            if (goal <= 0)
+                goal = ReadGame(director, "extractionHaulGoal", 0);
+
+            double sum = 0;
+            List<GameObject> haul = ReadGame<List<GameObject>>(director, "dollarHaulList");
+            if (haul != null)
+            {
+                foreach (GameObject item in haul)
+                {
+                    if (item == null || !inside.Add(item))
+                        continue;
+                    ValuableObject valuable = item.GetComponent<ValuableObject>();
+                    if (valuable != null)
+                        sum += LootValue(valuable);
+                }
+            }
+            placed = (int)sum;
+
+            return goal > 0;
+        }
+
+        // Picks a small set of valuables that covers the needed amount with little excess.
+        private static List<ValuableObject> PickLootForQuota(List<ValuableObject> candidates, float need)
+        {
+            candidates.Sort((a, b) => LootValue(b).CompareTo(LootValue(a)));
+            List<ValuableObject> picked = new List<ValuableObject>();
+            float left = need;
+
+            while (left > 0f && candidates.Count > 0)
+            {
+                // Finish with the cheapest item that covers the rest, otherwise take the most expensive.
+                int index = candidates.FindLastIndex(v => LootValue(v) >= left);
+                if (index < 0)
+                    index = 0;
+
+                ValuableObject choice = candidates[index];
+                candidates.RemoveAt(index);
+                picked.Add(choice);
+                left -= LootValue(choice);
+            }
+
+            // Drop any item the quota does not actually need.
+            for (int i = picked.Count - 1; i >= 0; i--)
+            {
+                if (left + LootValue(picked[i]) <= 0f)
+                {
+                    left += LootValue(picked[i]);
+                    picked.RemoveAt(i);
+                }
+            }
+
+            return picked;
+        }
+
+        // Host only: moves just enough loot onto the active extraction point to meet its quota.
+        private void TeleportQuotaLoot()
+        {
+            RefreshHostState(true);
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Loot teleport is available only in host or solo mode.";
+                return;
+            }
+
+            if (quotaTeleportRunning)
+                return;
+
+            if (!TryGetActiveQuota(out ExtractionPoint point, out int goal, out int placed, out HashSet<GameObject> inside))
+            {
+                featureStatus = "No active extraction point. Activate one first.";
+                return;
+            }
+
+            int need = goal - placed;
+            if (need <= 0)
+            {
+                featureStatus = "The quota is already covered.";
+                return;
+            }
+
+            ValuableDirector director = ValuableDirector.instance;
+            if (director == null || director.valuableList == null)
+            {
+                featureStatus = "No valuables on this level.";
+                return;
+            }
+
+            List<ValuableObject> candidates = new List<ValuableObject>();
+            foreach (ValuableObject valuable in director.valuableList)
+            {
+                if (valuable == null || !valuable.gameObject.activeInHierarchy || inside.Contains(valuable.gameObject))
+                    continue;
+
+                PhysGrabObject body = valuable.GetComponent<PhysGrabObject>();
+                if (body == null || ReadGame(body, "grabbed", false) || LootValue(valuable) <= 0f)
+                    continue;
+
+                candidates.Add(valuable);
+            }
+
+            List<ValuableObject> picked = PickLootForQuota(candidates, need);
+            if (picked.Count == 0)
+            {
+                featureStatus = "No free valuables to teleport.";
+                return;
+            }
+
+            float total = 0f;
+            foreach (ValuableObject valuable in picked)
+                total += LootValue(valuable);
+
+            quotaTeleportRunning = true;
+            StartCoroutine(TeleportLootRoutine(point, picked));
+            featureStatus = "Teleporting " + picked.Count + " items ($" + (int)total + ") for $" + need + " missing." +
+                (total < need ? " Not enough loot for the full quota." : "");
+        }
+
+        // Drops the items one by one so they do not spawn inside each other and break.
+        private IEnumerator TeleportLootRoutine(ExtractionPoint point, List<ValuableObject> picked)
+        {
+            WaitForSeconds pause = new WaitForSeconds(0.45f);
+            List<object> shielded = new List<object>();
+
+            for (int i = 0; i < picked.Count; i++)
+            {
+                if (point == null)
+                    break;
+
+                ValuableObject valuable = picked[i];
+                if (valuable == null)
+                    continue;
+
+                PhysGrabObject body = valuable.GetComponent<PhysGrabObject>();
+                if (body == null)
+                    continue;
+
+                // Temporary protection against damage from the landing.
+                object detector = body.GetComponent<PhysGrabObjectImpactDetector>();
+                if (detector != null && !ReadGame(detector, "destroyDisable", false))
+                {
+                    WriteGame(detector, "destroyDisable", true);
+                    shielded.Add(detector);
+                }
+                WriteGame(detector, "impactDisabledTimer", 3f);
+
+                Transform platform = ReadGame<Transform>(point, "platform");
+                if (platform == null)
+                    platform = point.transform;
+
+                Vector3 offset = platform.right * ((i % 3 - 1) * 0.6f) + platform.forward * ((i / 3 % 3 - 1) * 0.6f);
+                try { body.Teleport(platform.position + offset + Vector3.up * 1.2f, body.transform.rotation); }
+                catch (Exception ex) { Debug.LogWarning("[IW] Loot teleport: " + ex.Message); }
+
+                yield return pause;
+            }
+
+            yield return new WaitForSeconds(3f);
+
+            foreach (object detector in shielded)
+            {
+                if (detector is UnityEngine.Object o && o != null)
+                    WriteGame(detector, "destroyDisable", false);
+            }
+
+            quotaTeleportRunning = false;
+        }
+
+        // Host only: sets the run currency to the exact number typed by the user.
+        private void SetMoneyExact()
+        {
+            RefreshHostState(true);
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Setting run currency is available only in host or solo mode.";
+                return;
+            }
+
+            if (!long.TryParse((setMoneyInput ?? "").Trim(), out long parsed) || parsed < 0)
+            {
+                featureStatus = "Invalid amount for Set Money.";
+                return;
+            }
+
+            int amount = (int)Math.Min(parsed, int.MaxValue);
+            try
+            {
+                SemiFunc.StatSetRunCurrency(amount);
+                if (CurrencyUI.instance != null)
+                    CurrencyUI.instance.FetchCurrency();
+                featureStatus = "Balance set to $" + amount + ".";
+            }
+            catch
+            {
+                featureStatus = "Failed to set money through the run currency API.";
+            }
+        }
+
+        // Economy card with loot totals and the quota teleport button.
+        private void DrawLootCard(Rect card)
+        {
+            RefreshLootTotals();
+            DrawCard(card, "LOOT VALUE");
+
+            float x = card.x + 12f;
+            float width = card.width - 24f;
+
+            GUI.Label(new Rect(x, card.y + 33f, width, 20f),
+                "On level: $" + lootLevelValue.ToString("N0") + "  (" + lootLevelCount + " items)", bodyStyle);
+            GUI.Label(new Rect(x, card.y + 53f, width, 20f),
+                "In carts: $" + lootCartValue.ToString("N0") + "  (carts: " + lootCartCount + ")", bodyStyle);
+
+            bool active = TryGetActiveQuota(out _, out int goal, out int placed, out _);
+            GUI.Label(new Rect(x, card.y + 73f, width, 20f),
+                active
+                    ? "Extraction: $" + placed.ToString("N0") + " of $" + goal.ToString("N0")
+                    : "Extraction: no active point",
+                bodyStyle);
+
+            if (DrawActionButton(new Rect(x, card.y + 98f, width, 26f),
+                quotaTeleportRunning ? "Teleporting..." : "Teleport Quota Loot To Extraction",
+                UIThemeStyleRender.Accent))
+            {
+                TeleportQuotaLoot();
+            }
+
+            DrawRestrictionNote(new Rect(x, card.y + 130f, width, 12f),
+                "Host / solo only. Moves only as much loot as the quota still needs.");
+        }
+    }
+}

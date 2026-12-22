@@ -7845,6 +7845,7 @@ namespace RepoInsighware
         private static Texture2D truck;
         private static Texture2D collector;
         private static Texture2D cosmetic;
+        private static Texture2D skull;
         private static Texture2D pill;
         private static GUIStyle badgeStyle;
 
@@ -7884,6 +7885,17 @@ namespace RepoInsighware
             }
         }
 
+        // Red-eyed skull used by the dead head marker.
+        internal static Texture2D Skull
+        {
+            get
+            {
+                if (skull == null)
+                    skull = Bake("IW_EspIcon_Skull", BuildSkull(), Size, Size, Units, Units);
+                return skull;
+            }
+        }
+
         private static Texture2D Pill
         {
             get
@@ -7899,6 +7911,7 @@ namespace RepoInsighware
             DestroyTexture(ref truck);
             DestroyTexture(ref collector);
             DestroyTexture(ref cosmetic);
+            DestroyTexture(ref skull);
             DestroyTexture(ref pill);
             badgeStyle = null;
         }
@@ -8086,6 +8099,27 @@ namespace RepoInsighware
             AddCoin(s, 64f, 114f, 7f);
             AddCoin(s, 42f, 109f, 4.8f);
             AddCoin(s, 86f, 109f, 4.8f);
+
+            return s;
+        }
+
+        // Layers of the skull icon: jaw, cranium, eyes, nose and teeth.
+        private static List<Layer> BuildSkull()
+        {
+            List<Layer> s = new List<Layer>(16);
+
+            s.Add(RBox(64f, 38f, 27f, 20f, 9f, Hex(0xC9C2B4), Hex(0xF3EEE2), true));
+            s.Add(Disc(64f, 74f, 44f, Hex(0xD8D1C2), Hex(0xFFFBF0)));
+            s.Add(Disc(46f, 68f, 13f, Hex(0x2A0A0A)));
+            s.Add(Disc(82f, 68f, 13f, Hex(0x2A0A0A)));
+            s.Add(Disc(46f, 68f, 6f, Hex(0xFF3B30), Hex(0xFF8A70)));
+            s.Add(Disc(82f, 68f, 6f, Hex(0xFF3B30), Hex(0xFF8A70)));
+            s.Add(Poly(new[]
+            {
+                new Vector2(57f, 46f), new Vector2(71f, 46f), new Vector2(64f, 58f)
+            }, Hex(0x3A2020)));
+            for (int i = -1; i <= 1; i++)
+                s.Add(RBox(64f + i * 12f, 28f, 1.8f, 9f, 0.9f, Hex(0x5A4A40)));
 
             return s;
         }
@@ -9027,18 +9061,77 @@ namespace RepoInsighware
         static bool Prefix(PlayerTumble __instance, object[] __args)
         {
             MainController controller = InsightwarePatchUtil.Controller;
-            if (controller == null || !controller.NoTumbleEnabled || __instance == null)
+            if (controller == null || __instance == null)
                 return true;
 
             PlayerAvatar avatar = __instance.playerAvatar;
             if (!controller.IsLocalPlayer(avatar))
                 return true;
 
+            bool tumbling = __args != null && __args.Length > 0 && __args[0] is bool && (bool)__args[0];
             bool playerInput = __args != null && __args.Length > 1 && __args[1] is bool && (bool)__args[1];
-            if (playerInput || Input.GetKey(ModeKeys.ManualTumbleKey))
+
+            // Remembered so Anti-Knockback leaves the player's own tumble moves alone.
+            if (tumbling)
+                IW_AntiKnockbackPatch.PlayerStartedTumble =
+                    playerInput || Input.GetKey(ModeKeys.ManualTumbleKey);
+
+            // Getting up is always allowed, and so is a tumble the player asked for.
+            if (!tumbling || playerInput || Input.GetKey(ModeKeys.ManualTumbleKey))
+                return true;
+
+            if (!controller.NoTumbleEnabled && !controller.AntiKnockbackEnabled)
                 return true;
 
             return false;
+        }
+    }
+
+    // Anti-Knockback: ignore pushes from monsters, explosions and traps on the local player.
+    [HarmonyPatch]
+    internal static class IW_AntiKnockbackPatch
+    {
+        internal static bool PlayerStartedTumble;
+
+        static bool Prepare() => TargetMethods().GetEnumerator().MoveNext();
+
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            MethodBase[] methods =
+            {
+                InsightwarePatchUtil.FindMethod(typeof(PlayerController), "ForceImpulse", 1),
+                InsightwarePatchUtil.FindMethod(typeof(PlayerAvatar), "ForceImpulse", 1),
+                InsightwarePatchUtil.FindMethod(typeof(PlayerAvatar), "ForceImpulseRPC", -1),
+                InsightwarePatchUtil.FindMethod(typeof(PlayerTumble), "TumbleForce", 1),
+                InsightwarePatchUtil.FindMethod(typeof(PlayerTumble), "TumbleTorque", 1)
+            };
+
+            for (int i = 0; i < methods.Length; i++)
+                if (methods[i] != null)
+                    yield return methods[i];
+        }
+
+        static bool Prefix(object __instance)
+        {
+            MainController controller = InsightwarePatchUtil.Controller;
+            if (controller == null || !controller.AntiKnockbackEnabled)
+                return true;
+
+            PlayerController body = __instance as PlayerController;
+            if (body != null)
+                return !controller.IsLocalPlayerController(body);
+
+            PlayerAvatar avatar = __instance as PlayerAvatar;
+            if (avatar != null)
+                return !controller.IsLocalPlayer(avatar);
+
+            PlayerTumble tumble = __instance as PlayerTumble;
+            if (tumble == null || !controller.IsLocalPlayer(tumble.playerAvatar))
+                return true;
+
+            // Forces during the player's own tumble (launch, wings) keep working.
+            return PlayerStartedTumble &&
+                   InsightwarePatchUtil.GetBoolField(tumble.playerAvatar, typeof(PlayerAvatar), "isTumbling");
         }
     }
 
@@ -9137,19 +9230,47 @@ namespace RepoInsighware
         }
     }
 
+    // Unlimited Hold: stop the game from tearing a held monster out of the players' hands.
     [HarmonyPatch]
-    internal static class IW_EnemyRigidbodyPatch
+    internal static class IW_EnemyGrabReleasePatch
     {
-        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(EnemyRigidbody), "FixedUpdate", 0);
+        static bool Prepare() => TargetMethods().GetEnumerator().MoveNext();
 
-        static void Prefix(EnemyRigidbody __instance)
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            string[] names = { "GrabRelease", "GrabReleaseShake" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                MethodBase method = InsightwarePatchUtil.FindMethod(typeof(EnemyRigidbody), names[i], -1);
+                if (method != null)
+                    yield return method;
+            }
+        }
+
+        static bool Prefix(EnemyRigidbody __instance, MethodBase __originalMethod, object[] __args)
+        {
+            // GrabRelease without effects is housekeeping (the monster is being
+            // teleported), so only forced "shake off" releases are blocked.
+            if (__originalMethod.Name == "GrabRelease" &&
+                __args.Length > 0 && __args[0] is bool effects && !effects)
+                return true;
+
+            MainController controller = InsightwarePatchUtil.Controller;
+            return controller == null || !controller.ShouldBlockEnemyRelease(__instance);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class IW_EnemyParentSpawnPatch
+    {
+        static bool Prepare() => TargetMethod() != null;
+
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(EnemyParent), "Spawn", 0);
+
+        static bool Prefix(EnemyParent __instance)
         {
             MainController controller = InsightwarePatchUtil.Controller;
-            if (controller == null || !controller.EnemyNoHoldTimeEnabled || !controller.HostOrSoloCached || __instance == null)
-                return;
-
-            InsightwarePatchUtil.SetField(__instance, typeof(EnemyRigidbody), "grabShakeReleaseTimer", 0f);
-            InsightwarePatchUtil.SetField(__instance, typeof(EnemyRigidbody), "grabTimeCurrent", 0f);
+            return controller == null || !controller.ShouldBlockEnemyRespawn(__instance);
         }
     }
 

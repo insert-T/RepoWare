@@ -34,6 +34,11 @@ namespace RepoInsighware
         private const int BindMenu = 0;
         private const int BindNoclip = 1;
         private const int BindTumble = 2;
+        private const int BindThirdPerson = 3;
+        private const int BindFreeCamera = 4;
+
+        private KeyCode bindThirdPersonKey = KeyCode.F3;
+        private KeyCode bindFreeCameraKey = KeyCode.F4;
 
         private static string KeyName(KeyCode k)
         {
@@ -71,6 +76,8 @@ namespace RepoInsighware
             if (exceptId != BindMenu && k == bindMenuKey) return "Menu";
             if (exceptId != BindNoclip && k == bindNoclipKey) return "Noclip";
             if (exceptId != BindTumble && k == bindTumbleKey) return "Manual Tumble";
+            if (exceptId != BindThirdPerson && k == bindThirdPersonKey) return "Third Person";
+            if (exceptId != BindFreeCamera && k == bindFreeCameraKey) return "Free Camera";
             return null;
         }
 
@@ -107,6 +114,8 @@ namespace RepoInsighware
             if (id == BindMenu) bindMenuKey = value;
             else if (id == BindNoclip) bindNoclipKey = value;
             else if (id == BindTumble) bindTumbleKey = value;
+            else if (id == BindThirdPerson) bindThirdPersonKey = value;
+            else if (id == BindFreeCamera) bindFreeCameraKey = value;
 
             UpdateNoclipLabel();
             MarkUiCfgDirty();
@@ -116,6 +125,8 @@ namespace RepoInsighware
         {
             if (id == BindMenu) return bindMenuKey;
             if (id == BindNoclip) return bindNoclipKey;
+            if (id == BindThirdPerson) return bindThirdPersonKey;
+            if (id == BindFreeCamera) return bindFreeCameraKey;
             return bindTumbleKey;
         }
 
@@ -393,10 +404,10 @@ namespace RepoInsighware
                 float y = top ? cursor : cursor - th;
                 Rect r = new Rect(x, y, w, th);
 
-                if (panelBackground != null)
+                if (popupBackground != null)
                 {
                     GUI.color = new Color(1f, 1f, 1f, 0.96f * a);
-                    DrawRoundedSurface(r, panelBackground);
+                    DrawRoundedSurface(r, popupBackground);
                 }
                 else
                 {
@@ -471,6 +482,7 @@ namespace RepoInsighware
             AddFav("silentshots", "Silent Shots", () => gunSilentShots, v => gunSilentShots = v);
             AddFav("nomisfire", "No Misfire", () => gunNoMisfire, v => gunNoMisfire = v);
             AddFav("infjumps", "Infinite Jumps", () => infiniteJumps, v => infiniteJumps = v);
+            AddFav("antiknockback", "Anti-Knockback", () => antiKnockback, v => antiKnockback = v);
             AddFav("holdtime", "Unlimited Hold Duration", () => enemyNoHoldTime, v => enemyNoHoldTime = v);
             AddFav("noaggro", "No Aggro", () => enemyNoAggro, v => enemyNoAggro = v);
             AddFav("espmonsters", "Monster Labels", () => espMonsters, v => espMonsters = v);
@@ -479,6 +491,9 @@ namespace RepoInsighware
             AddFav("esptruck", "Truck Through Walls", () => espTruck, v => espTruck = v);
             AddFav("espextract", "Collection Points Through Walls", () => espExtractionPoints, v => espExtractionPoints = v);
             AddFav("espcosmetic", "Cosmetic Box Labels", () => espCosmeticBoxes, v => espCosmeticBoxes = v);
+            AddFav("espheads", "Dead Heads Through Walls", () => espDeadHeads, v => espDeadHeads = v);
+            AddFav("thirdperson", "Third Person", () => thirdPersonEnabled, v => thirdPersonEnabled = v);
+            AddFav("freecam", "Free Camera", () => freeCameraEnabled, v => freeCameraEnabled = v);
             AddFav("vision", "Enhanced Vision", () => betterVision, v => betterVision = v);
             AddFav("deadhead", "Infinite Dead Head", () => infiniteDeadHeadBattery, v => infiniteDeadHeadBattery = v);
             AddFav("customfov", "Field of View", () => customFov, v => customFov = v);
@@ -843,6 +858,8 @@ namespace RepoInsighware
                         case "key_menu": bindMenuKey = ParseKey(v, KeyCode.Insert); break;
                         case "key_noclip": bindNoclipKey = ParseKey(v, KeyCode.F2); break;
                         case "key_tumble": bindTumbleKey = ParseKey(v, KeyCode.G); break;
+                        case "key_thirdperson": bindThirdPersonKey = ParseKey(v, KeyCode.F3); break;
+                        case "key_freecam": bindFreeCameraKey = ParseKey(v, KeyCode.F4); break;
                         case "toasts": toastsEnabled = v != "0"; break;
                         case "toast_duration":
                             {
@@ -890,6 +907,8 @@ namespace RepoInsighware
             if (bindMenuKey == KeyCode.None) bindMenuKey = KeyCode.Insert;
             if (bindNoclipKey != KeyCode.None && bindNoclipKey == bindMenuKey) bindNoclipKey = KeyCode.F2;
             if (bindTumbleKey != KeyCode.None && (bindTumbleKey == bindMenuKey || bindTumbleKey == bindNoclipKey)) bindTumbleKey = KeyCode.G;
+            if (BindOwner(bindThirdPersonKey, BindThirdPerson) != null) bindThirdPersonKey = KeyCode.None;
+            if (BindOwner(bindFreeCameraKey, BindFreeCamera) != null) bindFreeCameraKey = KeyCode.None;
 
             UpdateNoclipLabel();
         }
@@ -902,6 +921,8 @@ namespace RepoInsighware
                 sb.AppendLine("key_menu=" + bindMenuKey);
                 sb.AppendLine("key_noclip=" + bindNoclipKey);
                 sb.AppendLine("key_tumble=" + bindTumbleKey);
+                sb.AppendLine("key_thirdperson=" + bindThirdPersonKey);
+                sb.AppendLine("key_freecam=" + bindFreeCameraKey);
                 sb.AppendLine("toasts=" + (toastsEnabled ? "1" : "0"));
                 sb.AppendLine("toast_duration=" + toastDuration.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("toast_max=" + toastMax);

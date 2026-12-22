@@ -97,7 +97,7 @@ namespace Insightware.Styles
                     p.AccentActive = Rgba(1.00f, 1.00f, 1.00f);
                     p.BrandFrom = Rgba(1.00f, 1.00f, 1.00f);
                     p.BrandTo = Rgba(0.62f, 0.62f, 0.65f);
-                    p.TileFill = Rgba(0.040f, 0.040f, 0.044f, 0.60f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
                     p.TileBorder = Rgba(0.60f, 0.60f, 0.64f, 0.42f);
                     p.TextHeader = Rgba(0.96f, 0.96f, 0.97f);
                     p.TextMuted = Rgba(0.58f, 0.58f, 0.61f);
@@ -140,7 +140,7 @@ namespace Insightware.Styles
                     p.AccentActive = Rgba(0.80f, 0.72f, 1.00f);
                     p.BrandFrom = Rgba(0.98f, 0.97f, 1.00f);
                     p.BrandTo = Rgba(0.70f, 0.62f, 0.96f);
-                    p.TileFill = Rgba(0.050f, 0.040f, 0.092f, 0.55f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
                     p.TileBorder = Rgba(0.40f, 0.32f, 0.70f, 0.50f);
                     p.TextHeader = Rgba(0.96f, 0.95f, 0.99f);
                     p.TextMuted = Rgba(0.60f, 0.58f, 0.69f);
@@ -148,7 +148,7 @@ namespace Insightware.Styles
                     p.BgTop = Rgba(0.066f, 0.056f, 0.092f, 0.97f);
                     p.BgBottom = Rgba(0.040f, 0.034f, 0.058f, 0.97f);
                     p.Keyline = Rgba(0.58f, 0.50f, 0.88f);
-                    p.WindowA = Rgba(0.040f, 0.034f, 0.060f, 0.98f);
+                    p.WindowA = Rgba(0.040f, 0.034f, 0.060f, 0.66f);
                     p.WindowB = Rgba(0.028f, 0.023f, 0.044f, 0.98f);
                     p.PanelA = Rgba(0.066f, 0.057f, 0.094f, 0.99f);
                     p.PanelB = Rgba(0.050f, 0.043f, 0.075f, 0.99f);
@@ -185,7 +185,7 @@ namespace Insightware.Styles
                     p.AccentActive = Color.Lerp(auroraBase, Color.white, 0.18f);
                     p.BrandFrom = Rgba(0.95f, 0.97f, 1.00f);
                     p.BrandTo = auroraBase;
-                    p.TileFill = Rgba(0.030f, 0.050f, 0.110f, 0.50f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
                     p.TileBorder = Rgba(0.30f, 0.45f, 0.80f, 0.50f);
                     p.TextHeader = Rgba(0.95f, 0.96f, 0.99f);
                     p.TextMuted = Rgba(0.58f, 0.64f, 0.78f);
@@ -193,7 +193,7 @@ namespace Insightware.Styles
                     p.BgTop = Rgba(0.040f, 0.055f, 0.110f, 0.97f);
                     p.BgBottom = Rgba(0.025f, 0.035f, 0.075f, 0.97f);
                     p.Keyline = Rgba(0.40f, 0.60f, 0.98f);
-                    p.WindowA = Rgba(0.025f, 0.040f, 0.085f, 0.98f);
+                    p.WindowA = Rgba(0.025f, 0.040f, 0.085f, 0.66f);
                     p.WindowB = Rgba(0.018f, 0.030f, 0.065f, 0.98f);
                     p.PanelA = Rgba(0.045f, 0.060f, 0.115f, 0.99f);
                     p.PanelB = Rgba(0.035f, 0.048f, 0.095f, 0.99f);
@@ -228,7 +228,7 @@ namespace Insightware.Styles
                     p.AccentActive = Rgba(0.34f, 0.70f, 1.00f);
                     p.BrandFrom = Rgba(0.94f, 0.96f, 1.00f);
                     p.BrandTo = Rgba(0.56f, 0.72f, 1.00f);
-                    p.TileFill = Rgba(0.025f, 0.040f, 0.075f, 0.42f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
                     p.TileBorder = Rgba(0.16f, 0.25f, 0.42f, 0.48f);
                     p.TextHeader = Rgba(0.95f, 0.96f, 0.98f);
                     p.TextMuted = Rgba(0.56f, 0.60f, 0.68f);
@@ -236,7 +236,7 @@ namespace Insightware.Styles
                     p.BgTop = Rgba(0.063f, 0.067f, 0.078f, 0.97f);
                     p.BgBottom = Rgba(0.039f, 0.043f, 0.051f, 0.97f);
                     p.Keyline = Rgba(0.30f, 0.53f, 0.78f);
-                    p.WindowA = Rgba(0.030f, 0.043f, 0.064f, 0.98f);
+                    p.WindowA = Rgba(0.030f, 0.043f, 0.064f, 0.66f);
                     p.WindowB = Rgba(0.020f, 0.029f, 0.045f, 0.98f);
                     p.PanelA = Rgba(0.050f, 0.068f, 0.096f, 0.99f);
                     p.PanelB = Rgba(0.037f, 0.050f, 0.073f, 0.99f);

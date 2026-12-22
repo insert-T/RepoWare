@@ -102,6 +102,7 @@ namespace RepoInsighware
         private bool ownsLiquidGlassComponent;
 
         private Texture2D selfCardBackground;
+        private Texture2D popupBackground;
 
         private bool stylesInitialized;
 
@@ -153,6 +154,7 @@ namespace RepoInsighware
 
         private bool infiniteStamina;
         private bool infiniteJumps;
+        private bool antiKnockback;
         private bool noTumble;
         private bool noFallDamage;
         private float walkSpeedMultiplier = 1f;
@@ -901,6 +903,10 @@ namespace RepoInsighware
                 espExtractionPoints = false;
                 espTruck = false;
                 espCosmeticBoxes = false;
+                espDeadHeads = false;
+                thirdPersonEnabled = false;
+                freeCameraEnabled = false;
+                ReleaseCameraModes();
                 visualizerCartHud = false;
                 valuableRingEnabled = false;
                 sessionStatsEnabled = false;
@@ -923,6 +929,8 @@ namespace RepoInsighware
             if (noclipEnabled)
                 NoclipUpdate();
 
+            CameraModesTick();
+
             if (showMenu)
             {
                 // The native cursor stays hidden while the menu is visible;
@@ -933,6 +941,8 @@ namespace RepoInsighware
 
             RefreshLocalPlayer(false);
             RefreshHostState(false);
+
+            EnemyControlTick();
 
             if (espItems || valuableRingEnabled)
             {
@@ -1014,6 +1024,7 @@ namespace RepoInsighware
                 unlimitedGrabDistance ||
                 highStrength ||
                 noOverload ||
+                enemyNoAggro ||
                 infiniteDeadHeadBattery ||
                 betterVision ||
                 customFov ||
@@ -1054,6 +1065,7 @@ namespace RepoInsighware
             invincible = false;
             infiniteStamina = false;
             infiniteJumps = false;
+            antiKnockback = false;
             noTumble = false;
             noFallDamage = false;
             walkSpeedMultiplier = 1f;
@@ -1067,6 +1079,9 @@ namespace RepoInsighware
             noOverload = false;
             enemyNoHoldTime = false;
             enemyNoAggro = false;
+            enemyFreezeAll = false;
+            enemyStunAll = false;
+            enemyNoRespawn = false;
 
             espMonsters = false;
             espPlayers = false;
@@ -1074,6 +1089,10 @@ namespace RepoInsighware
             espExtractionPoints = false;
             espTruck = false;
             espCosmeticBoxes = false;
+            espDeadHeads = false;
+            thirdPersonEnabled = false;
+            freeCameraEnabled = false;
+            ReleaseCameraModes();
             DisableWorldVisuals();
             DisableLevelGeneration();
             playerChams = false;
@@ -1216,6 +1235,7 @@ namespace RepoInsighware
                 espExtractionPoints ||
                 espTruck ||
                 espCosmeticBoxes ||
+                espDeadHeads ||
                 visualizerCartHud ||
                 valuableRingEnabled ||
                 sessionStatsEnabled)
@@ -1265,6 +1285,9 @@ namespace RepoInsighware
 
                 if (espCosmeticBoxes)
                     DrawCosmeticBoxEspOverlay();
+
+                if (espDeadHeads)
+                    DrawDeadHeadEspOverlay();
 
                 DrawVisualWorldOverlay();
 
@@ -1336,6 +1359,8 @@ namespace RepoInsighware
             // clamps its target. Do not copy the stale GUI.Window return value back;
             // doing so caused the old edge snap/jitter.
             ClampWindowToScreen();
+
+            DrawEnemyPopup();
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
             DrawToasts();
@@ -1446,6 +1471,8 @@ namespace RepoInsighware
             espExtractionPoints = false;
             espTruck = false;
             espCosmeticBoxes = false;
+            espDeadHeads = false;
+            ReleaseCameraModes();
             VisualWorldRelease();
             LevelGenerationRelease();
 
@@ -1453,6 +1480,7 @@ namespace RepoInsighware
 
             RestoreCursorState();
             CleanupSpawnPreview();
+            ReleaseEnemyMap();
             CleanupPlayerChams();
             CleanupWorldChams();
             CleanupFlashlights();
@@ -1491,6 +1519,7 @@ namespace RepoInsighware
             ReleaseOwnedTexture(ref sliderThumbHover);
             ReleaseOwnedTexture(ref sliderThumbActive);
             ReleaseOwnedTexture(ref statusBackground);
+            ReleaseOwnedTexture(ref popupBackground);
             ReleaseOwnedTexture(ref categorySelfIcon);
             ReleaseOwnedTexture(ref categoryPlayersIcon);
             ReleaseOwnedTexture(ref categoryVisualIcon);
@@ -1818,7 +1847,7 @@ namespace RepoInsighware
                     return GetUpgradesContentHeight(width);
 
                 case TAB_MOVEMENT:
-                    return 430f;
+                    return 465f;
 
                 case TAB_PLAYER:
                     return 460f;
@@ -1830,42 +1859,13 @@ namespace RepoInsighware
                     return GetLobbyContentHeight();
 
                 case TAB_ENEMIES:
-                    {
-                        const int columns = 3;
-                        const float buttonHeight = 24f;
-                        const float rowGap = 5f;
-
-                        int count = enemySpawnEntries.Count;
-
-                        int rows = Mathf.Max(
-                            1,
-                            Mathf.CeilToInt(
-                                Mathf.Max(1, count) /
-                                (float)columns
-                            )
-                        );
-
-                        float spawnHeight =
-                            30f +
-                            35f +
-                            rows *
-                            (buttonHeight + rowGap) +
-                            8f;
-
-                        return
-                            49f +
-                            118f +
-                            8f +
-                            spawnHeight +
-                            8f +
-                            45f;
-                    }
+                    return GetEnemiesContentHeight();
 
                 case TAB_ESP:
                     return GetEspTabContentHeight();
 
                 case TAB_OVERVIEW:
-                    return 400f;
+                    return 585f;
 
                 case TAB_VISUALIZER:
                     return GetVisualizerContentHeight();
@@ -1884,11 +1884,10 @@ namespace RepoInsighware
                     return 535f;
 
                 case TAB_ECONOMY:
-                    return 640f;
+                    return 834f;
 
                 case TAB_LEVEL:
-                    // Progress, moon, map, selector and the item tools merged in from World.
-                    return 760f + LevelGenCardHeight + 12f + LevelRunCardHeight + 12f;
+                    return GetLevelTabContentHeight();
 
                 default:
                     return 430f;
@@ -2321,8 +2320,8 @@ namespace RepoInsighware
 
                         // Monochrome medkit glyph on a small glass tile.
                         Rect tile = new Rect(row.x + 9f, row.y + 5f, 16f, 16f);
-                        GUI.color = new Color(0.16f, 0.16f, 0.17f, 0.92f);
-                        DrawRoundedSurface(tile, buttonBackground);
+                        GUI.color = Color.white;
+                        DrawRoundedSurface(tile, buttonActiveBackground);
                         GUI.color = new Color(0.92f, 0.92f, 0.94f, 1f);
                         GUI.DrawTexture(new Rect(tile.x + 3f, tile.y + 6.5f, 10f, 3f),
                             Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
@@ -2459,7 +2458,7 @@ namespace RepoInsighware
                 area.x,
                 cardTop,
                 area.width,
-                263f
+                286f
             );
 
             DrawCard(moveCard, "MOVEMENT");
@@ -2489,9 +2488,20 @@ namespace RepoInsighware
                 ref infiniteJumps
             );
 
+            DrawToggle(
+                new Rect(
+                    moveCard.x + 12f,
+                    moveCard.y + 81f,
+                    moveCard.width - 24f,
+                    20f
+                ),
+                "Anti-Knockback",
+                ref antiKnockback
+            );
+
             Rect inner = new Rect(
                 moveCard.x + 12f,
-                moveCard.y + 84f,
+                moveCard.y + 107f,
                 moveCard.width - 24f,
                 174f
             );
@@ -2508,7 +2518,7 @@ namespace RepoInsighware
                 "WASD: move  |  Space/Ctrl: up/down  |  Shift: boost"
             );
 
-            float tumbleY = cardTop + 275f;
+            float tumbleY = cardTop + 298f;
 
             Rect tumbleCard = new Rect(
                 area.x,
@@ -6711,211 +6721,6 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // ENEMIES
-        // ============================================================
-
-        private void DrawEnemiesTab(Rect area)
-        {
-            DrawPageHeader(
-                area,
-                "Enemies",
-                "Spawn monsters and perform quick actions."
-            );
-
-            RefreshHostState(false);
-
-            if (enemySpawnEntries.Count == 0)
-                RefreshEnemySpawnCatalog();
-
-            float cardTop = area.y + 49f;
-
-            // OPTIONS
-            Rect optionsCard = new Rect(
-                area.x,
-                cardTop,
-                area.width,
-                124f
-            );
-
-            DrawCard(optionsCard, "OPTIONS");
-
-            DrawToggle(
-                new Rect(
-                    optionsCard.x + 12f,
-                    optionsCard.y + 35f,
-                    optionsCard.width - 24f,
-                    20f
-                ),
-                "Unlimited Hold Duration",
-                ref enemyNoHoldTime
-            );
-
-            DrawToggle(
-                new Rect(
-                    optionsCard.x + 12f,
-                    optionsCard.y + 58f,
-                    optionsCard.width - 24f,
-                    20f
-                ),
-                "No Aggro",
-                ref enemyNoAggro
-            );
-
-            Color killColor = new Color(0.78f, 0.20f, 0.24f, 1f);
-
-            if (DrawActionButton(
-                new Rect(
-                    optionsCard.x + 12f,
-                    optionsCard.y + 85f,
-                    optionsCard.width - 24f,
-                    24f
-                ),
-                "KILL ALL",
-                killColor))
-            {
-                RefreshHostState(true);
-                KillAllMonsters();
-            }
-
-            DrawRestrictionNote(
-                new Rect(optionsCard.x + 12f, optionsCard.y + 110f, optionsCard.width - 24f, 10f),
-                "Unlimited Hold / No Aggro / Kill All: host / solo only."
-            );
-
-            // SPAWN
-            float spawnY = cardTop + 136f;
-
-            if (enemySpawnEntries.Count == 0)
-            {
-                Rect emptyCard = new Rect(
-                    area.x,
-                    spawnY,
-                    area.width,
-                    70f
-                );
-
-                DrawCard(emptyCard, "SPAWN ENEMY");
-
-                GUI.Label(
-                    new Rect(
-                        emptyCard.x + 12f,
-                        emptyCard.y + 35f,
-                        emptyCard.width - 24f,
-                        22f
-                    ),
-                    "EnemySetup not found.",
-                    bodyStyle
-                );
-
-                DrawStatus(area, spawnY - area.y + 70f + 8f);
-                return;
-            }
-
-            const int columns = 3;
-            const float gap = 9f;
-            const float buttonHeight = 24f;
-            const float rowGap = 5f;
-
-            spawnFilterBuffer.Clear();
-            for (int i = 0; i < enemySpawnEntries.Count; i++)
-            {
-                EnemySetup candidate = enemySpawnEntries[i];
-                if (candidate != null && MatchesSpawnSearch(CleanMonsterName(candidate.name), enemySpawnSearch))
-                    spawnFilterBuffer.Add(i);
-            }
-
-            int rows = Mathf.Max(
-                1,
-                Mathf.CeilToInt(
-                    spawnFilterBuffer.Count / (float)columns
-                )
-            );
-
-            const float enemySearchRowH = 28f;
-
-            float spawnHeight =
-                30f +
-                35f +
-                enemySearchRowH +
-                rows * (buttonHeight + rowGap) +
-                8f;
-
-            Rect spawnCard = new Rect(
-                area.x,
-                spawnY,
-                area.width,
-                spawnHeight
-            );
-
-            DrawCard(spawnCard, "SPAWN ENEMY");
-
-            enemySpawnSearch = DrawSpawnSearchField(
-                new Rect(spawnCard.x + 12f, spawnCard.y + 35f, spawnCard.width - 24f, 22f),
-                enemySpawnSearch,
-                spawnFilterBuffer.Count,
-                enemySpawnEntries.Count
-            );
-
-            float listTop = spawnCard.y + 35f + enemySearchRowH;
-
-            float buttonWidth =
-                (
-                    spawnCard.width -
-                    24f -
-                    gap * (columns - 1)
-                ) / columns;
-
-            if (spawnFilterBuffer.Count == 0)
-            {
-                GUI.Label(
-                    new Rect(spawnCard.x + 12f, listTop, spawnCard.width - 24f, buttonHeight),
-                    "Nothing found for \"" + (enemySpawnSearch ?? "").Trim() + "\".",
-                    bodyStyle
-                );
-            }
-
-            for (int v = 0; v < spawnFilterBuffer.Count; v++)
-            {
-                int i = spawnFilterBuffer[v];
-                EnemySetup setup = enemySpawnEntries[i];
-                if (setup == null)
-                    continue;
-
-                int column = v % columns;
-                int row = v / columns;
-
-                float x =
-                    spawnCard.x +
-                    12f +
-                    column * (buttonWidth + gap);
-
-                float y =
-                    listTop +
-                    row * (buttonHeight + rowGap);
-
-                string label = CleanMonsterName(setup.name);
-
-                if (DrawActionButton(
-                    new Rect(x, y, buttonWidth, buttonHeight),
-                    label,
-                    UIThemeStyleRender.Accent))
-                {
-                    selectedEnemySetupIndex = i;
-                    RefreshHostState(true);
-                    SpawnSelectedEnemy();
-                    break;
-                }
-            }
-
-            DrawRestrictionNote(
-                new Rect(spawnCard.x + 12f, spawnCard.y + spawnHeight - 17f, spawnCard.width - 24f, 11f),
-                "Enemy spawning: host / solo only."
-            );
-
-            DrawStatus(area, spawnY - area.y + spawnHeight + 8f);
-        }
-
-        // ============================================================
         // ENEMY MASS ACTION
         // ============================================================
 
@@ -6951,33 +6756,12 @@ namespace RepoInsighware
                 Enemy enemy = GetEnemyFromParent(parent);
                 bool handled = false;
 
-                try
+                if (enemy != null && parent.EnableObject != null &&
+                    parent.EnableObject.activeInHierarchy && KillEnemy(enemy))
                 {
-                    object healthObject =
-                        enemy != null
-                            ? ReadMemberObject(enemy, "Health")
-                            : null;
-
-                    if (healthObject != null)
-                    {
-                        Type healthType = healthObject.GetType();
-
-                        MethodInfo deathMethod =
-                            FindMethod(healthType, "Death", 0);
-
-                        if (deathMethod == null)
-                            deathMethod =
-                                FindMethod(healthType, "DeathRPC", 0);
-
-                        if (deathMethod != null)
-                        {
-                            deathMethod.Invoke(healthObject, null);
-                            killed++;
-                            handled = true;
-                        }
-                    }
+                    killed++;
+                    handled = true;
                 }
-                catch { }
 
                 if (handled)
                     continue;
@@ -7162,11 +6946,18 @@ namespace RepoInsighware
 
             y += EspMarkerCardHeight + EspMarkerRowGap;
 
-            Rect cosmeticCard = new Rect(area.x, y, area.width, EspCosmeticCardHeight);
+            Rect cosmeticCard = new Rect(area.x, y, columnWidth, EspCosmeticCardHeight);
             DrawCard(cosmeticCard, "COSMETIC BOX ESP");
             DrawEspCardIcon(cosmeticCard, EspWorldIcons.Cosmetic);
             DrawToggle(new Rect(cosmeticCard.x + 12f, cosmeticCard.y + 34f,
                 cosmeticCard.width - 24f, 20f), "Cosmetic Box Labels", ref espCosmeticBoxes);
+
+            Rect headCard = new Rect(area.x + columnWidth + markerGap, y,
+                columnWidth, EspCosmeticCardHeight);
+            DrawCard(headCard, "DEAD HEAD ESP");
+            DrawEspCardIcon(headCard, EspWorldIcons.Skull);
+            DrawToggle(new Rect(headCard.x + 12f, headCard.y + 34f,
+                headCard.width - 24f, 20f), "Dead Heads Through Walls", ref espDeadHeads);
 
             y += EspCosmeticCardHeight;
             DrawStatus(area, y - area.y + 8f);
@@ -7410,8 +7201,10 @@ namespace RepoInsighware
             DrawSlider(flashValuesInner, 28f, "Angle", ref flashlightAngle, 10f, 179f, "0°");
 
             // WORLD VISUALS moved to VISUAL -> Visualizer.
-            float statusY = flashValuesY - area.y + 105f + 8f;
-            DrawStatus(area, statusY);
+            Rect modesCard = new Rect(area.x, flashValuesY + 117f, area.width, 172f);
+            DrawCameraModesCard(modesCard);
+
+            DrawStatus(area, modesCard.yMax - area.y + 8f);
         }
 
         // ============================================================
@@ -7516,7 +7309,10 @@ namespace RepoInsighware
                 "Valuables and money."
             );
 
-            float cardTop = area.y + 49f;
+            // LOOT TOTALS
+            DrawLootCard(new Rect(area.x, area.y + 49f, area.width, 150f));
+
+            float cardTop = area.y + 49f + 162f;
 
             // VALUABLES
             Rect valCard = new Rect(
@@ -7629,7 +7425,7 @@ namespace RepoInsighware
                 area.x,
                 moneyY,
                 area.width,
-                118f
+                150f
             );
 
             DrawCard(moneyCard, "MONEY");
@@ -7702,13 +7498,32 @@ namespace RepoInsighware
                 RemoveMoneyFromRoundEndLogic();
             }
 
+            GUI.Label(
+                new Rect(moneyCard.x + 12f, moneyCard.y + 99f, 95f, 22f),
+                "Set balance",
+                bodyStyle
+            );
+
+            setMoneyInput = DrawModernTextField(
+                new Rect(moneyCard.x + 105f, moneyCard.y + 99f, 180f, 24f),
+                setMoneyInput
+            );
+
+            if (DrawActionButton(
+                new Rect(moneyCard.x + 293f, moneyCard.y + 98f, 170f, 26f),
+                "Set money",
+                UIThemeStyleRender.Accent))
+            {
+                SetMoneyExact();
+            }
+
             DrawRestrictionNote(
-                new Rect(moneyCard.x + 12f, moneyCard.y + 94f, moneyCard.width - 24f, 12f),
+                new Rect(moneyCard.x + 12f, moneyCard.y + 128f, moneyCard.width - 24f, 12f),
                 "Run currency changes: host / solo only."
             );
 
             // TAX TOKENS: local profile only. No network recipient-grant controls.
-            float tokenY = moneyY + 130f;
+            float tokenY = moneyY + 162f;
 
             Rect tokenCard = new Rect(
                 area.x,
@@ -7848,36 +7663,26 @@ namespace RepoInsighware
             DrawStatus(area, y - area.y);
         }
 
-        // Height used by MainController.GetContentHeight(TAB_LEVEL).
-        // Callers should use this instead of hard-coding the old 1016f value.
+        // Height of the visible sub-tab only, so a sub-tab that fits never scrolls.
         private float GetLevelTabContentHeight()
         {
-            float runHeight =
-                LevelPageHeaderHeight +
-                LevelSubTabStripHeight + LevelSubTabStripGap +
-                130f + LevelCardGap +            // PROGRESS
-                114f + LevelCardGap +            // MOON MANAGEMENT
-                LevelRunCardHeight +             // RUN RULES
-                LevelCardGap +
-                LevelStatusHeight;
+            float top = LevelPageHeaderHeight + LevelSubTabStripHeight + LevelSubTabStripGap;
 
-            float levelHeight =
-                LevelPageHeaderHeight +
-                LevelSubTabStripHeight + LevelSubTabStripGap +
-                206f + LevelCardGap +            // LEVEL SELECTOR
-                LevelGenCardHeight +             // LEVEL GENERATION
-                LevelCardGap +
-                LevelStatusHeight;
+            switch (levelSubTab)
+            {
+                case LevelSubTabLevel:
+                    // LEVEL SELECTOR + LEVEL GENERATION + status
+                    return top + 206f + LevelCardGap + LevelGenCardHeight + LevelCardGap + LevelStatusHeight;
 
-            float toolsHeight =
-                LevelPageHeaderHeight +
-                LevelSubTabStripHeight + LevelSubTabStripGap +
-                76f + LevelCardGap +             // MAP EXPLORATION
-                86f +                            // ITEM TOOLS
-                LevelCardGap +
-                LevelStatusHeight;
+                case LevelSubTabTools:
+                    // MAP EXPLORATION + ITEM TOOLS + status
+                    return top + 76f + LevelCardGap + 86f + LevelCardGap + LevelStatusHeight;
 
-            return Mathf.Max(runHeight, Mathf.Max(levelHeight, toolsHeight)) + 12f;
+                default:
+                    // PROGRESS + MOON MANAGEMENT + RUN RULES + status
+                    return top + 130f + LevelCardGap + 114f + LevelCardGap +
+                           LevelRunCardHeight + LevelCardGap + LevelStatusHeight;
+            }
         }
 
         // ============================================================
@@ -9224,6 +9029,7 @@ namespace RepoInsighware
         public bool InvincibleEnabled => RuntimeLicenseAuthorized && invincible;
         public bool InfiniteStaminaEnabled => RuntimeLicenseAuthorized && infiniteStamina;
         public bool InfiniteJumpsEnabled => RuntimeLicenseAuthorized && infiniteJumps;
+        public bool AntiKnockbackEnabled => RuntimeLicenseAuthorized && antiKnockback;
         public bool NoTumbleEnabled => RuntimeLicenseAuthorized && noTumble;
         public bool NoFallDamageEnabled => RuntimeLicenseAuthorized && noFallDamage;
         public float WalkSpeedMultiplier => RuntimeLicenseAuthorized ? walkSpeedMultiplier : 1f;
@@ -9310,30 +9116,30 @@ namespace RepoInsighware
 
             windowBackground = CreateSurface(
                 RadiusWindow, pal.WindowA, BlendEdge(pal.WindowA, pal.Keyline, 0.22f));
-            panelBackground = CreateSurface(
-                RadiusCard, pal.PanelA, BlendEdge(pal.PanelA, white, 0.08f));
-            panelHoverBackground = CreateSurface(
-                RadiusCard, pal.HoverA, BlendEdge(pal.HoverA, pal.Accent, 0.28f));
-            fieldBackground = CreateSurface(
-                RadiusControl, pal.FieldA, BlendEdge(pal.FieldA, white, 0.07f));
-            fieldFocusBackground = CreateSurface(
-                RadiusControl, pal.FieldFocus, BlendEdge(pal.FieldFocus, pal.Accent, 0.60f));
-            buttonBackground = CreateSurface(
-                RadiusControl, pal.ButtonA, BlendEdge(pal.ButtonA, white, 0.08f));
-            buttonHoverBackground = CreateSurface(
-                RadiusControl, pal.ButtonHover, BlendEdge(pal.ButtonHover, pal.Accent, 0.30f));
-            buttonActiveBackground = CreateSurface(
-                RadiusControl, pal.ButtonActive, BlendEdge(pal.ButtonActive, pal.Accent, 0.55f));
-            toggleBackground = CreateSurface(
-                RadiusControl, pal.ToggleA, BlendEdge(pal.ToggleA, white, 0.06f));
-            toggleOnBackground = CreateSurface(
-                RadiusControl, pal.ToggleOnBg, BlendEdge(pal.ToggleOnBg, pal.Accent, 0.35f));
-            statusBackground = CreateSurface(
-                RadiusControl, pal.StatusA, BlendEdge(pal.StatusA, white, 0.07f));
+
+            // Liquid Glass: every surface inside the window is the same translucent
+            // light layer, so cards, toggles, fields and buttons share one material
+            // and differ only in strength (rest < hover < active).
+            panelBackground = CreateGlass(RadiusCard, 0.050f, 0.11f);
+            panelHoverBackground = CreateGlass(RadiusCard, 0.080f, 0.18f);
+            fieldBackground = CreateGlass(RadiusControl, 0.045f, 0.10f);
+            fieldFocusBackground = CreateGlass(RadiusControl, 0.100f, 0.28f);
+            buttonBackground = CreateGlass(RadiusControl, 0.070f, 0.13f);
+            buttonHoverBackground = CreateGlass(RadiusControl, 0.120f, 0.22f);
+            buttonActiveBackground = CreateGlass(RadiusControl, 0.170f, 0.32f);
+            toggleBackground = CreateGlass(RadiusControl, 0.055f, 0.11f);
+            toggleOnBackground = CreateGlass(RadiusControl, 0.120f, 0.24f);
+            statusBackground = CreateGlass(RadiusControl, 0.050f, 0.10f);
+
+            // Tooltips, toasts and HUD plates float over arbitrary content and
+            // therefore keep a denser smoked glass to stay readable.
+            Color popupFill = new Color(pal.WindowA.r, pal.WindowA.g, pal.WindowA.b, 0.90f);
+            popupBackground = CreateSurface(
+                RadiusCard, popupFill, BlendEdge(popupFill, white, 0.16f));
 
             // Switch track: 28x14 at radius 7 maps 1:1 onto the 34x14 track (nine-slice cap 7).
             toggleTrackOffBackground = UIThemeStyleRender.CreateRoundedTexture(
-                28, 14, 7, pal.SwitchOff, pal.SwitchOff);
+                28, 14, 7, GlassColor(0.170f), GlassColor(0.220f));
             toggleTrackOnBackground = UIThemeStyleRender.CreateRoundedTexture(
                 28, 14, 7, pal.SwitchOn, pal.SwitchOn);
             toggleThumbBackground = UIThemeStyleRender.CreateRoundedTexture(
@@ -9342,7 +9148,7 @@ namespace RepoInsighware
                 24, 24, 12, pal.SwitchKnobOn, pal.SwitchKnobOn);
 
             sliderTrack = UIThemeStyleRender.CreateRoundedTexture(
-                256, 32, 16, pal.SliderTrack, pal.SliderTrackEdge);
+                256, 32, 16, GlassColor(0.160f), GlassColor(0.200f));
             // A dedicated layered thumb gives the small slider handles a crisp
             // silhouette, inner ring and subtle highlights instead of a flat dot.
             sliderThumb = UIThemeStyleRender.CreateDetailedSliderThumbTexture(
@@ -9551,6 +9357,19 @@ namespace RepoInsighware
 
             builtThemeVersion = UIThemeStyleRender.ThemeVersion;
             stylesInitialized = true;
+        }
+
+        // White glass with a light scheme tint (Mono stays neutral: its accent is white).
+        private static Color GlassColor(float alpha)
+        {
+            Color c = Color.Lerp(Color.white, UIThemeStyleRender.Palette.Accent, 0.25f);
+            c.a = alpha;
+            return c;
+        }
+
+        private static Texture2D CreateGlass(float radius, float fillAlpha, float edgeAlpha)
+        {
+            return CreateSurface(radius, GlassColor(fillAlpha), GlassColor(edgeAlpha));
         }
 
         private GUIStyle CreateSidebarStyle(Texture2D background)

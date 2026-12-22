@@ -16,7 +16,8 @@ namespace RepoInsighware
     public partial class MainController
     {
         private const float LevelGenCardHeight = 152f;
-        private const float LevelRunCardHeight = 150f;
+        private const float LevelRunCardHeight = 116f;
+        private static GUIStyle levelRunNoteStyle;
 
         // 0.5x .. 3x. Size affects the grid; values above 1 also add real rooms.
         private static bool levelGenSizeEnabled;
@@ -26,8 +27,6 @@ namespace RepoInsighware
         private static bool levelRunNoGameOver;
         private static bool levelRunSkipShop;
         private static bool levelRunSkipLobby;
-        private static float levelRunNextRevive;
-        private static FieldInfo levelRunIsDisabledField;
 
         private static FieldInfo valuableDebugField;
         private static FieldInfo valuableVolumeGridField;
@@ -44,7 +43,6 @@ namespace RepoInsighware
         private static bool levelGenHooksTried;
         private static bool levelGenTileHookInstalled;
         private static bool levelGenValuableHookInstalled;
-        [ThreadStatic] private static bool levelSkipLobbyInProgress;
 
         // ------------------------------------------------------------
         // UI
@@ -92,25 +90,39 @@ namespace RepoInsighware
         {
             DrawCard(card, "RUN RULES");
 
-            float x = card.x + 12f;
-            float w = card.width - 24f;
-            float cy = card.y + 31f;
+            if (levelRunNoteStyle == null)
+                levelRunNoteStyle = new GUIStyle(featureStatusStyle ?? bodyStyle)
+                {
+                    wordWrap = true,
+                    alignment = TextAnchor.UpperLeft
+                };
 
-            DrawToggle(new Rect(x, cy, w, 20f), "No Game Over", ref levelRunNoGameOver);
-            cy += 22f;
-            DrawToggle(new Rect(x, cy, w, 20f), "Skip Shop", ref levelRunSkipShop);
-            cy += 22f;
-            DrawToggle(new Rect(x, cy, w, 20f), "Skip Lobby", ref levelRunSkipLobby);
-            cy += 23f;
+            const float gap = 10f;
+            float width = (card.width - 24f - gap * 2f) / 3f;
+            Rect column = new Rect(card.x + 12f, card.y + 33f, width, 20f);
 
-            DrawRestrictionNote(new Rect(x, cy, w, 34f),
-                "No Game Over: revive the team instead of failing the level.\n" +
-                "Skip Shop: go directly to the next level.\n" +
-                "Skip Lobby: skip the Truck between levels. Host / solo only.");
+            // Each rule has its own description right under its switch.
+            DrawLevelRunRule(column, "No Game Over", ref levelRunNoGameOver,
+                "A lost level counts as passed: no game over scene.");
+            column.x += width + gap;
+            DrawLevelRunRule(column, "Skip Shop", ref levelRunSkipShop,
+                "The shop scene is skipped, the next scene loads.");
+            column.x += width + gap;
+            DrawLevelRunRule(column, "Skip Lobby", ref levelRunSkipLobby,
+                "The truck lobby is skipped, the next level loads.");
 
-            if (levelGenSizeEnabled || levelGenValuableMode != 0 ||
-                levelRunNoGameOver || levelRunSkipShop || levelRunSkipLobby)
+            DrawRestrictionNote(new Rect(card.x + 12f, card.yMax - 18f, card.width - 24f, 14f),
+                "Host / solo only. Applies at the next scene change.");
+
+            if (levelRunNoGameOver || levelRunSkipShop || levelRunSkipLobby)
                 LevelGenEnsureHooks();
+        }
+
+        // One column of the Run Rules card: a switch with its explanation below it.
+        private void DrawLevelRunRule(Rect row, string label, ref bool value, string description)
+        {
+            DrawToggle(row, label, ref value);
+            GUI.Label(new Rect(row.x, row.y + 23f, row.width, 36f), description, levelRunNoteStyle);
         }
 
         // ------------------------------------------------------------
@@ -186,12 +198,8 @@ namespace RepoInsighware
             {
                 MethodInfo changeLevel = AccessTools.Method(typeof(RunManager), "ChangeLevel");
                 if (changeLevel != null)
-                {
                     levelGenHarmony.Patch(changeLevel, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(MainController), nameof(GameOverPrefix))));
-                    levelGenHarmony.Patch(changeLevel, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(MainController), nameof(SkipLobbyPrefix))));
-                }
+                        AccessTools.Method(typeof(MainController), nameof(RunRulesChangeLevelPrefix))));
                 else
                     Debug.LogWarning("[LevelGen] RunManager.ChangeLevel was not found.");
             }
@@ -204,8 +212,8 @@ namespace RepoInsighware
             {
                 MethodInfo setShop = AccessTools.Method(typeof(RunManager), "SetShopLevel");
                 if (setShop != null)
-                    levelGenHarmony.Patch(setShop, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(MainController), nameof(SkipShopPrefix))));
+                    levelGenHarmony.Patch(setShop, postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MainController), nameof(RunRulesShopPostfix))));
                 else
                     Debug.LogWarning("[LevelGen] RunManager.SetShopLevel was not found.");
             }
@@ -523,95 +531,69 @@ namespace RepoInsighware
         // RUN RULES
         // ------------------------------------------------------------
 
-        public static bool GameOverPrefix(bool __1)
+        // No Game Over and Skip Lobby: runs before the game decides where to go next,
+        // so the game itself does the whole scene change (save, network sync, loading).
+        // Arguments: __0 = level completed, __1 = level failed, __2 = change type.
+        public static void RunRulesChangeLevelPrefix(RunManager __instance,
+            ref bool __0, ref bool __1, object __2)
         {
-            if (!levelRunNoGameOver || !__1)
-                return true;
-
             try
             {
-                if (!SemiFunc.IsMasterClientOrSingleplayer() || SemiFunc.RunIsArena())
-                    return true;
+                if (__instance == null || !IsLevelGenHost() || RunRulesIsRestarting(__instance) ||
+                    __2 == null || __2.ToString() != "Normal")
+                    return;
 
-                float now = Time.unscaledTime;
-                if (now >= levelRunNextRevive)
+                // A lost level is reported as completed: no arena, no game over.
+                if (levelRunNoGameOver && __1 && SemiFunc.RunIsLevel())
                 {
-                    levelRunNextRevive = now + 3f;
+                    __0 = true;
+                    __1 = false;
+                }
 
-                    if (levelRunIsDisabledField == null)
-                        levelRunIsDisabledField = AccessTools.Field(typeof(PlayerAvatar), "isDisabled");
+                // Leaving the shop normally leads to the truck lobby. Telling the game
+                // it is already in the lobby makes it pick the next level instead.
+                if (levelRunSkipLobby && SemiFunc.IsLevelShop(__instance.levelCurrent))
+                    __instance.levelCurrent = __instance.levelLobby;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[LevelGen] Run rules failed: " + ex.Message);
+            }
+        }
 
-                    GameDirector director = GameDirector.instance;
-                    if (director != null && director.PlayerList != null)
+        // Skip Shop: the game has just chosen a shop, so choose the following scene instead.
+        // With Skip Lobby as well, that is the next level and not the truck.
+        public static void RunRulesShopPostfix(RunManager __instance)
+        {
+            try
+            {
+                if (!levelRunSkipShop || __instance == null || !IsLevelGenHost())
+                    return;
+
+                if (levelRunSkipLobby)
+                {
+                    MethodInfo setRunLevel = AccessTools.Method(typeof(RunManager), "SetRunLevel");
+                    if (setRunLevel != null)
                     {
-                        for (int i = 0; i < director.PlayerList.Count; i++)
-                        {
-                            PlayerAvatar player = director.PlayerList[i];
-                            if (player == null || levelRunIsDisabledField == null)
-                                continue;
-
-                            bool dead = Convert.ToBoolean(levelRunIsDisabledField.GetValue(player));
-                            if (dead)
-                                player.Revive(false);
-                        }
+                        setRunLevel.Invoke(__instance, null);
+                        return;
                     }
                 }
 
-                return false;
+                __instance.levelCurrent = __instance.levelLobby;
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[LevelGen] No Game Over hook failed: " + ex.Message);
-                return true;
+                Debug.LogWarning("[LevelGen] Skip Shop failed: " + ex);
             }
         }
 
-        public static bool SkipShopPrefix(RunManager __instance)
+        // True while the game is already switching scenes.
+        // "restarting" is internal in the game, so it has to be read through reflection.
+        private static bool RunRulesIsRestarting(RunManager run)
         {
-            if (!levelRunSkipShop)
-                return true;
-
-            try
-            {
-                if (!SemiFunc.IsMasterClientOrSingleplayer() || __instance == null)
-                    return true;
-
-                __instance.SetRunLevel();
-                return false;
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[LevelGen] Skip Shop failed: " + ex.Message);
-                return true;
-            }
-        }
-
-        public static bool SkipLobbyPrefix(RunManager __instance)
-        {
-            if (!levelRunSkipLobby)
-                return true;
-
-            try
-            {
-                if (levelSkipLobbyInProgress ||
-                    !SemiFunc.IsMasterClientOrSingleplayer() ||
-                    SemiFunc.RunIsArena() ||
-                    __instance == null ||
-                    !SemiFunc.IsLevelShop(__instance.levelCurrent))
-                    return true;
-
-                levelSkipLobbyInProgress = true;
-                try { __instance.SetRunLevel(); }
-                finally { levelSkipLobbyInProgress = false; }
-
-                return false;
-            }
-            catch (Exception ex)
-            {
-                levelSkipLobbyInProgress = false;
-                Debug.LogWarning("[LevelGen] Skip Lobby failed: " + ex.Message);
-                return true;
-            }
+            FieldInfo field = AccessTools.Field(typeof(RunManager), "restarting");
+            return field != null && field.GetValue(run) is bool value && value;
         }
 
         // ------------------------------------------------------------
@@ -626,7 +608,6 @@ namespace RepoInsighware
             levelRunNoGameOver = false;
             levelRunSkipShop = false;
             levelRunSkipLobby = false;
-            levelRunNextRevive = 0f;
         }
 
         private void LevelGenerationRelease()
@@ -647,6 +628,7 @@ namespace RepoInsighware
             }
 
             levelGenHooksTried = false;
+            levelRunNoteStyle = null;
             levelGenTileHookInstalled = false;
             levelGenValuableHookInstalled = false;
             valuableDebugField = null;

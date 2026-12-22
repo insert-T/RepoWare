@@ -493,13 +493,13 @@ namespace RepoInsighware
 
             Color previous = GUI.color;
 
-            if (panelBackground != null)
+            if (popupBackground != null)
             {
                 GUI.color = new Color(0f, 0f, 0f, 0.28f * alpha);
                 DrawRoundedSurface(new Rect(plaque.x, plaque.y + 1f, plaque.width, plaque.height),
-                    panelBackground);
+                    popupBackground);
                 GUI.color = new Color(1f, 1f, 1f, 0.80f * alpha);
-                DrawRoundedSurface(plaque, panelBackground);
+                DrawRoundedSurface(plaque, popupBackground);
             }
             else
             {
