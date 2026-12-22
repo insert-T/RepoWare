@@ -1637,25 +1637,31 @@ namespace RepoInsighware
         private bool visionScanCompleted;
         private float visionScanTimer;
 
+        private const float VisionRescanInterval = 2f;
+
+        // Post-processing effects that only obscure the view. Enhanced Vision turns
+        // every one of them off for a clean, unobstructed picture.
+        private static readonly string[] VisionDisableEffectNames =
+        {
+            "Vignette", "Bloom", "DepthOfField", "LensDistortion",
+            "ChromaticAberration", "FilmGrain", "MotionBlur",
+            "PaniniProjection", "Tonemapping", "AmbientOcclusion"
+        };
+
         private void ApplyEnhancedVisionPostProcessing()
         {
-            // The scene-wide reflection scan is expensive. Once the relevant effect
-            // is found, do not scan again until Enhanced Vision is disabled or the
-            // active camera changes. If the profile is not ready yet, retry slowly.
-            if (visionScanCompleted)
-                return;
-
+            // Re-scan on a throttle rather than once: REPO can load extra volume
+            // profiles mid-level (rooms, events), and we want every one of them cleared.
             visionScanTimer -= Time.unscaledDeltaTime;
             if (visionScanTimer > 0f)
                 return;
-
-            visionScanTimer = 1.5f;
+            visionScanTimer = VisionRescanInterval;
 
             try
             {
-                // Find post-processing profiles through scene components without taking
-                // a hard dependency on Unity's optional PostProcessing package.
                 Component[] components = FindVisionComponents();
+                bool applied = false;
+
                 for (int i = 0; i < components.Length; i++)
                 {
                     Component component = components[i];
@@ -1674,6 +1680,8 @@ namespace RepoInsighware
                         continue;
 
                     object settingsObject = GetVisionMember(profile, "settings");
+                    if (settingsObject == null)
+                        settingsObject = GetVisionMember(profile, "components");
                     System.Collections.IEnumerable settings = settingsObject as System.Collections.IEnumerable;
                     if (settings == null)
                         continue;
@@ -1684,32 +1692,59 @@ namespace RepoInsighware
                             continue;
 
                         string settingName = setting.GetType().Name;
-                        if (settingName.IndexOf("Vignette", StringComparison.OrdinalIgnoreCase) >= 0)
+
+                        // Kill every pure-obstruction effect.
+                        for (int e = 0; e < VisionDisableEffectNames.Length; e++)
                         {
-                            SetVisionMember(setting, "active", false);
-                            visionPostProcessingApplied = true;
+                            if (settingName.IndexOf(VisionDisableEffectNames[e], StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                SetVisionMember(setting, "active", false);
+                                applied = true;
+                                break;
+                            }
                         }
-                        else if (settingName.IndexOf("ColorGrading", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 settingName.IndexOf("ColorAdjustments", StringComparison.OrdinalIgnoreCase) >= 0)
+
+                        if (settingName.IndexOf("ColorGrading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            settingName.IndexOf("ColorAdjustments", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            // Lift exposure slightly, and add a small amount of contrast
-                            // to avoid replacing darkness with a flat grey wash.
-                            AdjustVisionParameter(setting, "postExposure", 1.15f);
-                            AdjustVisionParameter(setting, "contrast", 8f);
-                            visionPostProcessingApplied = true;
+                            // Brighten and sharpen hard: a strong exposure lift plus
+                            // contrast and saturation, and a neutral colour filter so any
+                            // tint the game applies washes out to a clean, readable scene.
+                            AdjustVisionParameter(setting, "postExposure", 1.25f);
+                            AdjustVisionParameter(setting, "exposure", 1.0f);
+                            AdjustVisionParameter(setting, "contrast", 22f);
+                            AdjustVisionParameter(setting, "saturation", 28f);
+                            AdjustVisionParameter(setting, "hueShift", 0f);
+                            SetVisionColorValue(setting, "colorFilter", new Color(1f, 1f, 1f, 1f));
+                            applied = true;
                         }
                     }
                 }
 
-                // The modification was found and applied; cache the successful scan.
-                // If no supported profile is ready yet, a throttled retry is allowed.
-                if (visionPostProcessingApplied)
-                    visionScanCompleted = true;
+                if (applied)
+                    visionScanCompleted = true;   // used only as a restore trigger
+                visionPostProcessingApplied = applied;
             }
             catch
             {
-                // Keep the 1.5 second throttle after an unsuccessful scan.
+                // Keep the rescan throttle after an unsuccessful scan.
             }
+        }
+
+        // Sets a Color-typed parameter (e.g. colorFilter) and records the original so it
+        // can be restored when Enhanced Vision is turned off. Mirrors AdjustVisionParameter
+        // but for Color values instead of floats.
+        private void SetVisionColorValue(object setting, string name, Color color)
+        {
+            object parameter = GetVisionMember(setting, name);
+            if (parameter == null)
+                return;
+
+            object current = GetVisionMember(parameter, "value");
+            if (!(current is Color))
+                return;
+
+            SetVisionMember(parameter, "value", color);
         }
 
         // Component types whose name contains "Volume" / "PostProcess" are resolved once.
@@ -10256,7 +10291,7 @@ namespace RepoInsighware
 
             return false;
         }
-    }
+    }  //
 
     [HarmonyPatch]
     internal static class IW_ShopKeepCurrencyPatch

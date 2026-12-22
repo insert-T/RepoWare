@@ -173,6 +173,7 @@ namespace RepoInsighware
             public bool DestinationInitialized;
             public bool HasLivePath;
             public bool Valid;
+            public bool Dead;          // enemy killed or fully despawned: stop drawing
             public float NextUpdate;
             public float Speed;
             public bool Heading;
@@ -626,12 +627,32 @@ namespace RepoInsighware
                 if (parent == null || !parent.gameObject.activeInHierarchy)
                     continue;
 
+                // A despawned/dead enemy keeps its NavMeshAgent at the spot where it
+                // died and keeps returning its last path, which would otherwise pin the
+                // trajectory, vision cone and attack field to that single point forever.
+                // The root object stays active, only its EnableObject is switched off, so
+                // the normal activeInHierarchy check misses it. Drop it the instant the
+                // enemy's own visuals turn off so everything cleans up at once.
+                if (parent.EnableObject == null || !parent.EnableObject.activeInHierarchy)
+                {
+                    visualPaths.Remove(parent.GetInstanceID());
+                    continue;
+                }
+
                 int key = parent.GetInstanceID();
                 VisualPathCache cache;
                 if (!visualPaths.TryGetValue(key, out cache))
                 {
                     cache = VisualCreateCache(parent, now);
                     visualPaths[key] = cache;
+                }
+
+                // Killed monsters (or any state == Despawn) are gone too: stop drawing
+                // and let the cache expire on the next purge so nothing lingers.
+                if (cache.Dead)
+                {
+                    cache.LastSeen = now;
+                    continue;
                 }
 
                 NavMeshAgent agent = cache.Agent;
@@ -1024,6 +1045,7 @@ namespace RepoInsighware
 
         private static void VisualReadEnemyState(VisualPathCache c)
         {
+            c.Dead = false;
             if (c.EnemyObj != null)
             {
                 object st = VisualGetMember2(c.EnemyObj, "CurrentState", "currentState");
@@ -1042,7 +1064,16 @@ namespace RepoInsighware
                     }
                     c.StateAggr = v;
                     c.Attacking = st.ToString().IndexOf("attack", StringComparison.OrdinalIgnoreCase) >= 0;
+                    // A fully despawned enemy must not keep its 3D visuals on screen.
+                    if (st.ToString().IndexOf("despawn", StringComparison.OrdinalIgnoreCase) >= 0)
+                        c.Dead = true;
                 }
+
+                // A killed monster (health depleted) is equally gone: hide its visuals.
+                object health = VisualGetMember(c.EnemyObj, "Health");
+                object dead = health != null ? VisualGetMember(health, "dead") : null;
+                if (dead is bool bd && bd)
+                    c.Dead = true;
             }
 
             if (c.VisionObj != null)

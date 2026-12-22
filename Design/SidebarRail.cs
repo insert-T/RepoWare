@@ -35,7 +35,7 @@ namespace RepoInsighware
         private const float SettingsInterfaceCardHeight = 276f;
 
         private const string RailPrefKey = "Insightware.UI.RailCollapsed";
-        private const string VersionLabel = "v4.8.8";
+        private const string VersionLabel = "v4.9.3";
 
         // ============================================================
         // STATE

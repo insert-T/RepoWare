@@ -16,6 +16,7 @@ using System;
 using UnityEngine;
 using Insightware.Styles;
 using RepoInsighware;
+using RepoInsighware.Design;
 using Insightware;
 using static RepoInsighware.MainController;
 
@@ -52,9 +53,16 @@ namespace RepoInsighware
         private static float wmBrandRichAlpha = -1f;
         private static float wmWidth;
         private static int wmThemeVersion = -1;
-        // Minute stamp of the baked-in clock text; the rich string is rebuilt
-        // when this changes so the watermark shows the local computer time.
-        private static int wmRichMinute = -1;
+
+        // Liquid-glass support: the host (MainController) owns a dedicated
+        // LiquidGlassBlur instance for the watermark pill and assigns it here,
+        // together with the last drawn pill bounds used to size the capture.
+        internal static LiquidGlassBlur WmGlassBlur;
+        internal static Rect WmBox;
+        // Second stamp of the baked-in clock text; the rich string is rebuilt
+        // when this changes (every second) so the watermark shows the local
+        // computer time including seconds.
+        private static int wmRichSecond = -1;
 
         // ============================================================
         // DRAW  (called from OnGUI on Repaint)
@@ -82,14 +90,15 @@ namespace RepoInsighware
             // is baked into the text colours themselves (rebuilt only when it changes).
             // The clock is baked in too: rebuild when the displayed minute rolls
             // over, so every machine shows its own local (computer) time.
-            int minuteKey = DateTime.Now.Hour * 60 + DateTime.Now.Minute;
+            int secondKey = DateTime.Now.Hour * 3600 + DateTime.Now.Minute * 60 + DateTime.Now.Second;
             if (wmBrandRich == null || Mathf.Abs(wmBrandRichAlpha - opacity) > 0.004f ||
-                wmRichMinute != minuteKey)
+                wmRichSecond != secondKey)
                 WmBuildBrandRich(opacity);
 
             float x = WatermarkX;
             float y = WatermarkY;
             Rect box = new Rect(x, y, wmWidth, WmHeight);
+            WmBox = box;
             Color previous = GUI.color;
 
             // Soft drop shadow (same pill, black, slightly larger).
@@ -97,8 +106,16 @@ namespace RepoInsighware
             UIThemeStyleRender.DrawNineSlice(
                 new Rect(x - 1f, y + 0.5f, wmWidth + 2f, WmHeight + 2f), wmBackground, 10);
 
-            // Pill body.
-            GUI.color = new Color(1f, 1f, 1f, opacity);
+            // Liquid-glass backdrop: a live, blurred crop of the scene behind the
+            // pill. When no capture is available yet (first frames / unsupported
+            // render path) DrawWindow is a no-op and the solid pill below is used.
+            if (WmGlassBlur != null)
+                WmGlassBlur.DrawWindow(box, opacity);
+
+            // Pill body. Over the glass it is drawn at reduced opacity so the
+            // frosted scene shows through; on its own it stays fully opaque.
+            bool glassOn = WmGlassBlur != null && WmGlassBlur.HasRecentCapture;
+            GUI.color = new Color(1f, 1f, 1f, opacity * (glassOn ? 0.5f : 1f));
             UIThemeStyleRender.DrawNineSlice(box, wmBackground, 10);
 
             // Product mark: same high-resolution, rounded asset used by the menu header.
@@ -181,9 +198,9 @@ namespace RepoInsighware
                 };
                 wmBrandStyle.normal.textColor = Color.white;
 
-                // Fixed placeholder: "HH:mm" is always five characters wide.
+                // Fixed placeholder: "HH:mm:ss" is always eight characters wide.
                 float textWidth = wmBrandStyle.CalcSize(
-                    new GUIContent("INSIGHTWARE  ·  00:00")).x;
+                    new GUIContent("INSIGHTWARE  ·  00:00:00")).x;
                 wmWidth = Mathf.Ceil(WmPadding + WmBadgeSize + WmTextGap + textWidth + WmTextTail);
             }
         }
@@ -202,7 +219,7 @@ namespace RepoInsighware
             for (int i = 0; i < brand.Length; i++)
             {
                 float t = brand.Length > 1 ? i / (float)(brand.Length - 1) : 0f;
-                Color c = Color.Lerp(pal.BrandFrom, pal.BrandTo, t);
+                Color c = Color.Lerp(pal.AccentDim, pal.Accent, t);
                 c.a = alpha;
                 sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(c)).Append('>')
                   .Append(brand[i]).Append("</color>");
@@ -214,13 +231,13 @@ namespace RepoInsighware
             sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(separator)).Append('>')
               .Append("  ·  ").Append("</color>");
 
-            // Local machine time; rebuilt by the caller once per minute.
+            // Local machine time with seconds; rebuilt by the caller every second.
             DateTime now = DateTime.Now;
-            wmRichMinute = now.Hour * 60 + now.Minute;
+            wmRichSecond = now.Hour * 3600 + now.Minute * 60 + now.Second;
             Color timeColor = pal.TextMuted;
             timeColor.a = alpha * 0.90f;
             sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGBA(timeColor)).Append('>')
-              .Append(now.ToString("HH:mm")).Append("</color>");
+              .Append(now.ToString("HH:mm:ss")).Append("</color>");
 
             wmBrandRich = sb.ToString();
             wmBrandRichAlpha = opacity;

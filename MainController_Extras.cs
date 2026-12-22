@@ -884,7 +884,8 @@ namespace RepoInsighware
                                     toastCorner = Mathf.Clamp(n, 0, 3);
                                 break;
                             }
-                        case "island": islandEnabled = v != "0"; break;
+                        // "island" is intentionally not loaded: it must always start
+                        // disabled (the field default) and only the in-UI toggle changes it.
                         case "island_blocks":
                             {
                                 int n;
@@ -945,7 +946,7 @@ namespace RepoInsighware
                 sb.AppendLine("toast_duration=" + toastDuration.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("toast_max=" + toastMax);
                 sb.AppendLine("toast_corner=" + toastCorner);
-                sb.AppendLine("island=" + (islandEnabled ? "1" : "0"));
+                // "island" is not persisted: it always starts disabled (field default).
                 sb.AppendLine("island_blocks=" + islandBlockMask);
                 sb.AppendLine("island_events=" + islandEventMask);
                 sb.AppendLine("island_pos=" + islandPlace.Save());

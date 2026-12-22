@@ -101,6 +101,19 @@ namespace RepoInsighware
         private bool liquidGlassWarningLogged;
         private bool ownsLiquidGlassComponent;
 
+        // Separate liquid-glass captures for the in-game Island HUD and the
+        // watermark pill, so each surface frosts its own backdrop independently
+        // of the menu window (and of each other).
+        private LiquidGlassBlur islandGlassBlur;
+        private Camera islandGlassCamera;
+        private bool ownsIslandGlass;
+        private LiquidGlassBlur watermarkGlassBlur;
+        private Camera watermarkGlassCamera;
+        private bool ownsWatermarkGlass;
+        // Corner radius of the Island pill, mirrored from IslandWindow each frame
+        // so the glass mask matches the panel's rounded corners.
+        private float islandGlassRadius = 24f;
+
         private Texture2D selfCardBackground;
         private Texture2D popupBackground;
 
@@ -1387,67 +1400,135 @@ namespace RepoInsighware
                 ReleaseLiquidGlassBlur();
                 liquidGlassRequestedAt = -1f;
                 liquidGlassWarningLogged = false;
-                return;
             }
-
-            if (liquidGlassRequestedAt < 0f)
-                liquidGlassRequestedAt = Time.unscaledTime;
-
-            Camera activeCamera = Camera.main;
-            if (activeCamera == null)
+            else
             {
-                ReleaseLiquidGlassBlur();
-                if (!liquidGlassWarningLogged && Time.unscaledTime - liquidGlassRequestedAt > 2f)
-                {
-                    liquidGlassWarningLogged = true;
-                    Debug.LogWarning("[IW] Liquid Glass blur is unavailable: no active main camera was found.");
-                }
-                return;
-            }
-
-            if (activeCamera != liquidGlassCamera)
-            {
-                if (liquidGlassCamera == null)
-                {
-                    liquidGlassWarningLogged = false;
+                if (liquidGlassRequestedAt < 0f)
                     liquidGlassRequestedAt = Time.unscaledTime;
-                }
 
-                if (liquidGlassBlur != null)
-                    liquidGlassBlur.Configure(mainWindowRect, false, 0f);
-
-                if (ownsLiquidGlassComponent && liquidGlassBlur != null)
+                Camera activeCamera = Camera.main;
+                if (activeCamera == null)
                 {
-                    if (Application.isPlaying)
-                        Destroy(liquidGlassBlur);
-                    else
-                        DestroyImmediate(liquidGlassBlur);
-                }
-
-                liquidGlassCamera = activeCamera;
-                liquidGlassBlur = activeCamera.GetComponent<LiquidGlassBlur>();
-                ownsLiquidGlassComponent = liquidGlassBlur == null;
-                if (ownsLiquidGlassComponent)
-                {
-                    try
+                    ReleaseLiquidGlassBlur();
+                    if (!liquidGlassWarningLogged && Time.unscaledTime - liquidGlassRequestedAt > 2f)
                     {
-                        liquidGlassBlur = activeCamera.gameObject.AddComponent<LiquidGlassBlur>();
+                        liquidGlassWarningLogged = true;
+                        Debug.LogWarning("[IW] Liquid Glass blur is unavailable: no active main camera was found.");
                     }
-                    catch (Exception ex)
+                }
+                else
+                {
+                    // Own a dedicated instance on the active camera. We deliberately
+                    // AddComponent a fresh one rather than GetComponent, so the menu
+                    // never reuses (and collides with) the Island/Watermark surfaces
+                    // that also attach a LiquidGlassBlur to the same main camera.
+                    if (liquidGlassCamera != activeCamera)
                     {
-                        ownsLiquidGlassComponent = false;
-                        liquidGlassBlur = null;
-                        if (!liquidGlassWarningLogged)
+                        if (liquidGlassCamera == null)
                         {
-                            liquidGlassWarningLogged = true;
-                            Debug.LogWarning("[IW] Could not attach Liquid Glass camera capture: " + ex.Message);
+                            liquidGlassWarningLogged = false;
+                            liquidGlassRequestedAt = Time.unscaledTime;
+                        }
+                        ReleaseLiquidGlassBlur();
+                        liquidGlassCamera = activeCamera;
+                        ownsLiquidGlassComponent = false;
+                        try
+                        {
+                            liquidGlassBlur = activeCamera.gameObject.AddComponent<LiquidGlassBlur>();
+                            ownsLiquidGlassComponent = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            ownsLiquidGlassComponent = false;
+                            liquidGlassBlur = null;
+                            if (!liquidGlassWarningLogged)
+                            {
+                                liquidGlassWarningLogged = true;
+                                Debug.LogWarning("[IW] Could not attach Liquid Glass camera capture: " + ex.Message);
+                            }
                         }
                     }
+
+                    if (liquidGlassBlur != null)
+                        liquidGlassBlur.Configure(mainWindowRect, true, menuOpacity);
                 }
             }
 
-            if (liquidGlassBlur != null)
-                liquidGlassBlur.Configure(mainWindowRect, true, menuOpacity);
+            // Island + Watermark liquid-glass surfaces, each on its own instance.
+            UpdateIslandGlass();
+            UpdateWatermarkGlass();
+        }
+
+        // Attach (or keep) a dedicated LiquidGlassBlur on the main camera for one
+        // surface. Returns the instance, or null if no camera / attach failed.
+        private LiquidGlassBlur EnsureGlass(ref LiquidGlassBlur blur, ref Camera cam, ref bool owns)
+        {
+            Camera active = Camera.main;
+            if (active == null)
+            {
+                ReleaseGlass(ref blur, ref cam, ref owns);
+                return null;
+            }
+            if (cam != active)
+            {
+                ReleaseGlass(ref blur, ref cam, ref owns);
+                cam = active;
+                owns = false;
+                try
+                {
+                    blur = active.gameObject.AddComponent<LiquidGlassBlur>();
+                    owns = true;
+                }
+                catch (System.Exception)
+                {
+                    blur = null;
+                    cam = null;
+                    owns = false;
+                }
+            }
+            return blur;
+        }
+
+        private void ReleaseGlass(ref LiquidGlassBlur blur, ref Camera cam, ref bool owns)
+        {
+            if (blur != null && owns)
+            {
+                if (Application.isPlaying)
+                    Destroy(blur);
+                else
+                    DestroyImmediate(blur);
+            }
+            blur = null;
+            cam = null;
+            owns = false;
+        }
+
+        private void UpdateIslandGlass()
+        {
+            if (islandVisible <= 0.004f || islandRect.width < 1f)
+            {
+                ReleaseGlass(ref islandGlassBlur, ref islandGlassCamera, ref ownsIslandGlass);
+                return;
+            }
+            LiquidGlassBlur g = EnsureGlass(ref islandGlassBlur, ref islandGlassCamera, ref ownsIslandGlass);
+            if (g != null)
+                g.Configure(islandRect, true, islandVisible, islandGlassRadius);
+        }
+
+        private void UpdateWatermarkGlass()
+        {
+            if (!showWatermark || watermarkOpacity <= 0.004f || Watermarkss.WmBox.width < 1f)
+            {
+                ReleaseGlass(ref watermarkGlassBlur, ref watermarkGlassCamera, ref ownsWatermarkGlass);
+                Watermarkss.WmGlassBlur = null;
+                return;
+            }
+            LiquidGlassBlur g = EnsureGlass(ref watermarkGlassBlur, ref watermarkGlassCamera, ref ownsWatermarkGlass);
+            if (g != null)
+            {
+                g.Configure(Watermarkss.WmBox, true, watermarkOpacity, 10f);
+                Watermarkss.WmGlassBlur = g;
+            }
         }
 
         private void ReleaseLiquidGlassBlur()

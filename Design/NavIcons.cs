@@ -34,7 +34,8 @@ namespace RepoInsighware.Design
         public const int ChevronsLeft = 16;
         public const int ChevronsRight = 17;
         public const int Visualizer = 18;
-        public const int Count = 19;
+        public const int Skull = 19;
+        public const int Count = 20;
 
         private const int TextureSize = 96;
         private const float Grid = 24f;
@@ -146,6 +147,7 @@ namespace RepoInsighware.Design
                 case ChevronsLeft: return DistChevrons(p, true);
                 case ChevronsRight: return DistChevrons(p, false);
                 case Visualizer: return DistVisualizer(p);
+                case Skull: return DistSkull(p);
                 default: return 999f;
             }
         }
@@ -419,6 +421,20 @@ namespace RepoInsighware.Design
         {
             float d = EllipseRing(p, 12f, 16.2f, 8.6f, 4.1f);
             d = Mathf.Min(d, Dot(p, 12f, 7f, 2.4f));
+            return d;
+        }
+
+        // Skull: a cranium ring, two eye sockets, a nose dot and a jaw with teeth.
+        private static float DistSkull(Vector2 p)
+        {
+            float d = Circ(p, 12f, 9f, 6.5f);                       // cranium (ring)
+            d = Mathf.Min(d, Dot(p, 9f, 9f, 1.9f));                  // left eye
+            d = Mathf.Min(d, Dot(p, 15f, 9f, 1.9f));                 // right eye
+            d = Mathf.Min(d, Dot(p, 12f, 12f, 1.1f));               // nose
+            d = Mathf.Min(d, RRect(p, 12f, 16.5f, 3.6f, 2.2f, 1.0f)); // jaw
+            d = Mathf.Min(d, Seg(p, 10.5f, 14.5f, 10.5f, 18.5f));   // teeth
+            d = Mathf.Min(d, Seg(p, 13.5f, 14.5f, 13.5f, 18.5f));
+            d = Mathf.Min(d, Seg(p, 8.6f, 16.5f, 15.4f, 16.5f));
             return d;
         }
 

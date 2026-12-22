@@ -1,1 +1,128 @@
-v4.1.2
+RepoWare — Theme sync for Watermark & Island  (v4.9.3 follow-up)
+================================================================
+
+GOAL (user): "сделай ватермарк и island под тему меню"
+Make the watermark and the Island UI follow the active menu colour scheme.
+
+--------------------------------------------------------------------------------
+1) Island.cs  —  recolor the whole Island HUD from the menu theme palette
+--------------------------------------------------------------------------------
+- Removed the 4 hard-coded static colours (IslandMuted / IslandGreen /
+  IslandAmber / IslandRed) as fixed values and replaced them with theme-derived
+  fields refreshed by IslandEnsureTheme().
+- Added:
+      private static int islandThemeVersion = -1;
+      private static void IslandEnsureTheme()
+      {
+          if (islandThemeVersion == UIThemeStyleRender.ThemeVersion) return;
+          islandThemeVersion = UIThemeStyleRender.ThemeVersion;
+          var pal = UIThemeStyleRender.Palette;
+          IslandMuted = pal.TextMuted;                 // muted text/lines
+          IslandGreen = pal.Accent;                    // "good" / hunting-safe
+          IslandAmber = Color.Lerp(pal.Accent, new Color(1f,0.72f,0.22f), 0.55f); // caution
+          IslandRed   = new Color(1f, 0.36f, 0.33f);   // danger (red stays legible)
+      }
+- DrawIsland() now calls IslandEnsureTheme() at the top, so the pill, goals,
+  ping, blocks, nearest-enemy and hunting bars recolour together with the rest
+  of the UI whenever the scheme changes (same mechanism Watermarkss uses).
+- The existing inline UIThemeStyleRender.Accent usages in Island now match
+  IslandGreen, keeping the whole panel visually consistent.
+
+--------------------------------------------------------------------------------
+2) Design/Watermark.cs  —  brand wordmark now uses the theme accent
+--------------------------------------------------------------------------------
+- Watermarkss was already fully theme-driven (Palette: WindowA/B, Keyline,
+  Accent, BrandFrom/To, TextMuted; rebuilds on ThemeVersion change).
+- The brand wordmark gradient was recoulored from the neutral white/grey
+  (BrandFrom/BrandTo) to the theme accent:
+      Color c = Color.Lerp(pal.AccentDim, pal.Accent, t);
+  so the "Insightware" brand in the watermark tints to the menu accent.
+
+NOTE: MainController.cs still declares watermarkLiveStyle / watermarkIconStyle /
+watermarkBrandStyle / watermarkRepoStyle with hard-coded Color.white, but they
+are dead styles — never referenced by any draw call (the live watermark is
+drawn entirely by Watermarkss). Left unchanged to avoid touching unused code.
+
+--------------------------------------------------------------------------------
+Verification
+--------------------------------------------------------------------------------
+- Island colour fields are only consumed inside Island.cs, all under DrawIsland()
+  (DrawIslandBlock / DrawIslandEvent / DrawIslandChip / DrawIslandPanel ...), so
+  the single IslandEnsureTheme() call covers every site.
+- No OnRenderImage / Blit dependencies introduced; change is palette-only.
+
+Files in this archive:
+  Island.cs
+  Design/Watermark.cs
+  Design/LiquidGlassBlur.cs
+  MainController.cs
+  patches.txt
+
+================================================================================
+4) Island + Watermark  —  Liquid Glass
+================================================================================
+Both surfaces now use the project's existing liquid-glass backdrop
+(Design/LiquidGlassBlur.cs: a live, blurred crop of the scene behind the panel,
+drawn underneath the tinted surface — the same technique the menu uses).
+
+Design/LiquidGlassBlur.cs
+- Added a per-instance corner radius so non-menu pills keep their own rounding.
+  - new field: float configuredRadius (defaults to WindowCornerRadius).
+  - Configure(Rect, bool, float, float cornerRadius = WindowCornerRadius) stores it.
+  - CopyWindowAndApplyRoundedMask now masks with configuredRadius instead of the
+    constant, so Island (radius 24) and the watermark (radius 10) are not cropped
+    by the menu's 11px radius.
+
+MainController.cs
+- New per-surface state: islandGlassBlur / islandGlassCamera / ownsIslandGlass and
+  watermarkGlassBlur / watermarkGlassCamera / ownsWatermarkGlass, plus
+  islandGlassRadius (mirrors the Island pill radius each frame).
+- UpdateLiquidGlassBlur(): the menu no longer reuses a capture via GetComponent
+  (that could collide with the new surfaces); it AddComponent's its own instance.
+  After the menu branch it now also drives UpdateIslandGlass() / UpdateWatermarkGlass().
+- Added EnsureGlass()/ReleaseGlass() helpers that attach/detach a dedicated
+  LiquidGlassBlur to Camera.main for one surface (never shared between surfaces).
+- UpdateIslandGlass(): configures the Island capture with islandRect + its radius
+  while the panel is visible; releases the instance when hidden.
+- UpdateWatermarkGlass(): configures the watermark capture with the pill bounds
+  (Watermarkss.WmBox) at radius 10; hands the instance to Watermarkss.WmGlassBlur
+  and releases it when the watermark is off.
+
+Design/Watermark.cs
+- internal static LiquidGlassBlur WmGlassBlur and Rect WmBox so the host can feed
+  the live capture + last pill bounds into the draw.
+- DrawProfessionalWatermark() now draws WmGlassBlur.DrawWindow(box, opacity) as the
+  frosted backdrop, then the pill body at 0.5x opacity over the glass (full opacity
+  when no capture is available yet, so it degrades gracefully). box is stored to WmBox.
+- Added using RepoInsighware.Design; so LiquidGlassBlur resolves.
+
+Island.cs
+- IslandWindow() draws islandGlassBlur.DrawWindow(pill, islandVisible) as the very
+  first layer (under the shadow/edge/tint), and records islandGlassRadius = radius.
+- The base dark fill is reduced from full to 0.45x islandVisible so the frosted
+  scene reads through while text stays legible.
+
+Notes
+- Each surface has its OWN LiquidGlassBlur instance on Camera.main; Unity chains
+  the multiple OnRenderImage callbacks (each does a Blit, so the displayed image is
+  unchanged and every capture sees the real frame). Cost is one extra blit + a
+  quarter-res readback per active surface — only while Island/watermark are visible.
+- Behaviour matches the menu: no capture on the first frames / unsupported render
+  paths -> DrawWindow is a no-op and the normal translucent surface is shown.
+
+
+================================================================================
+3) Design/Watermark.cs  —  clock now shows seconds
+================================================================================
+- The baked-in clock text was "HH:mm" (rebuilt once per minute). It now shows
+  local computer time WITH seconds:
+      now.ToString("HH:mm:ss")
+- Rebuild trigger changed from a per-minute key to a per-second key:
+      int secondKey = DateTime.Now.Hour*3600 + DateTime.Now.Minute*60 + DateTime.Now.Second;
+      ... wmRichSecond != secondKey  ->  WmBuildBrandRich(opacity);
+  (field renamed wmRichMinute -> wmRichSecond; internal stamp updated the same way).
+- Pill width placeholder widened from "00:00" to "00:00:00" so the longer
+  HH:mm:ss string is never clipped by the rounded background.
+
+Result: the watermark ticking clock updates every second and reads e.g. 20:48:59.
+

@@ -34,6 +34,9 @@ namespace RepoInsighware.Design
         private int lastCaptureFrame = -1000;
         private float lastImageEffectTime = -1000f;
         private bool captureFailureLogged;
+        // Corner radius used when masking the captured backdrop to the window.
+        // Surfaces with a different pill radius (Island, watermark) override it.
+        private float configuredRadius = WindowCornerRadius;
 
         internal bool HasRecentCapture
         {
@@ -45,11 +48,12 @@ namespace RepoInsighware.Design
             }
         }
 
-        internal void Configure(Rect rect, bool isRequested, float opacity)
+        internal void Configure(Rect rect, bool isRequested, float opacity, float cornerRadius = WindowCornerRadius)
         {
             windowRect = rect;
             requested = isRequested;
             requestedOpacity = Mathf.Clamp01(opacity);
+            configuredRadius = cornerRadius;
         }
 
         /// <summary>Draw only inside the window callback, before any content.</summary>
@@ -225,7 +229,7 @@ namespace RepoInsighware.Design
 
                     float guiX = windowRect.x + (x + 0.5f) / Mathf.Max(0.001f, scaleX);
                     float coverage = RoundedRectCoverage(
-                        guiX, guiY, windowRect, WindowCornerRadius);
+                        guiX, guiY, windowRect, configuredRadius);
                     color.a = (byte)Mathf.RoundToInt(Mathf.Clamp01(opacity * coverage) * 255f);
                     windowPixels[y * targetWidth + x] = color;
                 }

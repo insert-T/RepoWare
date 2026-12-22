@@ -43,12 +43,13 @@ namespace RepoInsighware
         private const int IslandEventMonster = 0;
         private const int IslandEventGoal = 1;
         private const int IslandEventHealth = 2;
+        private const int IslandEventKilled = 3;   // a monster was just killed (skull)
 
         private static readonly string[] IslandEventNames = { "Monsters", "Goal reached", "Low health" };
 
-        private bool islandEnabled = true;
+        private bool islandEnabled = false;   // off by default; enable it from the Island settings
         private int islandBlockMask = 1 << IslandLogo | 1 << IslandGoal | 1 << IslandCart | 1 << IslandTime;
-        private int islandEventMask = 1 << IslandEventMonster | 1 << IslandEventGoal | 1 << IslandEventHealth;
+        private int islandEventMask = 1 << IslandEventMonster | 1 << IslandEventGoal | 1 << IslandEventHealth | 1 << IslandEventKilled;
 
         private readonly OverlayPlacement islandPlace =
             new OverlayPlacement(12f, OverlayPlacement.Middle, OverlayPlacement.Start);
@@ -122,6 +123,11 @@ namespace RepoInsighware
         private readonly Dictionary<int, float> islandMonsterAlerts = new Dictionary<int, float>();
         private IslandEvent islandEvent;
 
+        // Per-enemy kill detection: remembers which spawned enemies were alive last
+        // frame so a death transition can fire the skull announcement exactly once.
+        private static readonly HashSet<int> islandKilledSeen = new HashSet<int>();
+        private readonly Dictionary<int, bool> islandEnemyWasAlive = new Dictionary<int, bool>();
+
         private bool islandSettingsOpen;
         private bool islandReady;               // styles exist and the blocks were measured
         private bool islandHover;
@@ -163,10 +169,27 @@ namespace RepoInsighware
         private GUIStyle islandCenterStyle;
         private GUI.WindowFunction islandWindow;
 
-        private static readonly Color IslandMuted = new Color(0.62f, 0.63f, 0.68f, 1f);
-        private static readonly Color IslandGreen = new Color(0.40f, 0.86f, 0.53f, 1f);
-        private static readonly Color IslandAmber = new Color(1.00f, 0.74f, 0.30f, 1f);
-        private static readonly Color IslandRed = new Color(1.00f, 0.38f, 0.35f, 1f);
+        // Island colours are derived from the active menu theme (UIThemeStyleRender)
+        // so the pill, text and status tints recolour together with the rest of the UI.
+        private static int islandThemeVersion = -1;
+        private static Color IslandMuted = new Color(0.62f, 0.63f, 0.68f, 1f);
+        private static Color IslandGreen = new Color(0.40f, 0.86f, 0.53f, 1f);
+        private static Color IslandAmber = new Color(1.00f, 0.74f, 0.30f, 1f);
+        private static Color IslandRed = new Color(1.00f, 0.38f, 0.35f, 1f);
+
+        private static void IslandEnsureTheme()
+        {
+            if (islandThemeVersion == UIThemeStyleRender.ThemeVersion)
+                return;
+            islandThemeVersion = UIThemeStyleRender.ThemeVersion;
+
+            UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
+            IslandMuted = pal.TextMuted;
+            // Status tints harmonised with the selected scheme's accent.
+            IslandGreen = pal.Accent;
+            IslandAmber = Color.Lerp(pal.Accent, new Color(1f, 0.72f, 0.22f), 0.55f);
+            IslandRed = new Color(1f, 0.36f, 0.33f);
+        }
 
         private bool IslandActive => islandEnabled && RuntimeLicenseAuthorized;
 
@@ -203,6 +226,7 @@ namespace RepoInsighware
 
                 UpdateIslandValues(dt);
                 UpdateIslandEvent(dt);
+                UpdateIslandMonsterDeaths();
             }
             else
             {
@@ -625,6 +649,90 @@ namespace RepoInsighware
 
         private IslandEvent islandShownEvent;   // kept so the text can fade out
 
+        // ============================================================
+        // KILL ANNOUNCEMENT
+        // ============================================================
+
+        // Island notification shown the moment a monster dies: a red pill with a skull.
+        // Public so the rest of the mod can call it directly (e.g. from a kill action).
+        public void IslandAnnounceMonsterKilled(EnemyParent parent)
+        {
+            if (!IslandActive)
+                return;
+            if ((islandEventMask & (1 << IslandEventKilled)) == 0)
+                return;
+
+            string name = "Monster";
+            if (parent != null)
+            {
+                try
+                {
+                    string raw = ReadMemberObject(parent, "enemyName") as string;
+                    if (!string.IsNullOrEmpty(raw))
+                        name = CleanMonsterName(raw);
+                    else if (!string.IsNullOrEmpty(parent.name))
+                        name = CleanMonsterName(parent.name);
+                }
+                catch { }
+            }
+
+            PushIslandEvent(new IslandEvent
+            {
+                Kind = IslandEventKilled,
+                Priority = 3,
+                Title = "Monster killed",
+                Text = name,
+                Color = new Color(1f, 0.30f, 0.30f),
+                Duration = 3.5f
+            });
+        }
+
+        // Watches the live enemies every frame and announces a kill the instant one
+        // transitions from alive to dead (health.dead flips to true). Runs only while
+        // the Island is active, so it costs nothing otherwise.
+        private void UpdateIslandMonsterDeaths()
+        {
+            EnemyDirector director = EnemyDirector.instance;
+            if (director == null || director.enemiesSpawned == null)
+                return;
+
+            islandKilledSeen.Clear();
+            foreach (EnemyParent parent in director.enemiesSpawned)
+            {
+                if (parent == null)
+                    continue;
+
+                int id = parent.GetInstanceID();
+                islandKilledSeen.Add(id);
+
+                // Only a real kill matters: the game flips health.dead when the enemy
+                // dies, so a plain despawn (object switched off, not killed) is ignored.
+                bool dead = false;
+                Enemy enemy = GetEnemyFromParent(parent);
+                object health = enemy != null ? ReadMemberObject(enemy, "Health") : null;
+                object deadObj = health != null ? ReadMemberObject(health, "dead") : null;
+                if (deadObj is bool d)
+                    dead = d;
+
+                islandEnemyWasAlive.TryGetValue(id, out bool wasAlive);
+                if (dead)
+                {
+                    if (wasAlive)
+                        IslandAnnounceMonsterKilled(parent);
+                    islandEnemyWasAlive[id] = false;   // dead now, don't re-announce
+                }
+                else
+                {
+                    islandEnemyWasAlive[id] = true;     // alive this frame
+                }
+            }
+
+            // Free the slots of enemies that left the level so they can be re-detected.
+            foreach (int id in new List<int>(islandEnemyWasAlive.Keys))
+                if (!islandKilledSeen.Contains(id))
+                    islandEnemyWasAlive.Remove(id);
+        }
+
         private float islandEventWidth = 240f;
         private readonly GUIContent islandContent = new GUIContent();
 
@@ -634,6 +742,8 @@ namespace RepoInsighware
 
         private void DrawIsland()
         {
+            IslandEnsureTheme();
+
             if (!IslandActive && islandVisible <= 0.004f)
                 return;
 
@@ -688,6 +798,12 @@ namespace RepoInsighware
 
             Color previous = GUI.color;
             float radius = Mathf.Min(pill.height * 0.5f, IslandMaxRadius);
+            islandGlassRadius = radius;
+
+            // Liquid-glass backdrop: a live, blurred crop of the scene behind the
+            // panel. DrawWindow is a no-op until a capture is available.
+            if (islandGlassBlur != null)
+                islandGlassBlur.DrawWindow(pill, islandVisible);
 
             FillRounded(Inflate(pill, 4f, 1f), radius + 4f, new Color(0f, 0f, 0f, 0.10f * islandVisible));
             FillRounded(Inflate(pill, 2f, 1f), radius + 2f, new Color(0f, 0f, 0f, 0.20f * islandVisible));
@@ -696,7 +812,9 @@ namespace RepoInsighware
             Color edge = Color.Lerp(Color.white, UIThemeStyleRender.Accent, islandLift);
             edge.a = (0.13f + 0.14f * islandEditGlow + 0.30f * islandLift) * islandVisible;
             FillRounded(Inflate(pill, 1f, 0f), radius + 1f, edge);
-            FillRounded(pill, radius, new Color(0.012f, 0.012f, 0.016f, islandVisible));
+            // Reduced dark tint over the glass so the frosted scene reads through
+            // while keeping text legible.
+            FillRounded(pill, radius, new Color(0.012f, 0.012f, 0.016f, 0.45f * islandVisible));
 
             // Taken before BeginGroup, which shifts Event.mousePosition.
             Vector2 mouse = e.mousePosition - pill.position;
@@ -856,6 +974,7 @@ namespace RepoInsighware
             NavIcons.Draw(new Rect(19f, middle - 10f, 20f, 20f),
                 item.Kind == IslandEventMonster ? NavIcons.Enemies
                 : item.Kind == IslandEventGoal ? NavIcons.Collectors
+                : item.Kind == IslandEventKilled ? NavIcons.Skull
                 : NavIcons.Self);
 
             GUI.color = new Color(1f, 1f, 1f, alpha);
