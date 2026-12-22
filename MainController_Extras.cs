@@ -500,6 +500,7 @@ namespace RepoInsighware
             AddFav("valuablenodmg", "Invulnerable", () => valuableNoDamage, v => valuableNoDamage = v);
             AddFav("freeshop", "Free Shop (all items are free)", () => freeShop, v => freeShop = v);
             AddFav("buynofunds", "Buy Without Funds (keep current balance)", () => shopBuyWithoutFunds, v => shopBuyWithoutFunds = v);
+            AddFav("fasttokenspend", "Fast Token Spend (skip machine cooldown)", () => fastTokenSpend, v => fastTokenSpend = v);
 
             // Noclip goes through SetNoclipEnabled; its label contains the (rebindable) hotkey.
             AddFav("noclip", NoclipToggleLabel, () => noclipEnabled, v => SetNoclipEnabled(v));

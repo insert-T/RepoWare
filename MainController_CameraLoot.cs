@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Insightware.Styles;
+using Photon.Pun;
 using RepoInsighware.Design;
 using System;
 using System.Collections;
@@ -9,8 +10,8 @@ using UnityEngine;
 
 namespace RepoInsighware
 {
-    // Patch 4.6.7: Max All, dead head ESP, third person / free camera,
-    // loot totals, exact money and quota loot teleport.
+    // Patch 4.6.8: Max All, dead head ESP, third person / free camera,
+    // loot totals, exact money and quota loot spawning.
     public partial class MainController
     {
         // Reads a game field of any visibility; returns the fallback when it does not exist.
@@ -372,7 +373,8 @@ namespace RepoInsighware
         private long lootCartValue;
         private int lootCartCount;
         private string setMoneyInput = "100";
-        private bool quotaTeleportRunning;
+        private bool quotaSpawnRunning;
+        private Value quotaValuePreset;
 
         // Current dollar value of one valuable.
         private static float LootValue(ValuableObject valuable)
@@ -448,53 +450,71 @@ namespace RepoInsighware
             return goal > 0;
         }
 
-        // Picks a small set of valuables that covers the needed amount with little excess.
-        private static List<ValuableObject> PickLootForQuota(List<ValuableObject> candidates, float need)
+        // Small / tiny valuable prefabs available to spawn, taken from the level's
+        // valuable presets. Small items always fit inside the extraction acceptance frame.
+        private static List<PrefabRef> GetSmallValuablePrefabs()
         {
-            candidates.Sort((a, b) => LootValue(b).CompareTo(LootValue(a)));
-            List<ValuableObject> picked = new List<ValuableObject>();
-            float left = need;
+            List<PrefabRef> result = new List<PrefabRef>();
 
-            while (left > 0f && candidates.Count > 0)
+            LevelValuables[] presets = Resources.FindObjectsOfTypeAll<LevelValuables>();
+            if (presets != null)
             {
-                // Finish with the cheapest item that covers the rest, otherwise take the most expensive.
-                int index = candidates.FindLastIndex(v => LootValue(v) >= left);
-                if (index < 0)
-                    index = 0;
-
-                ValuableObject choice = candidates[index];
-                candidates.RemoveAt(index);
-                picked.Add(choice);
-                left -= LootValue(choice);
-            }
-
-            // Drop any item the quota does not actually need.
-            for (int i = picked.Count - 1; i >= 0; i--)
-            {
-                if (left + LootValue(picked[i]) <= 0f)
+                foreach (LevelValuables preset in presets)
                 {
-                    left += LootValue(picked[i]);
-                    picked.RemoveAt(i);
+                    if (preset == null)
+                        continue;
+
+                    if (preset.small != null)
+                        result.AddRange(preset.small);
+                    if (preset.tiny != null)
+                        result.AddRange(preset.tiny);
                 }
             }
 
-            return picked;
+            // Fall back to the director's own spawn pools if the level presets were empty.
+            if (result.Count == 0)
+            {
+                ValuableDirector director = ValuableDirector.instance;
+                if (director != null)
+                {
+                    List<PrefabRef> small = ReadGame<List<PrefabRef>>(director, "smallValuables");
+                    List<PrefabRef> tiny = ReadGame<List<PrefabRef>>(director, "tinyValuables");
+                    if (small != null) result.AddRange(small);
+                    if (tiny != null) result.AddRange(tiny);
+                }
+            }
+
+            result.RemoveAll(p => p == null || !p.IsValid());
+            return result;
         }
 
-        // Host only: moves just enough loot onto the active extraction point to meet its quota.
-        private void TeleportQuotaLoot()
+        // A shared high-value preset so spawned items are worth enough to be accepted.
+        private Value GetQuotaValuePreset(int value)
+        {
+            if (quotaValuePreset == null)
+                quotaValuePreset = ScriptableObject.CreateInstance<Value>();
+
+            quotaValuePreset.valueMin = value;
+            quotaValuePreset.valueMax = value;
+            return quotaValuePreset;
+        }
+
+        // Host only: spawns small, high-value valuables on the active extraction point
+        // until its quota is covered. Replaces the old teleport, which could leave items
+        // behind or have them destroyed in the acceptance frame.
+        private void SpawnQuotaLoot()
         {
             RefreshHostState(true);
             if (!cachedHostOrSolo)
             {
-                featureStatus = "Loot teleport is available only in host or solo mode.";
+                featureStatus = "Quota loot spawning is available only in host or solo mode.";
                 return;
             }
 
-            if (quotaTeleportRunning)
+            if (quotaSpawnRunning)
                 return;
 
-            if (!TryGetActiveQuota(out ExtractionPoint point, out int goal, out int placed, out HashSet<GameObject> inside))
+            if (!TryGetActiveQuota(out ExtractionPoint point, out int goal, out int placed, out _))
             {
                 featureStatus = "No active extraction point. Activate one first.";
                 return;
@@ -507,91 +527,95 @@ namespace RepoInsighware
                 return;
             }
 
-            ValuableDirector director = ValuableDirector.instance;
-            if (director == null || director.valuableList == null)
+            List<PrefabRef> prefabs = GetSmallValuablePrefabs();
+            if (prefabs.Count == 0)
             {
-                featureStatus = "No valuables on this level.";
+                featureStatus = "No small valuables available to spawn on this level.";
                 return;
             }
 
-            List<ValuableObject> candidates = new List<ValuableObject>();
-            foreach (ValuableObject valuable in director.valuableList)
-            {
-                if (valuable == null || !valuable.gameObject.activeInHierarchy || inside.Contains(valuable.gameObject))
-                    continue;
+            // A few generous items so the quota is always met, with a little headroom.
+            int perItem = Mathf.Max(1000, need / 8 + 250);
+            int items = Mathf.Clamp(Mathf.CeilToInt((float)need / perItem), 1, 40);
+            int valuePer = Mathf.CeilToInt((float)need / items) + 200;
 
-                PhysGrabObject body = valuable.GetComponent<PhysGrabObject>();
-                if (body == null || ReadGame(body, "grabbed", false) || LootValue(valuable) <= 0f)
-                    continue;
+            Transform platform = ReadGame<Transform>(point, "platform");
+            if (platform == null)
+                platform = point.transform;
 
-                candidates.Add(valuable);
-            }
-
-            List<ValuableObject> picked = PickLootForQuota(candidates, need);
-            if (picked.Count == 0)
-            {
-                featureStatus = "No free valuables to teleport.";
-                return;
-            }
-
-            float total = 0f;
-            foreach (ValuableObject valuable in picked)
-                total += LootValue(valuable);
-
-            quotaTeleportRunning = true;
-            StartCoroutine(TeleportLootRoutine(point, picked));
-            featureStatus = "Teleporting " + picked.Count + " items ($" + (int)total + ") for $" + need + " missing." +
-                (total < need ? " Not enough loot for the full quota." : "");
+            quotaSpawnRunning = true;
+            StartCoroutine(SpawnQuotaRoutine(platform, prefabs, items, valuePer));
+            featureStatus = "Spawning " + items + " high-value items for the $" + need + " quota.";
         }
 
-        // Drops the items one by one so they do not spawn inside each other and break.
-        private IEnumerator TeleportLootRoutine(ExtractionPoint point, List<ValuableObject> picked)
+        // Spawns the items one by one on the platform so they do not overlap and break.
+        private IEnumerator SpawnQuotaRoutine(
+            Transform platform, List<PrefabRef> prefabs, int items, int valuePer)
         {
-            WaitForSeconds pause = new WaitForSeconds(0.45f);
-            List<object> shielded = new List<object>();
+            WaitForSeconds pause = new WaitForSeconds(0.18f);
+            Value preset = GetQuotaValuePreset(valuePer);
+            int spawned = 0;
 
-            for (int i = 0; i < picked.Count; i++)
+            for (int i = 0; i < items; i++)
             {
-                if (point == null)
-                    break;
-
-                ValuableObject valuable = picked[i];
-                if (valuable == null)
+                PrefabRef prefab = prefabs[i % prefabs.Count];
+                if (prefab == null || !prefab.IsValid())
                     continue;
 
-                PhysGrabObject body = valuable.GetComponent<PhysGrabObject>();
-                if (body == null)
-                    continue;
+                int ring = i / 4;
+                float angle = (i % 4) * (Mathf.PI * 0.5f);
+                Vector3 flat = new Vector3(
+                    Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * (0.45f + ring * 0.15f);
+                Vector3 position = platform.position + flat + Vector3.up * (0.35f + ring * 0.25f);
 
-                // Temporary protection against damage from the landing.
-                object detector = body.GetComponent<PhysGrabObjectImpactDetector>();
-                if (detector != null && !ReadGame(detector, "destroyDisable", false))
+                GameObject obj = null;
+                try
                 {
-                    WriteGame(detector, "destroyDisable", true);
-                    shielded.Add(detector);
+                    if (SemiFunc.IsMultiplayer())
+                        obj = PhotonNetwork.InstantiateRoomObject(
+                            prefab.ResourcePath, position, Quaternion.identity, 0, null);
+                    else
+                        obj = prefab.Prefab != null
+                            ? UnityEngine.Object.Instantiate(prefab.Prefab, position, Quaternion.identity)
+                            : null;
                 }
-                WriteGame(detector, "impactDisabledTimer", 3f);
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[IW] Quota spawn: " + ex.Message);
+                    continue;
+                }
 
-                Transform platform = ReadGame<Transform>(point, "platform");
-                if (platform == null)
-                    platform = point.transform;
+                if (obj == null)
+                    continue;
 
-                Vector3 offset = platform.right * ((i % 3 - 1) * 0.6f) + platform.forward * ((i / 3 % 3 - 1) * 0.6f);
-                try { body.Teleport(platform.position + offset + Vector3.up * 1.2f, body.transform.rotation); }
-                catch (Exception ex) { Debug.LogWarning("[IW] Loot teleport: " + ex.Message); }
+                ValuableObject valuable = obj.GetComponent<ValuableObject>();
+                if (valuable != null)
+                {
+                    // Let the game's own spawn logic use our high preset, and also
+                    // re-assert the value after it settles so the item is accepted.
+                    valuable.valuePreset = preset;
+                    StartCoroutine(SetQuotaValueRoutine(valuable, valuePer));
+                }
 
+                spawned++;
                 yield return pause;
             }
 
-            yield return new WaitForSeconds(3f);
+            quotaSpawnRunning = false;
+            featureStatus = "Spawned " + spawned + " high-value items on the extraction point.";
+        }
 
-            foreach (object detector in shielded)
-            {
-                if (detector is UnityEngine.Object o && o != null)
-                    WriteGame(detector, "destroyDisable", false);
-            }
-
-            quotaTeleportRunning = false;
+        // The game assigns a value on spawn; override it once that settles so the item
+        // is always accepted, then re-assert in case the game re-runs its own setter.
+        private IEnumerator SetQuotaValueRoutine(ValuableObject valuable, int value)
+        {
+            yield return new WaitForSeconds(0.7f);
+            WriteGame(valuable, "dollarValueCurrent", (float)value);
+            WriteGame(valuable, "dollarValueOriginal", (float)value);
+            WriteGame(valuable, "dollarValueSet", true);
+            yield return new WaitForSeconds(0.7f);
+            WriteGame(valuable, "dollarValueCurrent", (float)value);
+            WriteGame(valuable, "dollarValueOriginal", (float)value);
         }
 
         // Host only: sets the run currency to the exact number typed by the user.
@@ -645,15 +669,7 @@ namespace RepoInsighware
                     : "Extraction: no active point",
                 bodyStyle);
 
-            if (DrawActionButton(new Rect(x, card.y + 98f, width, 26f),
-                quotaTeleportRunning ? "Teleporting..." : "Teleport Quota Loot To Extraction",
-                UIThemeStyleRender.Accent))
-            {
-                TeleportQuotaLoot();
-            }
-
-            DrawRestrictionNote(new Rect(x, card.y + 130f, width, 12f),
-                "Host / solo only. Moves only as much loot as the quota still needs.");
+            // The quota loot action moved to the Collectors tab (Spawn Loot For Quota).
         }
     }
 }

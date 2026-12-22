@@ -64,7 +64,7 @@ namespace RepoInsighware
         // ============================================================
 
         // 178 before; +44 for the "Attention Cones" toggle + description row.
-        private const float EspWorldVisualCardHeight = 222f;
+        private const float EspWorldVisualCardHeight = 292f;
 
         // --- noise ---
         private const float VisualNoiseLifetime = 2.4f;      // seconds a noise stays visible
@@ -119,6 +119,8 @@ namespace RepoInsighware
         private static bool visualEnemyTrajectory;
         private static bool visualShowEta;
         private static bool visualAttentionCones;
+        private static bool visualAttackFields;
+        private static float visualAttackFieldRadius = 3.2f;
         private static float visualTrajectoryRange = 80f;
 
         private struct VisualNoiseEvent
@@ -185,6 +187,11 @@ namespace RepoInsighware
             public float StateAggr;
             public float Aggr;
 
+            // Attack field: true while the monster is in an attack state;
+            // AttackMorph smoothly interpolates sphere <-> attack-zone grid.
+            public bool Attacking;
+            public float AttackMorph;
+
             // Attention data (reflection with fall-backs).
             public object EnemyObj;
             public object VisionObj;
@@ -214,6 +221,10 @@ namespace RepoInsighware
             public float VisionRange;
             public float VisionHalf;
             public float HearRadius;
+
+            // attack field
+            public bool Attacking;
+            public float Morph;
 
             // filled by VisualProjectPaths
             public int PathCount;
@@ -330,8 +341,19 @@ namespace RepoInsighware
                 "Vision cone + hearing zone per monster. Colour = aggression.");
             cy += 21f;
 
+            DrawToggle(new Rect(x, cy, w, 20f), "Attack Field Grid (3D)", ref visualAttackFields);
+            cy += 22f;
+
+            DrawCardDescription(new Rect(x, cy, w, 16f),
+                "Subtle red 3D grid sphere per monster; reforms into the attack zone while it strikes.");
+            cy += 21f;
+
             DrawSlider(new Rect(x, cy, w, 24f), 0f, "Range",
                 ref visualTrajectoryRange, 20f, 200f, "0m");
+            cy += 26f;
+
+            DrawSlider(new Rect(x, cy, w, 24f), 0f, "Field Radius",
+                ref visualAttackFieldRadius, 1.5f, 6f, "0.0m");
         }
 
         // ============================================================
@@ -340,7 +362,8 @@ namespace RepoInsighware
 
         private void DrawVisualWorldOverlay()
         {
-            bool enemyFeatures = visualEnemyTrajectory || visualShowEta || visualAttentionCones;
+            bool enemyFeatures = visualEnemyTrajectory || visualShowEta || visualAttentionCones ||
+                visualAttackFields;
             if (!visualNoiseIndicator && !enemyFeatures)
                 return;
 
@@ -407,6 +430,9 @@ namespace RepoInsighware
 
             if (visualEnemyTrajectory)
                 VisualEmitPaths(layer);
+
+            if (visualAttackFields)
+                VisualEmitAttackFields(layer);
         }
 
         // ============================================================
@@ -439,7 +465,8 @@ namespace RepoInsighware
                 VisualGatherNoiseSpheres();
             }
 
-            if (visualEnemyTrajectory || visualShowEta || visualAttentionCones)
+            if (visualEnemyTrajectory || visualShowEta || visualAttentionCones ||
+                visualAttackFields)
             {
                 VisualGatherEnemies();
                 VisualProjectPaths();
@@ -680,13 +707,18 @@ namespace RepoInsighware
                 }
                 cache.Aggr = Mathf.MoveTowards(cache.Aggr, target, dt * 2.2f);
 
+                // Attack-field morph: smoothly reform the grid sphere into the
+                // attack-zone grid while the monster is in an attack state.
+                cache.AttackMorph = Mathf.MoveTowards(
+                    cache.AttackMorph, cache.Attacking ? 1f : 0f, dt * 3.2f);
+
                 Color color = VisualAggressionColor(cache.Aggr);
                 float dist = Mathf.Sqrt(sqr);
                 float alpha = 1f - 0.5f * Mathf.Clamp01(dist / range);
 
-                // ---- facing / eye (only needed for cones) ----
+                // ---- facing / eye (needed for cones and attack fields) ----
                 Vector3 eye = enemyPos + Vector3.up * VisualEyeHeight;
-                if (visualAttentionCones)
+                if (visualAttentionCones || visualAttackFields)
                 {
                     Transform vt = cache.VisionTransform;
                     Vector3 fwd;
@@ -715,7 +747,7 @@ namespace RepoInsighware
 
                 bool geomPath = visualEnemyTrajectory && cache.SmoothCount >= 2 &&
                     (hasPath || cache.DestinationAlpha > 0.01f);
-                if (geomPath || visualAttentionCones)
+                if (geomPath || visualAttentionCones || visualAttackFields)
                 {
                     VisualEnemyDraw d = new VisualEnemyDraw();
                     d.Cache = cache;
@@ -728,6 +760,8 @@ namespace RepoInsighware
                     d.Alpha = alpha;
                     d.DestinationAlpha = cache.DestinationAlpha;
                     d.Aggr = cache.Aggr;
+                    d.Attacking = cache.Attacking;
+                    d.Morph = cache.AttackMorph;
                     d.Eye = eye;
                     d.Facing = cache.Facing.sqrMagnitude > 0.01f ? cache.Facing.normalized : Vector3.forward;
                     d.VisionRange = cache.VisionRange;
@@ -1007,6 +1041,7 @@ namespace RepoInsighware
                             visualStateAggr[code] = v;
                     }
                     c.StateAggr = v;
+                    c.Attacking = st.ToString().IndexOf("attack", StringComparison.OrdinalIgnoreCase) >= 0;
                 }
             }
 
@@ -1421,6 +1456,113 @@ namespace RepoInsighware
                     if (VisualToScreen(sp.Center, out sc, out depth))
                         VisualDiamond(sc, Mathf.Clamp(VisualPx(0.09f, depth), 2.6f, 6f),
                             VisualWithAlpha(Color.white, 0.9f * sp.Fade));
+                }
+            }
+        }
+
+        // ============================================================
+        // ATTACK FIELD GRID  --  a barely-visible transparent red grid
+        // sphere around each monster that smoothly reforms into the
+        // attack-zone grid while the monster attacks (fully 3D).
+        // ============================================================
+
+        private void VisualEmitAttackFields(VisualLayer layer)
+        {
+            // The grid is line work only: no translucent fill pass.
+            if (layer == VisualLayer.Fill)
+                return;
+
+            bool glow = layer == VisualLayer.Glow;
+            float lw = glow ? 2.4f : 0.85f;
+            // The glow pass is a wide halo: same colour at a fraction of the alpha.
+            float layerA = glow ? 0.35f : 1f;
+
+            for (int n = 0; n < visualEnemyCount; n++)
+            {
+                VisualEnemyDraw d = visualEnemies[n];
+                float morph = Mathf.Clamp01(d.Morph);
+
+                // Idle: barely visible. Attacking: slightly more visible.
+                float baseA = Mathf.Lerp(0.115f, 0.30f, morph) * d.Alpha * layerA;
+                if (baseA < 0.004f)
+                    continue;
+
+                Color col = Color.Lerp(
+                    new Color(1f, 0.28f, 0.24f),
+                    new Color(1f, 0.16f, 0.12f),
+                    morph);
+
+                Vector3 center = d.Position + Vector3.up * 0.9f;
+                float radius = visualAttackFieldRadius;
+
+                // ---------------- grid sphere (fades out while attacking) --
+                float sphereA = baseA * (1f - morph);
+                if (sphereA > 0.004f)
+                {
+                    float rs = radius * (1f - 0.22f * morph);
+                    Color cs = VisualWithAlpha(col, sphereA);
+
+                    // three meridian great-circles
+                    for (int k = 0; k < 3; k++)
+                    {
+                        float ang = k * Mathf.PI / 3f;
+                        Vector3 axis = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                        VisualArc3D(center, axis, Vector3.up, rs,
+                            0f, Mathf.PI * 2f, lw, cs);
+                    }
+
+                    // parallels: two latitude rings + an emphasised equator
+                    for (int k = -1; k <= 1; k++)
+                    {
+                        float lat = k * 38f * Mathf.Deg2Rad;
+                        float rr = rs * Mathf.Cos(lat);
+                        Vector3 pc = center + Vector3.up * (rs * Mathf.Sin(lat));
+                        VisualArc3D(pc, Vector3.right, Vector3.forward, rr,
+                            0f, Mathf.PI * 2f, lw * (k == 0 ? 1.3f : 1f), cs);
+                    }
+                }
+
+                // ------------- attack-zone grid (fades in while attacking) --
+                float coneA = baseA * morph;
+                if (coneA > 0.004f)
+                {
+                    Vector3 fwd = d.Facing.sqrMagnitude > 0.01f ? d.Facing : Vector3.forward;
+                    fwd.y = 0f;
+                    if (fwd.sqrMagnitude < 0.0001f)
+                        fwd = Vector3.forward;
+                    fwd.Normalize();
+
+                    Vector3 up = Vector3.up;
+                    Vector3 side = Vector3.Cross(up, fwd).normalized;
+                    if (side.sqrMagnitude < 0.0001f)
+                        side = Vector3.right;
+
+                    Vector3 apex = d.Position + Vector3.up * 0.55f;
+                    float len = radius * 1.15f;
+                    const float halfAngle = 32f * Mathf.Deg2Rad;
+
+                    Color cc = VisualWithAlpha(col, coneA);
+
+                    // cross rings of the zone cone (rim emphasised)
+                    for (int k = 1; k <= 3; k++)
+                    {
+                        float t = k / 3f;
+                        float rr = Mathf.Tan(halfAngle) * len * t;
+                        Vector3 rc = apex + fwd * (len * t);
+                        VisualArc3D(rc, side, up, rr,
+                            0f, Mathf.PI * 2f, lw * (k == 3 ? 1.35f : 1f), cc);
+                    }
+
+                    // four ribs from apex to the rim
+                    float rimR = Mathf.Tan(halfAngle) * len;
+                    Vector3 rimC = apex + fwd * len;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float ang = k * Mathf.PI * 0.5f + Mathf.PI * 0.25f;
+                        Vector3 rim = rimC +
+                            (side * Mathf.Cos(ang) + up * Mathf.Sin(ang)) * rimR;
+                        VisualSegment(apex, rim, lw, cc);
+                    }
                 }
             }
         }

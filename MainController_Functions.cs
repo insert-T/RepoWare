@@ -303,6 +303,7 @@ namespace RepoInsighware
         private void ApplyContinuousFeatures()
         {
             EnemyNoAggroTick();
+            TeamAssistTick();
 
             if (localPlayer == null)
                 return;
@@ -2338,8 +2339,18 @@ namespace RepoInsighware
 
             if (autoDiscoverExtractionPoints || autoCompleteExtractionPoints)
             {
-                featureStatus = "Processing collection points. Found: " +
-                    discoveredExtractionPoints.Count + ".";
+                // Report only when the discovered count changes. On steady state update
+                // the status line directly (no toast) so it does not re-toast every pass.
+                int found = discoveredExtractionPoints.Count;
+                if (found != lastExtractionPointCount)
+                {
+                    lastExtractionPointCount = found;
+                    featureStatus = "Collection points found: " + found + ".";
+                }
+                else
+                {
+                    featureStatusValue = "Collection points found: " + found + ".";
+                }
             }
         }
 
@@ -2535,6 +2546,186 @@ namespace RepoInsighware
 
             localPlayer.playerTransform.position = truck.transform.position;
             featureStatus = "Teleported to the truck.";
+        }
+
+        // ============================================================
+        // TEAM ASSIST  --  Auto-Revive, Auto-Heal, player teleports
+        // ============================================================
+
+        private const float TeamAssistTickInterval = 0.6f;
+        private const float TeamAssistReviveCooldown = 4f;
+        private float teamAssistTimer;
+        private bool autoReviveTeam;
+        private readonly HashSet<int> playerAutoHealIds = new HashSet<int>();
+        private readonly Dictionary<int, float> teamAssistReviveCooldowns =
+            new Dictionary<int, float>();
+        private static readonly Vector3[] TeleportSlotOffsets =
+        {
+            new Vector3(1.1f, 0f, 0f), new Vector3(-1.1f, 0f, 0f),
+            new Vector3(0f, 0f, 1.1f), new Vector3(0f, 0f, -1.1f),
+            new Vector3(1.1f, 0f, 1.1f), new Vector3(-1.1f, 0f, -1.1f),
+        };
+
+        private bool RequireHostAccess(string label)
+        {
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = label + " is available only in host or solo mode.";
+                return false;
+            }
+            return true;
+        }
+
+        private static void ResetPlayerRigidbody(Transform target)
+        {
+            try
+            {
+                Rigidbody rb = target.GetComponent<Rigidbody>();
+                if (rb == null)
+                    rb = target.GetComponentInChildren<Rigidbody>();
+                if (rb != null)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
+            }
+            catch { }
+        }
+
+        private void TeleportPlayerToMeDirect(PlayerAvatar player)
+        {
+            if (!RequireHostAccess("Teleporting players"))
+                return;
+
+            Transform target = ResolvePlayerTransform(player);
+            RefreshLocalPlayer(true);
+            Transform mine = ResolvePlayerTransform(localPlayer);
+
+            if (player == null || target == null || mine == null)
+            {
+                featureStatus = "Player transform not found. Refresh the Players list.";
+                RefreshPlayers();
+                return;
+            }
+
+            try
+            {
+                target.position = mine.position + mine.forward * 1.2f;
+                ResetPlayerRigidbody(target);
+                featureStatus = "Teleported " + GetPlayerDisplayName(player) + " to you.";
+            }
+            catch (Exception ex)
+            {
+                featureStatus = "TP to me: " + ex.Message;
+            }
+        }
+
+        private void TeleportAllPlayersCore(bool toMe)
+        {
+            if (!RequireHostAccess("Teleporting players"))
+                return;
+
+            if (playerEntries.Count == 0)
+                RefreshPlayers();
+
+            RefreshLocalPlayer(true);
+            Transform mine = ResolvePlayerTransform(localPlayer);
+
+            Vector3 truckPos = Vector3.zero;
+            if (!toMe)
+            {
+                TruckSafetySpawnPoint truck = TruckSafetySpawnPoint.instance;
+                if (truck == null)
+                {
+                    featureStatus = "Truck not found.";
+                    return;
+                }
+                truckPos = truck.transform.position;
+            }
+            else if (mine == null)
+            {
+                featureStatus = "Local player transform not found.";
+                return;
+            }
+
+            int moved = 0;
+            int slot = 0;
+            for (int i = 0; i < playerEntries.Count; i++)
+            {
+                PlayerAvatar player = playerEntries[i];
+                if (player == null)
+                    continue;
+
+                Transform target = ResolvePlayerTransform(player);
+                if (target == null)
+                    continue;
+
+                Vector3 dest = toMe
+                    ? mine.position + TeleportSlotOffsets[slot % TeleportSlotOffsets.Length]
+                    : truckPos + TeleportSlotOffsets[slot % TeleportSlotOffsets.Length];
+                slot++;
+
+                try
+                {
+                    target.position = dest;
+                    ResetPlayerRigidbody(target);
+                    moved++;
+                }
+                catch { }
+            }
+
+            featureStatus = toMe
+                ? "Teleported " + moved + " player(s) to you."
+                : "Teleported " + moved + " player(s) to the truck.";
+        }
+
+        // Passive loop behind the Auto-Revive Team toggle and the per-player
+        // Auto-Heal toggle. Quiet: never touches featureStatus.
+        private void TeamAssistTick()
+        {
+            if ((!autoReviveTeam && playerAutoHealIds.Count == 0) || !cachedHostOrSolo)
+                return;
+
+            teamAssistTimer -= Time.unscaledDeltaTime;
+            if (teamAssistTimer > 0f)
+                return;
+            teamAssistTimer = TeamAssistTickInterval;
+
+            if (playerEntries.Count == 0)
+                RefreshPlayers();
+
+            float now = Time.unscaledTime;
+
+            for (int i = 0; i < playerEntries.Count; i++)
+            {
+                PlayerAvatar player = playerEntries[i];
+                if (player == null)
+                    continue;
+
+                int id = player.GetInstanceID();
+
+                try
+                {
+                    if (autoReviveTeam && IsPlayerDeadSet(player))
+                    {
+                        float nextAttempt;
+                        if (!teamAssistReviveCooldowns.TryGetValue(id, out nextAttempt) ||
+                            now >= nextAttempt)
+                        {
+                            teamAssistReviveCooldowns[id] = now + TeamAssistReviveCooldown;
+                            player.Revive(false);
+                        }
+                    }
+
+                    if (playerAutoHealIds.Contains(id) && !IsPlayerDeadSet(player))
+                    {
+                        PlayerHealth health = ResolvePlayerHealth(player);
+                        if (health != null)
+                            health.Heal(99999, true);
+                    }
+                }
+                catch { }
+            }
         }
 
         private void TeleportToNextExtractionPoint()
@@ -6564,6 +6755,26 @@ namespace RepoInsighware
             DrawEspStroke(rect.xMax - t, rect.yMax - length, t, length, bracket);
         }
 
+        // ============================================================
+        // ESP DISTANCE OPACITY  (dedicated toggle)
+        // Farther objects draw dimmer colours, but the colour never
+        // fades away completely (alpha floor keeps it visible).
+        // ============================================================
+
+        private static bool espDistanceFadeEnabled = true;
+        private const float EspDistanceFadeReference = 55f;
+        private const float EspDistanceFadeFloor = 0.45f;
+
+        private static Color ApplyEspDistanceFade(Color color, float distance)
+        {
+            if (!espDistanceFadeEnabled || distance <= 0f)
+                return color;
+
+            float t = Mathf.Clamp01(distance / EspDistanceFadeReference);
+            float mul = Mathf.Lerp(1f, EspDistanceFadeFloor, t);
+            return new Color(color.r, color.g, color.b, color.a * mul);
+        }
+
         private void DrawPlayerEspOverlay()
         {
             if (!EspShouldDraw())
@@ -6624,13 +6835,14 @@ namespace RepoInsighware
                 Color labelColor = isDead
                     ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
                     : new Color(0.72f, 0.84f, 0.90f, 0.94f);
+                labelColor = ApplyEspDistanceFade(labelColor, distance);
 
                 if (hasBox)
                 {
                     DrawEspScreenBox(
                         boxRect,
-                        isDead ? playerBoxDead : playerBoxAlive,
-                        isDead ? playerBoxDeadEdge : playerBoxAliveEdge);
+                        ApplyEspDistanceFade(isDead ? playerBoxDead : playerBoxAlive, distance),
+                        ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
                 }
 
                 if (string.IsNullOrEmpty(label))
@@ -6795,7 +7007,10 @@ namespace RepoInsighware
                 (1f - viewport.y) * Screen.height
             );
 
+            Color previousGuiColor = GUI.color;
+            GUI.color = ApplyEspDistanceFade(Color.white, distance);
             EspWorldIcons.DrawMarker(icon, screenPos, size, distance);
+            GUI.color = previousGuiColor;
         }
 
         // ESPStyle renders every ESP label. Its size used to stay at the default 12, so the
@@ -6815,6 +7030,8 @@ namespace RepoInsighware
         {
             if (string.IsNullOrEmpty(text))
                 return;
+
+            color = ApplyEspDistanceFade(color, viewport.z);
 
             DrawEspTextAtScreen(
                 new Vector2(
@@ -7106,7 +7323,7 @@ namespace RepoInsighware
                     label,
                     // Muted rose rather than a saturated red: readable at a
                     // glance without burning the eyes during long sessions.
-                    new Color(0.82f, 0.65f, 0.62f, 0.92f)
+                    ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance)
                 );
             }
 
@@ -7288,6 +7505,38 @@ namespace RepoInsighware
         private static readonly System.Text.StringBuilder itemLabelBuilder =
             new System.Text.StringBuilder(64);
 
+        // Nearby item labels merge: when more than ItemEspMergeThreshold items sit
+        // within ItemEspMergeRadius of each other (loot piles in a cart or in the
+        // extraction receiver), their labels collapse into a single label that
+        // shows how many items are in the pile and their summed value.
+        private const int ItemEspMergeThreshold = 3;
+        private const float ItemEspMergeRadius = 1.5f;
+
+        private sealed class ItemEspCluster
+        {
+            public readonly List<ItemEspTarget> Members = new List<ItemEspTarget>(16);
+            public Vector3 Center;
+            public string CachedText;
+            public int CachedFlags = -1;
+            public int CachedCount;
+            public int CachedValue;
+            public int CachedDistance;
+
+            public void Reset()
+            {
+                Members.Clear();
+                Center = Vector3.zero;
+                CachedText = null;
+                CachedFlags = -1;
+                CachedCount = 0;
+                CachedValue = 0;
+                CachedDistance = 0;
+            }
+        }
+
+        private readonly List<ItemEspCluster> itemEspClusters = new List<ItemEspCluster>(16);
+        private int itemEspClusterCount;
+
         private static ItemEspRootCache BuildItemEspRootCache(GameObject root)
         {
             ItemEspRootCache cache = new ItemEspRootCache();
@@ -7449,14 +7698,14 @@ namespace RepoInsighware
                 ? avatar.transform.position
                 : cam.transform.position;
 
-            int drawn = 0;
-            Color previous = GUI.color;
+            // Group nearby items first. Piles of loot (items dropped into a cart
+            // or into the extraction receiver) collapse into one merged label.
+            float now = Time.unscaledTime;
+            float mergeRadiusSq = ItemEspMergeRadius * ItemEspMergeRadius;
+            itemEspClusterCount = 0;
 
             for (int i = 0; i < itemEspTargets.Count; i++)
             {
-                if (drawn >= espItemMaxLabels)
-                    break;
-
                 ItemEspTarget target = itemEspTargets[i];
                 if (target == null || target.Root == null || !target.Root.activeInHierarchy)
                     continue;
@@ -7466,28 +7715,113 @@ namespace RepoInsighware
                 if (distance > espItemMaxDistance)
                     continue;
 
-                Vector3 viewport = EspWorldToViewport(cam, world);
-                if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
-                    viewport.y < 0.01f || viewport.y > 0.99f)
+                ItemEspCluster cluster = null;
+                for (int c = 0; c < itemEspClusterCount; c++)
+                {
+                    ItemEspCluster candidate = itemEspClusters[c];
+                    if ((candidate.Center - world).sqrMagnitude <= mergeRadiusSq)
+                    {
+                        cluster = candidate;
+                        break;
+                    }
+                }
+
+                if (cluster == null)
+                {
+                    while (itemEspClusters.Count <= itemEspClusterCount)
+                        itemEspClusters.Add(new ItemEspCluster());
+
+                    cluster = itemEspClusters[itemEspClusterCount++];
+                    cluster.Reset();
+                    cluster.Center = world;
+                }
+                else
+                {
+                    // Running average keeps the merged label centred on the pile.
+                    cluster.Center = Vector3.Lerp(
+                        cluster.Center, world, 1f / (cluster.Members.Count + 1));
+                }
+
+                cluster.Members.Add(target);
+            }
+
+            int drawn = 0;
+            Color previous = GUI.color;
+            SyncEspFontSize(espItemFontSize);
+
+            for (int c = 0; c < itemEspClusterCount; c++)
+            {
+                if (drawn >= espItemMaxLabels)
+                    break;
+
+                ItemEspCluster cluster = itemEspClusters[c];
+
+                if (cluster.Members.Count > ItemEspMergeThreshold)
+                {
+                    // One label for the whole pile.
+                    Vector3 center = cluster.Center;
+                    float distance = Vector3.Distance(playerPosition, center);
+
+                    Vector3 viewport = EspWorldToViewport(cam, center);
+                    if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
+                        viewport.y < 0.01f || viewport.y > 0.99f)
+                        continue;
+
+                    string mergedLabel = BuildMergedItemLabel(cluster, distance, now);
+                    if (string.IsNullOrEmpty(mergedLabel))
+                        continue;
+
+                    Vector2 screenPos = new Vector2(
+                        viewport.x * Screen.width,
+                        (1f - viewport.y) * Screen.height
+                    );
+
+                    ESPStyle.DrawStyled(
+                        screenPos,
+                        mergedLabel,
+                        ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance)
+                    );
+
+                    drawn++;
                     continue;
+                }
 
-                string label = BuildItemLabel(target, distance);
-                if (string.IsNullOrEmpty(label))
-                    continue;
+                // Small groups and single items keep one label per item.
+                List<ItemEspTarget> members = cluster.Members;
+                for (int m = 0; m < members.Count; m++)
+                {
+                    if (drawn >= espItemMaxLabels)
+                        break;
 
-                Vector2 screenPos = new Vector2(
-                    viewport.x * Screen.width,
-                    (1f - viewport.y) * Screen.height
-                );
+                    ItemEspTarget target = members[m];
+                    if (target == null || target.Root == null || !target.Root.activeInHierarchy)
+                        continue;
 
-                SyncEspFontSize(espItemFontSize);
-                ESPStyle.DrawStyled(
-                    screenPos,
-                    label,
-                    new Color(0.82f, 0.76f, 0.60f, 0.93f)
-                );
+                    Vector3 world = GetItemLabelWorldPosition(target);
+                    float distance = Vector3.Distance(playerPosition, world);
 
-                drawn++;
+                    Vector3 viewport = EspWorldToViewport(cam, world);
+                    if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
+                        viewport.y < 0.01f || viewport.y > 0.99f)
+                        continue;
+
+                    string label = BuildItemLabel(target, distance);
+                    if (string.IsNullOrEmpty(label))
+                        continue;
+
+                    Vector2 screenPos = new Vector2(
+                        viewport.x * Screen.width,
+                        (1f - viewport.y) * Screen.height
+                    );
+
+                    ESPStyle.DrawStyled(
+                        screenPos,
+                        label,
+                        ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance)
+                    );
+
+                    drawn++;
+                }
             }
 
             GUI.color = previous;
@@ -7636,43 +7970,101 @@ namespace RepoInsighware
             return 0f;
         }
 
+        // Live dollar value for one label. Valuables go through the cached
+        // reflection read (boxing); a few reads per second are plenty for a
+        // label that shows whole dollars.
+        private static float GetItemLiveValue(ItemEspTarget target, ItemLabelCache cache, float now)
+        {
+            if (target.Valuable == null)
+                return target.Value;
+
+            if (now >= cache.ValueReadAt)
+            {
+                cache.ValueReadAt = now + 0.1f;
+                float read = 0f;
+                FieldInfo f = CollectorGetCachedField(typeof(ValuableObject), "dollarValueCurrent");
+                if (f != null)
+                {
+                    try
+                    {
+                        object v = f.GetValue(target.Valuable);
+                        if (v is float fl) read = fl;
+                        else if (v is int i) read = i;
+                        else if (v is double d) read = (float)d;
+                    }
+                    catch { }
+                }
+                cache.RawValue = read;
+            }
+
+            return cache.RawValue;
+        }
+
+        // One label for a pile of items: "<N> items  $total" plus the distance,
+        // following the same showName / showValue / showDistance toggles as the
+        // per-item labels. The item count is the primary text.
+        private string BuildMergedItemLabel(ItemEspCluster cluster, float distance, float now)
+        {
+            bool showName = espItemShowName;
+            bool showValue = espItemShowValue;
+            bool showDistance = espItemShowDistance;
+
+            if (!showName && !showValue && !showDistance)
+                return null;
+
+            int count = cluster.Members.Count;
+
+            float total = 0f;
+            if (showValue)
+            {
+                List<ItemEspTarget> members = cluster.Members;
+                for (int i = 0; i < members.Count; i++)
+                {
+                    ItemEspTarget member = members[i];
+                    if (member == null)
+                        continue;
+
+                    total += GetItemLiveValue(member, GetItemLabelCache(member), now);
+                }
+            }
+
+            int roundedValue = (showValue && total > 0.01f) ? Mathf.RoundToInt(total) : 0;
+            int roundedDistance = showDistance ? Mathf.RoundToInt(distance) : 0;
+            int flags = (showName ? 1 : 0) | (showValue ? 2 : 0) | (showDistance ? 4 : 0);
+
+            if (cluster.CachedText != null && cluster.CachedFlags == flags &&
+                cluster.CachedCount == count && cluster.CachedValue == roundedValue &&
+                cluster.CachedDistance == roundedDistance)
+                return cluster.CachedText;
+
+            System.Text.StringBuilder sb = itemLabelBuilder;
+            sb.Length = 0;
+            if (showName)
+                sb.Append(count).Append(" items");
+            if (roundedValue > 0)
+            {
+                if (sb.Length > 0) sb.Append("  ");
+                sb.Append('$').Append(roundedValue);
+            }
+
+            if (sb.Length == 0 && !showDistance)
+                return null;
+
+            cluster.CachedText = BuildEspLabelText(sb.ToString(), roundedDistance, showDistance);
+            cluster.CachedFlags = flags;
+            cluster.CachedCount = count;
+            cluster.CachedValue = roundedValue;
+            cluster.CachedDistance = roundedDistance;
+            return cluster.CachedText;
+        }
+
         private string BuildItemLabel(ItemEspTarget target, float distance)
         {
             if (target == null)
                 return null;
 
             ItemLabelCache cache = GetItemLabelCache(target);
-            float now = Time.unscaledTime;
-
-            float value;
-            if (target.Valuable != null)
-            {
-                // The live dollar value is read through reflection (boxing); a few reads per
-                // second are plenty for a label that shows whole dollars.
-                if (now >= cache.ValueReadAt)
-                {
-                    cache.ValueReadAt = now + 0.1f;
-                    float read = 0f;
-                    FieldInfo f = CollectorGetCachedField(typeof(ValuableObject), "dollarValueCurrent");
-                    if (f != null)
-                    {
-                        try
-                        {
-                            object v = f.GetValue(target.Valuable);
-                            if (v is float fl) read = fl;
-                            else if (v is int i) read = i;
-                            else if (v is double d) read = (float)d;
-                        }
-                        catch { }
-                    }
-                    cache.RawValue = read;
-                }
-                value = cache.RawValue;
-            }
-            else
-            {
-                value = target.Value;
-            }
+            float value = GetItemLiveValue(target, cache, Time.unscaledTime);
 
             bool showName = espItemShowName && !string.IsNullOrEmpty(target.Name);
             bool showValue = espItemShowValue && value > 0.01f;
@@ -8769,6 +9161,48 @@ namespace RepoInsighware
         }
     }
 
+    // Cosmetic box quota bypass. Vanilla CosmeticWorldObject.ExtractRPC silently
+    // drops extracted boxes once the level's expected amount is exceeded
+    // ("Attempted to extract more cosmetic boxes than expected. This will not
+    // work in release versions!" anti-exploit guard). This prefix replays the
+    // method's accept path unconditionally — the exact code a debug build
+    // reaches past the LogError — so every box in the extraction is accepted,
+    // counted and unlocks its cosmetic.
+    [HarmonyPatch]
+    internal static class IW_CosmeticBoxExtractQuotaPatch
+    {
+        static bool Prepare()
+        {
+            // Skipped (never crashes) if a game update renames the method.
+            return InsightwarePatchUtil.FindMethod(typeof(CosmeticWorldObject), "ExtractRPC", 1) != null;
+        }
+
+        static MethodBase TargetMethod() =>
+            InsightwarePatchUtil.FindMethod(typeof(CosmeticWorldObject), "ExtractRPC", 1);
+
+        static bool Prefix(CosmeticWorldObject __instance, PhotonMessageInfo _info)
+        {
+            // Toggle off: vanilla behaviour with the original quota limit.
+            MainController controller = InsightwarePatchUtil.Controller;
+            if (controller == null || !controller.UnlimitedCosmeticBoxesEnabled)
+                return true;
+
+            // Same early-outs as vanilla. "inExtraction" is internal in the game
+            // assembly, so it is read through the reflection helper.
+            if (!SemiFunc.MasterOnlyRPC(_info))
+                return false;
+
+            if (!InsightwarePatchUtil.GetBoolField(
+                    __instance, typeof(CosmeticWorldObject), "inExtraction"))
+                return false;
+
+            // Accept path. Vanilla reaches this only while under the quota.
+            CosmeticWorldObjectUI.instance.Add(__instance.rarity);
+            RoundDirector.instance.CosmeticWorldObjectExtracted(__instance.rarity);
+            return false;
+        }
+    }
+
     [HarmonyPatch]
     internal static class IW_PlayerHealthHurtPatch
     {
@@ -9839,6 +10273,114 @@ namespace RepoInsighware
             // Suppress the purchase-path deduction only. Set calls from other systems
             // and any currency changes outside the shop continue to use vanilla logic.
             return !IW_ShopPurchaseWithoutFundsPatch.IsShopPurchaseCall();
+        }
+    }
+
+    // Fast Token Spend. The reward machine (CosmeticShopMachine) accepts one
+    // token per interact and then walks a fixed state sequence (Interact →
+    // FetchReward → … → Outro) that refuses further input until it is back in
+    // Idle — plus a 1 s re-accept cooldown in Idle and short prompt/UI hides.
+    // When enabled, this postfix:
+    //   1. marks the animator's token intro as finished (unblocks FetchRewardDone),
+    //   2. drives the whole state sequence to completion inside one frame by
+    //      re-running the machine step with the state timer forced past its
+    //      threshold (countdown convention; an accumulator fallback is tried too),
+    //   3. clears the Idle re-accept cooldown and the prompt hide timer so the
+    //      next token can be clicked immediately.
+    // Every state's entry logic (token spend, reward grant, RPCs) runs exactly
+    // as in vanilla. In multiplayer the network hops still take the frames they
+    // need (network-gated steps are waited out, never skipped).
+    [HarmonyPatch]
+    internal static class IW_FastTokenSpendPatch
+    {
+        private static MethodBase stateMachineMethod;
+
+        static bool Prepare()
+        {
+            // Skipped (never crashes) if a game update renames the method.
+            return InsightwarePatchUtil.FindMethod(typeof(CosmeticShopMachine), "Update", 0) != null;
+        }
+
+        static MethodBase TargetMethod() =>
+            InsightwarePatchUtil.FindMethod(typeof(CosmeticShopMachine), "Update", 0);
+
+        static void Postfix(CosmeticShopMachine __instance)
+        {
+            MainController controller = InsightwarePatchUtil.Controller;
+            if (controller == null || !controller.FastTokenSpendEnabled)
+                return;
+
+            try
+            {
+                if (stateMachineMethod == null)
+                    stateMachineMethod = InsightwarePatchUtil.FindMethod(
+                        typeof(CosmeticShopMachine), "StateMachine", 0);
+                if (stateMachineMethod == null)
+                    return;
+
+                Type machineType = typeof(CosmeticShopMachine);
+
+                // 1. FetchRewardDone → TokenOutro is gated on the token intro
+                //    animation finishing; report it as finished.
+                object animator = InsightwarePatchUtil.GetField(__instance, machineType, "animator");
+                if (animator != null)
+                    InsightwarePatchUtil.SetField(animator, animator.GetType(), "tokenIntroDone", true);
+
+                // 2. Drive the per-token state sequence to completion now.
+                for (int i = 0; i < 48; i++)
+                {
+                    CosmeticShopMachine.State state = ReadState(__instance, machineType);
+                    if (state == CosmeticShopMachine.State.Idle)
+                        break;
+
+                    // The token UI hides during the ceremony; keep it visible.
+                    InsightwarePatchUtil.SetField(__instance, machineType, "hideTokenUITimer", 0f);
+
+                    bool advanced = TryAdvance(__instance, machineType, 0f, ref state);
+                    if (!advanced)
+                        advanced = TryAdvance(__instance, machineType, 0f, ref state);
+                    if (!advanced)
+                        advanced = TryAdvance(__instance, machineType, 9999f, ref state);
+                    if (!advanced)
+                        break;   // network-gated step (multiplayer): wait
+                }
+
+                // 3. Back at Idle: drop the 1 s re-accept cooldown and the
+                //    prompt hide left over from the ceremony frame.
+                if (ReadState(__instance, machineType) == CosmeticShopMachine.State.Idle)
+                {
+                    InsightwarePatchUtil.SetField(__instance, machineType, "stateTimer", 0f);
+
+                    object trigger = InsightwarePatchUtil.GetField(__instance, machineType, "infoTextTrigger");
+                    if (trigger != null)
+                        InsightwarePatchUtil.SetField(trigger, trigger.GetType(), "disabledTimer", 0f);
+                }
+            }
+            catch { }
+        }
+
+        private static CosmeticShopMachine.State ReadState(
+            CosmeticShopMachine machine, Type machineType)
+        {
+            object stateObj = InsightwarePatchUtil.GetField(machine, machineType, "stateCurrent");
+            return stateObj is CosmeticShopMachine.State s
+                ? s
+                : CosmeticShopMachine.State.Idle;
+        }
+
+        private static bool TryAdvance(
+            CosmeticShopMachine machine, Type machineType, float timerValue,
+            ref CosmeticShopMachine.State state)
+        {
+            InsightwarePatchUtil.SetField(machine, machineType, "stateTimer", timerValue);
+            stateMachineMethod.Invoke(machine, null);
+
+            CosmeticShopMachine.State next = ReadState(machine, machineType);
+            if (next == state)
+                return false;
+
+            state = next;
+            return true;
         }
     }
 

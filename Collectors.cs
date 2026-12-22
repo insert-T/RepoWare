@@ -17,7 +17,7 @@ namespace RepoInsighware
     //   - COLLECTOR STATE : force the selected collector into any state, lock / unlock
     public partial class MainController
     {
-        private const float CollectorsTopCardHeight = 136f;
+        private const float CollectorsTopCardHeight = 168f;
         private const float CollectorsListCardHeight = 210f;
         private const float CollectorsStateCardHeight = 136f;
         private const float CollectorsListRefreshInterval = 0.5f;
@@ -62,11 +62,13 @@ namespace RepoInsighware
                 ref autoDiscoverExtractionPoints
             );
 
+            Rect autoActivateRow = new Rect(ax, autoCard.y + 58f, aw, 20f);
             DrawToggle(
-                new Rect(ax, autoCard.y + 58f, aw, 20f),
+                autoActivateRow,
                 "Auto-Activate",
                 ref autoCompleteExtractionPoints
             );
+            DrawHostBadge(autoActivateRow.xMax - 15f, autoActivateRow.y + 4f);
 
             GUI.Label(
                 new Rect(ax, autoCard.y + 84f, aw, 36f),
@@ -91,8 +93,9 @@ namespace RepoInsighware
             float bx = actionsCard.x + 12f;
             float bw = actionsCard.width - 24f;
 
+            Rect detectAllBtn = new Rect(bx, actionsCard.y + 35f, bw, 24f);
             if (DrawActionButton(
-                new Rect(bx, actionsCard.y + 35f, bw, 24f),
+                detectAllBtn,
                 "Detect and Activate All Points",
                 UIThemeStyleRender.Accent))
             {
@@ -100,28 +103,43 @@ namespace RepoInsighware
                 DiscoverAllExtractionPoints();
                 collectorListRefreshAt = 0f;
             }
+            DrawHostBadge(detectAllBtn.xMax - 15f, detectAllBtn.y + 6f);
 
+            Rect activateNextBtn = new Rect(bx, actionsCard.y + 63f, bw, 24f);
             if (DrawActionButton(
-                new Rect(bx, actionsCard.y + 63f, bw, 24f),
+                activateNextBtn,
                 "Activate Next",
                 UIThemeStyleRender.Accent))
             {
                 ActivateNextExtractionPoint();
                 collectorListRefreshAt = 0f;
             }
+            DrawHostBadge(activateNextBtn.xMax - 15f, activateNextBtn.y + 6f);
 
+            Rect completeAllBtn = new Rect(bx, actionsCard.y + 91f, bw, 24f);
             if (DrawActionButton(
-                new Rect(bx, actionsCard.y + 91f, bw, 24f),
+                completeAllBtn,
                 "Complete All Collectors",
                 UIThemeStyleRender.Accent))
             {
                 CompleteAllExtractionPoints();
                 collectorListRefreshAt = 0f;
             }
+            DrawHostBadge(completeAllBtn.xMax - 15f, completeAllBtn.y + 6f);
+
+            Rect spawnLootBtn = new Rect(bx, actionsCard.y + 119f, bw, 24f);
+            if (DrawActionButton(
+                spawnLootBtn,
+                "Spawn Loot For Quota",
+                UIThemeStyleRender.Accent))
+            {
+                SpawnQuotaLoot();
+            }
+            DrawHostBadge(spawnLootBtn.xMax - 15f, spawnLootBtn.y + 6f);
 
             DrawRestrictionNote(
-                new Rect(bx, actionsCard.y + 121f, bw, 12f),
-                "Detect and Activate All / Complete All: host / solo only."
+                new Rect(bx, actionsCard.y + 149f, bw, 12f),
+                "Detect / Activate / Complete: host / solo only.  Spawn Loot: host / solo."
             );
 
             // ---------------- COLLECTORS LIST ----------------
@@ -285,6 +303,9 @@ namespace RepoInsighware
                     "Activate",
                     canActivate ? UIThemeStyleRender.Accent : UIThemeStyleRender.TextMuted
                 );
+                DrawHostBadge(actX + btnW - 14f, by + 5f,
+                    new Vector2(listArea.x - collectorListScroll.x,
+                                listArea.y - collectorListScroll.y));
 
                 bool tpPressed = DrawActionButton(
                     new Rect(tpX, by, btnW, btnH),
