@@ -884,6 +884,23 @@ namespace RepoInsighware
                                     toastCorner = Mathf.Clamp(n, 0, 3);
                                 break;
                             }
+                        case "island": islandEnabled = v != "0"; break;
+                        case "island_blocks":
+                            {
+                                int n;
+                                if (int.TryParse(v, out n))
+                                    islandBlockMask = n;
+                                break;
+                            }
+                        case "island_events":
+                            {
+                                int n;
+                                if (int.TryParse(v, out n))
+                                    islandEventMask = n;
+                                break;
+                            }
+                        case "island_pos": islandPlace.Load(v); break;
+                        case "plaque_pos": plaquePlace.Load(v); break;
                         case "favorites":
                             {
                                 favOrder.Clear();
@@ -928,6 +945,11 @@ namespace RepoInsighware
                 sb.AppendLine("toast_duration=" + toastDuration.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
                 sb.AppendLine("toast_max=" + toastMax);
                 sb.AppendLine("toast_corner=" + toastCorner);
+                sb.AppendLine("island=" + (islandEnabled ? "1" : "0"));
+                sb.AppendLine("island_blocks=" + islandBlockMask);
+                sb.AppendLine("island_events=" + islandEventMask);
+                sb.AppendLine("island_pos=" + islandPlace.Save());
+                sb.AppendLine("plaque_pos=" + plaquePlace.Save());
                 sb.AppendLine("favorites=" + string.Join(",", favOrder.ToArray()));
 
                 File.WriteAllText(UiCfgPath(), sb.ToString());

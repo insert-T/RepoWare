@@ -1268,7 +1268,9 @@ namespace RepoInsighware
                 GUI.DrawTexture(new Rect(row.x + 8f, row.y + 9f, 8f, 8f), schemeDotTexture);
                 GUI.color = Color.white;
 
-                float actions = 3f * 60f + 2f * 4f + 4f;
+                const float actionGap = 4f;
+                float hostActionW = HostSlotWidth(60f);
+                float actions = 60f + 2f * (actionGap + hostActionW) + 4f;
                 float textWidth = row.width - actions - 24f;
                 Rect nameRect = new Rect(row.x + 22f, row.y, textWidth * 0.38f, row.height);
                 GUI.Label(nameRect, info.Name, bodyStyle);
@@ -1280,14 +1282,14 @@ namespace RepoInsighware
                 float bx = row.xMax - actions;
                 if (DrawActionButton(new Rect(bx, row.y + 2f, 60f, 22f), "TP", UIThemeStyleRender.Accent))
                     RunEnemyAction(info, 0);
-                Rect enemyRemoveBtn = new Rect(bx + 64f, row.y + 2f, 60f, 22f);
+                Rect enemyRemoveBtn = HostSlot(new Rect(bx + 60f + actionGap, row.y + 2f, hostActionW, 22f));
                 if (DrawActionButton(enemyRemoveBtn, "Remove", UIThemeStyleRender.Accent))
                     RunEnemyAction(info, 3);
-                DrawHostBadge(enemyRemoveBtn.xMax - 14f, enemyRemoveBtn.y + 5f);
-                Rect enemyKillBtn = new Rect(bx + 128f, row.y + 2f, 60f, 22f);
+                DrawHostBadge(enemyRemoveBtn);
+                Rect enemyKillBtn = HostSlot(new Rect(bx + 60f + actionGap * 2f + hostActionW, row.y + 2f, hostActionW, 22f));
                 if (DrawActionButton(enemyKillBtn, "Kill", new Color(0.78f, 0.20f, 0.24f)))
                     RunEnemyAction(info, 4);
-                DrawHostBadge(enemyKillBtn.xMax - 14f, enemyKillBtn.y + 5f);
+                DrawHostBadge(enemyKillBtn);
 
                 Event e = Event.current;
                 if (e.type == EventType.MouseDown && e.button == 0 &&
@@ -1345,14 +1347,14 @@ namespace RepoInsighware
             for (int v = 0; v < spawnFilterBuffer.Count; v++)
             {
                 EnemySetup setup = enemySpawnEntries[spawnFilterBuffer[v]];
-                Rect button = new Rect(card.x + 12f + (v % 3) * (buttonWidth + 9f), listTop + (v / 3) * 29f, buttonWidth, 24f);
+                Rect button = HostSlot(new Rect(card.x + 12f + (v % 3) * (buttonWidth + 9f), listTop + (v / 3) * 29f, buttonWidth, 24f));
                 if (DrawActionButton(button, CleanMonsterName(setup.name), UIThemeStyleRender.Accent))
                 {
                     selectedEnemySetupIndex = spawnFilterBuffer[v];
                     SpawnEnemies(setup);
                     break;
                 }
-                DrawHostBadge(button.xMax - 15f, button.y + 6f);
+                DrawHostBadge(button);
             }
 
             DrawRestrictionNote(new Rect(card.x + 12f, card.yMax - 17f, card.width - 24f, 11f), "Enemy spawning: host / solo only.");
@@ -1364,24 +1366,25 @@ namespace RepoInsighware
             Rect card = new Rect(area.x, y, area.width, 232f);
             DrawCard(card, "OPTIONS");
 
-            Rect row = new Rect(card.x + 12f, card.y + 36f, card.width - 24f, 22f);
+            Rect row = HostSlot(new Rect(card.x + 12f, card.y + 36f, card.width - 24f, 22f));
             DrawToggle(row, "Unlimited Hold Duration", ref enemyNoHoldTime);
-            DrawHostBadge(row.xMax - 15f, row.y + 5f);
+            DrawHostBadge(row);
             row.y += 26f;
             DrawToggle(row, "No Aggro", ref enemyNoAggro);
-            DrawHostBadge(row.xMax - 15f, row.y + 5f);
+            DrawHostBadge(row);
             row.y += 26f;
             DrawToggle(row, "Freeze All", ref enemyFreezeAll);
-            DrawHostBadge(row.xMax - 15f, row.y + 5f);
+            DrawHostBadge(row);
             row.y += 26f;
             DrawToggle(row, "Stun All", ref enemyStunAll);
-            DrawHostBadge(row.xMax - 15f, row.y + 5f);
+            DrawHostBadge(row);
             row.y += 26f;
             DrawToggle(row, "Disable Respawn", ref enemyNoRespawn);
-            DrawHostBadge(row.xMax - 15f, row.y + 5f);
+            DrawHostBadge(row);
             row.y += 30f;
 
             bool confirming = Time.unscaledTime < enemyKillConfirmUntil;
+            // row already leaves room for the badge.
             Rect killAllBtn = new Rect(row.x, row.y, row.width, 24f);
             if (DrawActionButton(killAllBtn,
                     confirming ? "PRESS AGAIN TO KILL ALL" : "KILL ALL",
@@ -1398,7 +1401,7 @@ namespace RepoInsighware
                     enemyKillConfirmUntil = Time.unscaledTime + 3f;
                 }
             }
-            DrawHostBadge(killAllBtn.xMax - 15f, killAllBtn.y + 6f);
+            DrawHostBadge(killAllBtn);
 
             DrawRestrictionNote(new Rect(card.x + 12f, card.yMax - 17f, card.width - 24f, 11f), "All options: host / solo only.");
             y += card.height;
@@ -1453,6 +1456,7 @@ namespace RepoInsighware
 
             float width = enemyPopupRect.width;
             Color previous = GUI.color;
+            BeginHostBadges(enemyPopupHostTip, new Rect(0f, 0f, width, enemyPopupRect.height));
 
             GUI.color = Color.white;
             DrawRoundedSurface(new Rect(0f, 0f, width, enemyPopupRect.height), popupBackground);
@@ -1487,25 +1491,26 @@ namespace RepoInsighware
 
             y = enemyPopupRect.height - 92f;
             float half = (width - 30f) / 2f;
-            Vector2 popupSpace = enemyPopupRect.position;
             if (DrawActionButton(new Rect(12f, y, width - 24f, 24f), "Teleport to it", UIThemeStyleRender.Accent))
                 RunEnemyAction(info, 0);
-            Rect freezeBtn = new Rect(12f, y + 28f, half, 24f);
+            Rect freezeBtn = HostSlot(new Rect(12f, y + 28f, half, 24f));
             if (DrawActionButton(freezeBtn, "Freeze 10 s", UIThemeStyleRender.Accent))
                 RunEnemyAction(info, 1);
-            DrawHostBadge(freezeBtn.xMax - 15f, freezeBtn.y + 6f, popupSpace);
-            Rect stunBtn = new Rect(18f + half, y + 28f, half, 24f);
+            DrawHostBadge(freezeBtn);
+            Rect stunBtn = HostSlot(new Rect(18f + half, y + 28f, half, 24f));
             if (DrawActionButton(stunBtn, "Stun 10 s", UIThemeStyleRender.Accent))
                 RunEnemyAction(info, 2);
-            DrawHostBadge(stunBtn.xMax - 15f, stunBtn.y + 6f, popupSpace);
-            Rect popupRemoveBtn = new Rect(12f, y + 56f, half, 24f);
+            DrawHostBadge(stunBtn);
+            Rect popupRemoveBtn = HostSlot(new Rect(12f, y + 56f, half, 24f));
             if (DrawActionButton(popupRemoveBtn, "Remove", UIThemeStyleRender.Accent))
                 RunEnemyAction(info, 3);
-            DrawHostBadge(popupRemoveBtn.xMax - 15f, popupRemoveBtn.y + 6f, popupSpace);
-            Rect popupKillBtn = new Rect(18f + half, y + 56f, half, 24f);
+            DrawHostBadge(popupRemoveBtn);
+            Rect popupKillBtn = HostSlot(new Rect(18f + half, y + 56f, half, 24f));
             if (DrawActionButton(popupKillBtn, "Kill", new Color(0.78f, 0.20f, 0.24f)))
                 RunEnemyAction(info, 4);
-            DrawHostBadge(popupKillBtn.xMax - 15f, popupKillBtn.y + 6f, popupSpace);
+            DrawHostBadge(popupKillBtn);
+
+            DrawHostBadgeTooltip(enemyPopupRect.size, 1f);
 
             GUI.color = previous;
             GUI.DragWindow(new Rect(0f, 0f, width - 42f, 40f));

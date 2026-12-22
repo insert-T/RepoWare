@@ -184,8 +184,8 @@ namespace RepoInsighware
             }
 
             bool allArmed = Time.unscaledTime < upgradeResetAllArmedUntil;
-            Rect resetAllUpgradesBtn = new Rect(
-                area.x + resetButtonWidth + rowGap, y, resetButtonWidth, UpResetRowH);
+            Rect resetAllUpgradesBtn = HostSlot(new Rect(
+                area.x + resetButtonWidth + rowGap, y, resetButtonWidth, UpResetRowH));
             if (DrawActionButton(
                 resetAllUpgradesBtn,
                 allArmed ? "Confirm Reset · All" : "Reset All Players",
@@ -203,7 +203,7 @@ namespace RepoInsighware
                     featureStatus = "Click again within " + (int)UpResetConfirmSeconds + "s to reset upgrades of ALL players.";
                 }
             }
-            DrawHostBadge(resetAllUpgradesBtn.xMax - 15f, resetAllUpgradesBtn.y + 6f);
+            DrawHostBadge(resetAllUpgradesBtn);
 
             y += UpResetRowH + 10f;
 

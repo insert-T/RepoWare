@@ -4099,8 +4099,8 @@ namespace Insightware.Styles
 
             if (productIcon != null)
             {
-                // The source artwork is pre-rendered at 1024px with a smooth
-                // iOS-style squircle alpha mask; keep its colours unmodified.
+                // ProductIconAsset has already rounded the artwork iOS-style;
+                // keep its colours unmodified.
                 GUI.DrawTexture(rect, productIcon, ScaleMode.StretchToFill, true);
                 GUI.color = old;
                 return;

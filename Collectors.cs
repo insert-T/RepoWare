@@ -62,13 +62,13 @@ namespace RepoInsighware
                 ref autoDiscoverExtractionPoints
             );
 
-            Rect autoActivateRow = new Rect(ax, autoCard.y + 58f, aw, 20f);
+            Rect autoActivateRow = HostSlot(new Rect(ax, autoCard.y + 58f, aw, 20f));
             DrawToggle(
                 autoActivateRow,
                 "Auto-Activate",
                 ref autoCompleteExtractionPoints
             );
-            DrawHostBadge(autoActivateRow.xMax - 15f, autoActivateRow.y + 4f);
+            DrawHostBadge(autoActivateRow);
 
             GUI.Label(
                 new Rect(ax, autoCard.y + 84f, aw, 36f),
@@ -93,7 +93,7 @@ namespace RepoInsighware
             float bx = actionsCard.x + 12f;
             float bw = actionsCard.width - 24f;
 
-            Rect detectAllBtn = new Rect(bx, actionsCard.y + 35f, bw, 24f);
+            Rect detectAllBtn = HostSlot(new Rect(bx, actionsCard.y + 35f, bw, 24f));
             if (DrawActionButton(
                 detectAllBtn,
                 "Detect and Activate All Points",
@@ -103,9 +103,9 @@ namespace RepoInsighware
                 DiscoverAllExtractionPoints();
                 collectorListRefreshAt = 0f;
             }
-            DrawHostBadge(detectAllBtn.xMax - 15f, detectAllBtn.y + 6f);
+            DrawHostBadge(detectAllBtn);
 
-            Rect activateNextBtn = new Rect(bx, actionsCard.y + 63f, bw, 24f);
+            Rect activateNextBtn = HostSlot(new Rect(bx, actionsCard.y + 63f, bw, 24f));
             if (DrawActionButton(
                 activateNextBtn,
                 "Activate Next",
@@ -114,9 +114,9 @@ namespace RepoInsighware
                 ActivateNextExtractionPoint();
                 collectorListRefreshAt = 0f;
             }
-            DrawHostBadge(activateNextBtn.xMax - 15f, activateNextBtn.y + 6f);
+            DrawHostBadge(activateNextBtn);
 
-            Rect completeAllBtn = new Rect(bx, actionsCard.y + 91f, bw, 24f);
+            Rect completeAllBtn = HostSlot(new Rect(bx, actionsCard.y + 91f, bw, 24f));
             if (DrawActionButton(
                 completeAllBtn,
                 "Complete All Collectors",
@@ -125,9 +125,9 @@ namespace RepoInsighware
                 CompleteAllExtractionPoints();
                 collectorListRefreshAt = 0f;
             }
-            DrawHostBadge(completeAllBtn.xMax - 15f, completeAllBtn.y + 6f);
+            DrawHostBadge(completeAllBtn);
 
-            Rect spawnLootBtn = new Rect(bx, actionsCard.y + 119f, bw, 24f);
+            Rect spawnLootBtn = HostSlot(new Rect(bx, actionsCard.y + 119f, bw, 24f));
             if (DrawActionButton(
                 spawnLootBtn,
                 "Spawn Loot For Quota",
@@ -135,7 +135,7 @@ namespace RepoInsighware
             {
                 SpawnQuotaLoot();
             }
-            DrawHostBadge(spawnLootBtn.xMax - 15f, spawnLootBtn.y + 6f);
+            DrawHostBadge(spawnLootBtn);
 
             DrawRestrictionNote(
                 new Rect(bx, actionsCard.y + 149f, bw, 12f),
@@ -209,6 +209,8 @@ namespace RepoInsighware
             float contentHeight = collectorEntries.Count * (rowHeight + rowGap);
             bool needsScroll = contentHeight > listArea.height;
             float innerWidth = listArea.width - (needsScroll ? 16f : 0f);
+
+            Rect previousBadgeClip = SetHostBadgeClip(listArea);
 
             collectorListScroll = GUI.BeginScrollView(
                 listArea,
@@ -284,7 +286,8 @@ namespace RepoInsighware
                 // Buttons
                 float by = row.y + (row.height - btnH) * 0.5f;
                 float tpX = row.xMax - btnW - 6f;
-                float actX = tpX - btnW - btnGap;
+                float activateW = HostSlotWidth(btnW);
+                float actX = tpX - activateW - btnGap;
 
                 // Click anywhere on the row (left of the buttons) to select it.
                 Event rowEvent = Event.current;
@@ -298,14 +301,13 @@ namespace RepoInsighware
                     rowEvent.Use();
                 }
 
+                Rect activateBtn = HostSlot(new Rect(actX, by, activateW, btnH));
                 bool activatePressed = DrawActionButton(
-                    new Rect(actX, by, btnW, btnH),
+                    activateBtn,
                     "Activate",
                     canActivate ? UIThemeStyleRender.Accent : UIThemeStyleRender.TextMuted
                 );
-                DrawHostBadge(actX + btnW - 14f, by + 5f,
-                    new Vector2(listArea.x - collectorListScroll.x,
-                                listArea.y - collectorListScroll.y));
+                DrawHostBadge(activateBtn);
 
                 bool tpPressed = DrawActionButton(
                     new Rect(tpX, by, btnW, btnH),
@@ -321,6 +323,7 @@ namespace RepoInsighware
             }
 
             GUI.EndScrollView();
+            hostBadgeClip = previousBadgeClip;
         }
 
         // ------------------------------------------------------------

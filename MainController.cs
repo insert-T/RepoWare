@@ -19,7 +19,7 @@ namespace RepoInsighware
         // ============================================================
         // GLOBAL / UI
         // ============================================================
-
+        // Singleton instance for global access. The controller is created by the Trydyagaaaa
         public static MainController Instance { get; private set; }
 
         // Revalidate ownership in case another assembly creates a controller after Awake.
@@ -882,6 +882,9 @@ namespace RepoInsighware
                 }
             }
 
+            // Before the license check, so the island can fade out when access is revoked.
+            IslandTick(dt);
+
             if (HotkeyAllowed(bindMenuKey) && Input.GetKeyDown(bindMenuKey))
             {
                 SetMenuVisible(!menuTargetVisible);
@@ -1305,9 +1308,12 @@ namespace RepoInsighware
                     DrawSessionStatsPlaque();
             }
 
+            HandlePlaqueDrag();
+
             if (!showMenu)
             {
                 DrawToasts();
+                DrawIsland();
                 return;
             }
 
@@ -1365,13 +1371,11 @@ namespace RepoInsighware
             ClampWindowToScreen();
 
             DrawEnemyPopup();
+            DrawIsland();
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
             DrawToasts();
             DrawCustomCursor();
-
-            // Host-required tooltip rides above everything else.
-            DrawHostBadgeTooltip();
         }
 
         private void UpdateLiquidGlassBlur()
@@ -1534,6 +1538,7 @@ namespace RepoInsighware
             ReleaseOwnedTexture(ref categoryMiscIcon);
             ReleaseOwnedTexture(ref toggleThumbOnBackground);
             ReleaseCustomCursor();
+            ReleaseIsland();
             ReleaseThemeSurfaceExtras();
             NavIcons.Release();
             EspWorldIcons.Release();
@@ -1608,6 +1613,7 @@ namespace RepoInsighware
 
             float width = mainWindowRect.width;
             float height = mainWindowRect.height;
+            BeginHostBadges(mainHostTip, new Rect(0f, 0f, width, height));
             Color inheritedWindowColor = GUI.color;
             float inheritedWindowAlpha = Mathf.Clamp01(inheritedWindowColor.a);
             Color inheritedUiTint = new Color(1f, 1f, 1f, inheritedWindowAlpha);
@@ -1730,6 +1736,9 @@ namespace RepoInsighware
                 contentArea.height
             );
 
+            // Badges scrolled out of the page must not react under the header.
+            SetHostBadgeClip(contentArea);
+
             UIThemeStyleRender.BeginRectScrollView(
                 contentArea,
                 ref contentScroll,
@@ -1793,6 +1802,7 @@ namespace RepoInsighware
             // Rail tooltip (collapsed mode) is drawn last so it sits above the page content.
             GUI.color = inheritedUiTint;
             DrawRailTooltip();
+            DrawHostBadgeTooltip(new Vector2(width, height), inheritedWindowAlpha);
             GUI.color = inheritedWindowColor;
 
             DragMainWindow(new Rect(0f, 0f, width, 43f));
@@ -2004,17 +2014,17 @@ namespace RepoInsighware
 
             DrawCard(grabCard, "GRAB");
 
+            Rect highStrengthRow = HostSlot(new Rect(
+                grabCard.x + 12f,
+                grabCard.y + 35f,
+                grabCard.width - 24f,
+                20f));
             DrawToggle(
-                new Rect(
-                    grabCard.x + 12f,
-                    grabCard.y + 35f,
-                    grabCard.width - 24f,
-                    20f
-                ),
+                highStrengthRow,
                 "High Strength",
                 ref highStrength
             );
-            DrawHostBadge(grabCard.x + grabCard.width - 27f, grabCard.y + 35f + 4f);
+            DrawHostBadge(highStrengthRow);
 
             DrawToggle(
                 new Rect(
@@ -2116,17 +2126,17 @@ namespace RepoInsighware
                 "0.0x"
             );
 
+            Rect rapidFireRow = HostSlot(new Rect(
+                weaponCard.x + 12f,
+                weaponCard.y + 134f,
+                weaponCard.width - 24f,
+                20f));
             DrawToggle(
-                new Rect(
-                    weaponCard.x + 12f,
-                    weaponCard.y + 134f,
-                    weaponCard.width - 24f,
-                    20f
-                ),
+                rapidFireRow,
                 "Rapid Fire",
                 ref gunRapidFire
             );
-            DrawHostBadge(weaponCard.x + weaponCard.width - 27f, weaponCard.y + 134f + 4f);
+            DrawHostBadge(rapidFireRow);
 
             DrawSlider(
                 new Rect(
@@ -2143,17 +2153,17 @@ namespace RepoInsighware
                 "0.00s"
             );
 
+            Rect extraBulletsRow = HostSlot(new Rect(
+                weaponCard.x + 12f,
+                weaponCard.y + 184f,
+                weaponCard.width - 24f,
+                20f));
             DrawToggle(
-                new Rect(
-                    weaponCard.x + 12f,
-                    weaponCard.y + 184f,
-                    weaponCard.width - 24f,
-                    20f
-                ),
+                extraBulletsRow,
                 "Extra Bullets",
                 ref gunExtraBullets
             );
-            DrawHostBadge(weaponCard.x + weaponCard.width - 27f, weaponCard.y + 184f + 4f);
+            DrawHostBadge(extraBulletsRow);
 
             DrawSliderInt(
                 new Rect(
@@ -2169,29 +2179,29 @@ namespace RepoInsighware
                 10
             );
 
+            Rect silentShotsRow = HostSlot(new Rect(
+                weaponCard.x + 12f,
+                weaponCard.y + 234f,
+                weaponCard.width - 24f,
+                20f));
             DrawToggle(
-                new Rect(
-                    weaponCard.x + 12f,
-                    weaponCard.y + 234f,
-                    weaponCard.width - 24f,
-                    20f
-                ),
+                silentShotsRow,
                 "Silent Shots",
                 ref gunSilentShots
             );
-            DrawHostBadge(weaponCard.x + weaponCard.width - 27f, weaponCard.y + 234f + 4f);
+            DrawHostBadge(silentShotsRow);
 
+            Rect noMisfireRow = HostSlot(new Rect(
+                weaponCard.x + 12f,
+                weaponCard.y + 257f,
+                weaponCard.width - 24f,
+                20f));
             DrawToggle(
-                new Rect(
-                    weaponCard.x + 12f,
-                    weaponCard.y + 257f,
-                    weaponCard.width - 24f,
-                    20f
-                ),
+                noMisfireRow,
                 "No Misfire",
                 ref gunNoMisfire
             );
-            DrawHostBadge(weaponCard.x + weaponCard.width - 27f, weaponCard.y + 257f + 4f);
+            DrawHostBadge(noMisfireRow);
 
             DrawCardDescription(
                 new Rect(
@@ -2715,35 +2725,35 @@ namespace RepoInsighware
                 float btnGap = 6f;
                 float btnW = (pw - btnGap * (btnCount - 1)) / btnCount;
 
-                Rect healBtn = new Rect(px, btnY, btnW, btnH);
+                Rect healBtn = HostSlot(new Rect(px, btnY, btnW, btnH));
                 if (DrawActionButton(healBtn, "Heal", UIThemeStyleRender.Accent))
                     HealPlayerDirect(player);
-                DrawHostBadge(healBtn.xMax + 3f, healBtn.y + 6f);
+                DrawHostBadge(healBtn);
 
-                Rect reviveBtn = new Rect(px + (btnW + btnGap), btnY, btnW, btnH);
+                Rect reviveBtn = HostSlot(new Rect(px + (btnW + btnGap), btnY, btnW, btnH));
                 if (DrawActionButton(reviveBtn, "Revive", UIThemeStyleRender.Accent))
                     RevivePlayerDirect(player);
-                DrawHostBadge(reviveBtn.xMax + 3f, reviveBtn.y + 6f);
+                DrawHostBadge(reviveBtn);
 
-                Rect killBtn = new Rect(px + (btnW + btnGap) * 2f, btnY, btnW, btnH);
+                Rect killBtn = HostSlot(new Rect(px + (btnW + btnGap) * 2f, btnY, btnW, btnH));
                 if (DrawActionButton(killBtn, "Kill", UIThemeStyleRender.Accent))
                     KillPlayerDirect(player);
-                DrawHostBadge(killBtn.xMax + 3f, killBtn.y + 6f);
+                DrawHostBadge(killBtn);
 
                 Rect tpBtn = new Rect(px + (btnW + btnGap) * 3f, btnY, btnW, btnH);
                 if (DrawActionButton(tpBtn, "TP", UIThemeStyleRender.Accent))
                     TeleportToPlayerDirect(player);
 
-                Rect tpMeBtn = new Rect(px + (btnW + btnGap) * 4f, btnY, btnW, btnH);
+                Rect tpMeBtn = HostSlot(new Rect(px + (btnW + btnGap) * 4f, btnY, btnW, btnH));
                 if (DrawActionButton(tpMeBtn, "TP To Me", UIThemeStyleRender.Accent))
                     TeleportPlayerToMeDirect(player);
-                DrawHostBadge(tpMeBtn.xMax + 3f, tpMeBtn.y + 6f);
+                DrawHostBadge(tpMeBtn);
 
                 // Per-player Auto-Heal toggle.
                 bool autoHeal = playerAutoHealIds.Contains(player.GetInstanceID());
-                Rect autoHealRow = new Rect(px, btnY + btnH + 10f, pw, 22f);
+                Rect autoHealRow = HostSlot(new Rect(px, btnY + btnH + 10f, pw, 22f));
                 DrawToggle(autoHealRow, "Auto-Heal", ref autoHeal);
-                DrawHostBadge(autoHealRow.xMax - 15f, autoHealRow.y + 5f);
+                DrawHostBadge(autoHealRow);
 
                 if (autoHeal)
                     playerAutoHealIds.Add(player.GetInstanceID());
@@ -2769,9 +2779,9 @@ namespace RepoInsighware
             float ax = actionsCard.x + 12f;
             float aw = actionsCard.width - 24f;
 
-            Rect reviveTeamRow = new Rect(ax, actionsCard.y + 40f, aw, 22f);
+            Rect reviveTeamRow = HostSlot(new Rect(ax, actionsCard.y + 40f, aw, 22f));
             DrawToggle(reviveTeamRow, "Auto-Revive Team", ref autoReviveTeam);
-            DrawHostBadge(reviveTeamRow.xMax - 15f, reviveTeamRow.y + 5f);
+            DrawHostBadge(reviveTeamRow);
 
             DrawCardDescription(
                 new Rect(ax, reviveTeamRow.yMax + 2f, aw, 16f),
@@ -2781,15 +2791,15 @@ namespace RepoInsighware
             float actBtnH = 24f;
             float actBtnW = (aw - 8f) * 0.5f;
 
-            Rect truckBtn = new Rect(ax, actBtnY, actBtnW, actBtnH);
+            Rect truckBtn = HostSlot(new Rect(ax, actBtnY, actBtnW, actBtnH));
             if (DrawActionButton(truckBtn, "Teleport All To Truck", UIThemeStyleRender.Accent))
                 TeleportAllPlayersCore(false);
-            DrawHostBadge(truckBtn.xMax + 3f, truckBtn.y + 6f);
+            DrawHostBadge(truckBtn);
 
-            Rect allMeBtn = new Rect(ax + actBtnW + 8f, actBtnY, actBtnW, actBtnH);
+            Rect allMeBtn = HostSlot(new Rect(ax + actBtnW + 8f, actBtnY, actBtnW, actBtnH));
             if (DrawActionButton(allMeBtn, "Teleport All To Me", UIThemeStyleRender.Accent))
                 TeleportAllPlayersCore(true);
-            DrawHostBadge(allMeBtn.xMax + 3f, allMeBtn.y + 6f);
+            DrawHostBadge(allMeBtn);
 
             DrawStatus(area, actionsCard.yMax - area.y + 8f);
         }
@@ -6157,7 +6167,7 @@ namespace RepoInsighware
 
             float spawnButtonY = card.yMax - 48f;
             bool canSpawn = cachedHostOrSolo && record != null && CanSpawnItemRecord(record);
-            Rect spawnItemBtn = new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f);
+            Rect spawnItemBtn = HostSlot(new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f));
             if (DrawActionButton(
                 spawnItemBtn,
                 "SPAWN ITEM",
@@ -6167,7 +6177,7 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 SpawnSelectedItem();
             }
-            DrawHostBadge(spawnItemBtn.xMax - 15f, spawnItemBtn.y + 10f);
+            DrawHostBadge(spawnItemBtn);
 
             GUI.Label(
                 new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
@@ -6360,7 +6370,7 @@ namespace RepoInsighware
 
             float spawnButtonY = card.yMax - 48f;
             bool canSpawn = cachedHostOrSolo && selectedIndex >= 0;
-            Rect spawnPreviewBtn = new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f);
+            Rect spawnPreviewBtn = HostSlot(new Rect(card.x + 12f, spawnButtonY, card.width - 24f, 32f));
             if (DrawActionButton(
                 spawnPreviewBtn,
                 valuable ? "SPAWN VALUABLE" : "SPAWN ITEM",
@@ -6379,7 +6389,7 @@ namespace RepoInsighware
                     SpawnSelectedItem();
                 }
             }
-            DrawHostBadge(spawnPreviewBtn.xMax - 15f, spawnPreviewBtn.y + 10f);
+            DrawHostBadge(spawnPreviewBtn);
 
             GUI.Label(
                 new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
@@ -7448,12 +7458,12 @@ namespace RepoInsighware
             }
 
             float priceActionWidth = (valCard.width - 30f) * 0.5f;
-            Rect setPricesZeroBtn = new Rect(
+            Rect setPricesZeroBtn = HostSlot(new Rect(
                 valCard.x + 12f,
                 valCard.y + 88f,
                 priceActionWidth,
                 24f
-            );
+            ));
             if (DrawActionButton(
                 setPricesZeroBtn,
                 "Set Prices to 0",
@@ -7462,14 +7472,14 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 SetAllValuablesPrice(false);
             }
-            DrawHostBadge(setPricesZeroBtn.xMax - 15f, setPricesZeroBtn.y + 6f);
+            DrawHostBadge(setPricesZeroBtn);
 
-            Rect setPricesMaxBtn = new Rect(
+            Rect setPricesMaxBtn = HostSlot(new Rect(
                 valCard.x + 18f + priceActionWidth,
                 valCard.y + 88f,
                 priceActionWidth,
                 24f
-            );
+            ));
             if (DrawActionButton(
                 setPricesMaxBtn,
                 "Set Prices to Max",
@@ -7478,7 +7488,7 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 SetAllValuablesPrice(true);
             }
-            DrawHostBadge(setPricesMaxBtn.xMax - 15f, setPricesMaxBtn.y + 6f);
+            DrawHostBadge(setPricesMaxBtn);
 
             if (DrawActionButton(
                 new Rect(
@@ -7543,12 +7553,12 @@ namespace RepoInsighware
                 addMoneyInput
             );
 
-            Rect addMoneyBtn = new Rect(
+            Rect addMoneyBtn = HostSlot(new Rect(
                 moneyCard.x + 293f,
                 moneyCard.y + 34f,
                 170f,
                 26f
-            );
+            ));
             if (DrawActionButton(
                 addMoneyBtn,
                 "Add money",
@@ -7556,7 +7566,7 @@ namespace RepoInsighware
             {
                 AddMoneyFromRoundEndLogic();
             }
-            DrawHostBadge(addMoneyBtn.xMax - 15f, addMoneyBtn.y + 7f);
+            DrawHostBadge(addMoneyBtn);
 
             GUI.Label(
                 new Rect(
@@ -7579,12 +7589,12 @@ namespace RepoInsighware
                 removeMoneyInput
             );
 
-            Rect removeMoneyBtn = new Rect(
+            Rect removeMoneyBtn = HostSlot(new Rect(
                 moneyCard.x + 293f,
                 moneyCard.y + 66f,
                 170f,
                 26f
-            );
+            ));
             if (DrawActionButton(
                 removeMoneyBtn,
                 "Remove money",
@@ -7592,7 +7602,7 @@ namespace RepoInsighware
             {
                 RemoveMoneyFromRoundEndLogic();
             }
-            DrawHostBadge(removeMoneyBtn.xMax - 15f, removeMoneyBtn.y + 7f);
+            DrawHostBadge(removeMoneyBtn);
 
             GUI.Label(
                 new Rect(moneyCard.x + 12f, moneyCard.y + 99f, 95f, 22f),
@@ -7605,7 +7615,7 @@ namespace RepoInsighware
                 setMoneyInput
             );
 
-            Rect setMoneyBtn = new Rect(moneyCard.x + 293f, moneyCard.y + 98f, 170f, 26f);
+            Rect setMoneyBtn = HostSlot(new Rect(moneyCard.x + 293f, moneyCard.y + 98f, 170f, 26f));
             if (DrawActionButton(
                 setMoneyBtn,
                 "Set money",
@@ -7613,7 +7623,7 @@ namespace RepoInsighware
             {
                 SetMoneyExact();
             }
-            DrawHostBadge(setMoneyBtn.xMax - 15f, setMoneyBtn.y + 7f);
+            DrawHostBadge(setMoneyBtn);
 
             DrawRestrictionNote(
                 new Rect(moneyCard.x + 12f, moneyCard.y + 128f, moneyCard.width - 24f, 12f),
@@ -7646,9 +7656,9 @@ namespace RepoInsighware
 
             float tokenGap = 6f;
             float labelColW = 62f;
-            // Each button leaves 14px for its host badge.
+            // HostSlot() takes the badge gutter out of each column.
             float tokenButtonW =
-                (tokenCard.width - 24f - labelColW - tokenGap * 3f - 14f * 4f) / 4f;
+                (tokenCard.width - 24f - labelColW - tokenGap * 3f) / 4f;
 
             GUI.Label(
                 new Rect(tokenCard.x + 12f, tokenCard.y + 62f, labelColW, 24f),
@@ -7658,8 +7668,8 @@ namespace RepoInsighware
 
             for (int i = 0; i < taxTokenLabels.Length; i++)
             {
-                float tokenX = tokenCard.x + 12f + labelColW + i * (tokenButtonW + tokenGap + 14f);
-                Rect tokenBtn = new Rect(tokenX, tokenCard.y + 61f, tokenButtonW, 24f);
+                float tokenX = tokenCard.x + 12f + labelColW + i * (tokenButtonW + tokenGap);
+                Rect tokenBtn = HostSlot(new Rect(tokenX, tokenCard.y + 61f, tokenButtonW, 24f));
                 if (DrawActionButton(
                     tokenBtn,
                     taxTokenLabels[i],
@@ -7667,7 +7677,7 @@ namespace RepoInsighware
                 {
                     GiveTaxTokens(i);
                 }
-                DrawHostBadge(tokenBtn.xMax + 2f, tokenBtn.y + 6f);
+                DrawHostBadge(tokenBtn);
             }
 
             // SHOP: keep the existing no-deduction mode and add a separate
@@ -7683,32 +7693,32 @@ namespace RepoInsighware
 
             DrawCard(shopCard, "SHOP");
 
-            Rect freeShopRow = new Rect(shopCard.x + 12f, shopCard.y + 32f,
-                shopCard.width - 24f, 20f);
+            Rect freeShopRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 32f,
+                shopCard.width - 24f, 20f));
             DrawToggle(
                 freeShopRow,
                 "Free Shop (all items are free)",
                 ref freeShop
             );
-            DrawHostBadge(freeShopRow.xMax - 15f, freeShopRow.y + 4f);
+            DrawHostBadge(freeShopRow);
 
-            Rect buyWithoutFundsRow = new Rect(shopCard.x + 12f, shopCard.y + 55f,
-                shopCard.width - 24f, 20f);
+            Rect buyWithoutFundsRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 55f,
+                shopCard.width - 24f, 20f));
             DrawToggle(
                 buyWithoutFundsRow,
                 "Buy Without Funds (keep current balance)",
                 ref shopBuyWithoutFunds
             );
-            DrawHostBadge(buyWithoutFundsRow.xMax - 15f, buyWithoutFundsRow.y + 4f);
+            DrawHostBadge(buyWithoutFundsRow);
 
-            Rect fastTokenRow = new Rect(shopCard.x + 12f, shopCard.y + 80f,
-                shopCard.width - 24f, 20f);
+            Rect fastTokenRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 80f,
+                shopCard.width - 24f, 20f));
             DrawToggle(
                 fastTokenRow,
                 "Fast Token Spend (skip machine cooldown)",
                 ref fastTokenSpend
             );
-            DrawHostBadge(fastTokenRow.xMax - 15f, fastTokenRow.y + 4f);
+            DrawHostBadge(fastTokenRow);
 
             GUI.Label(
                 new Rect(shopCard.x + 12f, shopCard.y + 105f,
@@ -7907,12 +7917,12 @@ namespace RepoInsighware
             );
 
             const float progressButtonGap = 8f;
-            const float maxButtonWidth = 118f;
+            float maxButtonWidth = HostSlotWidth(118f);
             float progressButtonX = progressCard.x + 12f;
             float progressButtonY = progressCard.y + 66f;
             float progressButtonWidth = progressCard.width - 24f - maxButtonWidth - progressButtonGap;
 
-            Rect applyCompletedBtn = new Rect(progressButtonX, progressButtonY, progressButtonWidth, 25f);
+            Rect applyCompletedBtn = HostSlot(new Rect(progressButtonX, progressButtonY, progressButtonWidth, 25f));
             if (DrawActionButton(
                 applyCompletedBtn,
                 "Apply completed level count (host / solo)",
@@ -7921,9 +7931,9 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 ApplyCompletedLevels();
             }
-            DrawHostBadge(applyCompletedBtn.xMax - 15f, applyCompletedBtn.y + 6f);
+            DrawHostBadge(applyCompletedBtn);
 
-            Rect setMaxLevelsBtn = new Rect(progressButtonX + progressButtonWidth + progressButtonGap, progressButtonY, maxButtonWidth, 25f);
+            Rect setMaxLevelsBtn = HostSlot(new Rect(progressButtonX + progressButtonWidth + progressButtonGap, progressButtonY, maxButtonWidth, 25f));
             if (DrawActionButton(
                 setMaxLevelsBtn,
                 "Set MAX (9999)",
@@ -7934,9 +7944,9 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 ApplyCompletedLevels();
             }
-            DrawHostBadge(setMaxLevelsBtn.xMax - 15f, setMaxLevelsBtn.y + 6f);
+            DrawHostBadge(setMaxLevelsBtn);
 
-            Rect nextLevelBtn = new Rect(progressCard.x + 12f, progressCard.y + 94f, progressCard.width - 24f, 25f);
+            Rect nextLevelBtn = HostSlot(new Rect(progressCard.x + 12f, progressCard.y + 94f, progressCard.width - 24f, 25f));
             if (DrawActionButton(
                 nextLevelBtn,
                 "Go to Next Level (host / solo)",
@@ -7945,7 +7955,7 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 NextLevel();
             }
-            DrawHostBadge(nextLevelBtn.xMax - 15f, nextLevelBtn.y + 6f);
+            DrawHostBadge(nextLevelBtn);
 
             DrawRestrictionNote(
                 new Rect(progressCard.x + 12f, progressCard.y + 119f, progressCard.width - 24f, 10f),
@@ -7985,7 +7995,7 @@ namespace RepoInsighware
             float moonButtonWidth = (moonCard.width - 24f - moonButtonGap) * 0.5f;
             float moonButtonY = moonCard.y + 61f;
 
-            Rect applyMoonBtn = new Rect(moonCard.x + 12f, moonButtonY, moonButtonWidth, 24f);
+            Rect applyMoonBtn = HostSlot(new Rect(moonCard.x + 12f, moonButtonY, moonButtonWidth, 24f));
             if (DrawActionButton(
                 applyMoonBtn,
                 "Apply Moon Level (host / solo)",
@@ -7994,9 +8004,9 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 ApplyMoonLevel();
             }
-            DrawHostBadge(applyMoonBtn.xMax - 15f, applyMoonBtn.y + 6f);
+            DrawHostBadge(applyMoonBtn);
 
-            Rect setMaxMoonBtn = new Rect(moonCard.x + 12f + moonButtonWidth + moonButtonGap, moonButtonY, moonButtonWidth, 24f);
+            Rect setMaxMoonBtn = HostSlot(new Rect(moonCard.x + 12f + moonButtonWidth + moonButtonGap, moonButtonY, moonButtonWidth, 24f));
             if (DrawActionButton(
                 setMaxMoonBtn,
                 "Set MAX MOON",
@@ -8007,7 +8017,7 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 ApplyMoonLevel();
             }
-            DrawHostBadge(setMaxMoonBtn.xMax - 15f, setMaxMoonBtn.y + 6f);
+            DrawHostBadge(setMaxMoonBtn);
 
             string currentMoonName = actualMoonLevel > 0 && run != null
                 ? run.MoonGetName(actualMoonLevel)
@@ -8186,7 +8196,7 @@ namespace RepoInsighware
                 bodyStyle
             );
 
-            Rect gotoSelectedBtn = new Rect(selectorCard.x + 12f, selectorCard.y + 116f, selectorCard.width - 24f, 25f);
+            Rect gotoSelectedBtn = HostSlot(new Rect(selectorCard.x + 12f, selectorCard.y + 116f, selectorCard.width - 24f, 25f));
             if (DrawActionButton(
                 gotoSelectedBtn,
                 "Go to Selected Level (host / solo)",
@@ -8195,9 +8205,9 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 JumpToSelectedLevel();
             }
-            DrawHostBadge(gotoSelectedBtn.xMax - 15f, gotoSelectedBtn.y + 6f);
+            DrawHostBadge(gotoSelectedBtn);
 
-            Rect mapPoolBtn = new Rect(selectorCard.x + 12f, selectorCard.y + 144f, selectorCard.width - 24f, 24f);
+            Rect mapPoolBtn = HostSlot(new Rect(selectorCard.x + 12f, selectorCard.y + 144f, selectorCard.width - 24f, 24f));
             if (DrawActionButton(
                 mapPoolBtn,
                 IsSelectedMapBanned() ? "Add Back to Map Pool" : "Remove from Map Pool",
@@ -8205,15 +8215,15 @@ namespace RepoInsighware
             {
                 ToggleSelectedMapBan();
             }
-            DrawHostBadge(mapPoolBtn.xMax - 15f, mapPoolBtn.y + 6f);
+            DrawHostBadge(mapPoolBtn);
 
-            Rect mapFilterRow = new Rect(selectorCard.x + 12f, selectorCard.y + 172f, selectorCard.width - 24f, 22f);
+            Rect mapFilterRow = HostSlot(new Rect(selectorCard.x + 12f, selectorCard.y + 172f, selectorCard.width - 24f, 22f));
             mapFilterEnabled = DrawModernToggleButton(
                 mapFilterRow,
                 "Enable Map Filter",
                 mapFilterEnabled
             );
-            DrawHostBadge(mapFilterRow.xMax - 15f, mapFilterRow.y + 5f);
+            DrawHostBadge(mapFilterRow);
 
             DrawRestrictionNote(
                 new Rect(selectorCard.x + 12f, selectorCard.y + 194f, selectorCard.width - 24f, 10f),
@@ -8270,7 +8280,7 @@ namespace RepoInsighware
             const float toolGap = 10f;
             float toolW = (toolsCard.width - 24f - toolGap * 2f) / 3f;
 
-            Rect teleportAllItemsBtn = new Rect(toolsCard.x + 12f, toolsCard.y + 35f, toolW, 26f);
+            Rect teleportAllItemsBtn = HostSlot(new Rect(toolsCard.x + 12f, toolsCard.y + 35f, toolW, 26f));
             if (DrawActionButton(
                 teleportAllItemsBtn,
                 "Teleport All Items",
@@ -8278,9 +8288,9 @@ namespace RepoInsighware
             {
                 TeleportAllItemsToPlayer();
             }
-            DrawHostBadge(teleportAllItemsBtn.xMax - 15f, teleportAllItemsBtn.y + 7f);
+            DrawHostBadge(teleportAllItemsBtn);
 
-            Rect removeLookedAtBtn = new Rect(toolsCard.x + 12f + toolW + toolGap, toolsCard.y + 35f, toolW, 26f);
+            Rect removeLookedAtBtn = HostSlot(new Rect(toolsCard.x + 12f + toolW + toolGap, toolsCard.y + 35f, toolW, 26f));
             if (DrawActionButton(
                 removeLookedAtBtn,
                 "Remove Looked At",
@@ -8288,9 +8298,9 @@ namespace RepoInsighware
             {
                 RemoveLookedAtObject();
             }
-            DrawHostBadge(removeLookedAtBtn.xMax - 15f, removeLookedAtBtn.y + 7f);
+            DrawHostBadge(removeLookedAtBtn);
 
-            Rect removeAllLootBtn = new Rect(toolsCard.x + 12f + (toolW + toolGap) * 2f, toolsCard.y + 35f, toolW, 26f);
+            Rect removeAllLootBtn = HostSlot(new Rect(toolsCard.x + 12f + (toolW + toolGap) * 2f, toolsCard.y + 35f, toolW, 26f));
             if (DrawActionButton(
                 removeAllLootBtn,
                 "Remove All Loot",
@@ -8298,7 +8308,7 @@ namespace RepoInsighware
             {
                 RemoveAllLoot();
             }
-            DrawHostBadge(removeAllLootBtn.xMax - 15f, removeAllLootBtn.y + 7f);
+            DrawHostBadge(removeAllLootBtn);
 
             DrawRestrictionNote(
                 new Rect(toolsCard.x + 12f, toolsCard.y + 63f, toolsCard.width - 24f, 12f),
@@ -9024,13 +9034,41 @@ namespace RepoInsighware
         // HOST BADGES  --  small (!) circles next to every function that
         // needs host. Hover smoothly reveals a tooltip; badges hide in
         // solo mode (multiplayer only).
+        //
+        // Layout rule: the badge always sits HostBadgeGap to the right of its
+        // control, vertically centred, never on top of it. The room for it is
+        // cut out of the control's own area:
+        //     Rect btn = HostSlot(new Rect(...));
+        //     DrawActionButton(btn, ...);
+        //     DrawHostBadge(btn);
+        //
+        // The tooltip is drawn by the window that owns the badge, at the end of
+        // its callback. GUI.Window contents run after OnGUI in their own
+        // coordinate space, so a tooltip drawn from OnGUI ends up in the wrong
+        // place and underneath the window.
         // ============================================================
 
         private const float HostBadgeSize = 12f;
-        private bool hostBadgeHovered;
-        private Vector2 hostBadgeHoverPos;
-        private float hostBadgeTooltipAlpha;
+        private const float HostBadgeGap = 4f;
+        private const string HostBadgeTip = "This function requires host.";
+
+        private sealed class HostTipState
+        {
+            public bool Hovered;
+            public Rect Anchor;     // hovered badge, in window coordinates
+            public float Alpha;
+            public int LastFrame;
+        }
+
+        private readonly HostTipState mainHostTip = new HostTipState();
+        private readonly HostTipState enemyPopupHostTip = new HostTipState();
+        private HostTipState currentHostTip;
+        private Vector2 hostBadgeWindowOrigin;
+        private Rect hostBadgeClip;     // where badges can be hovered, in window coordinates
+
         private static Texture2D hostBadgeCircleTex;
+        private GUIStyle hostBadgeMarkStyle;
+        private GUIStyle hostBadgeTipStyle;
 
         private static Texture2D HostBadgeCircleTexture()
         {
@@ -9064,89 +9102,166 @@ namespace RepoInsighware
             catch { return false; }
         }
 
-        // Small minimalist (!) circle at (x, y); tracks hover for the tooltip.
-        private void DrawHostBadge(float x, float y)
+        // Cuts the badge gutter off the right side of a control's area.
+        // Without visible badges the control keeps its full width.
+        private static Rect HostSlot(Rect area)
         {
-            DrawHostBadge(x, y, Vector2.zero);
+            if (HostBadgesVisible())
+                area.width = Mathf.Max(1f, area.width - HostBadgeGap - HostBadgeSize);
+
+            return area;
         }
 
-        // spaceOffset converts the current IMGUI space (e.g. inside a GUI.Window
-        // callback) into the top-level space the tooltip is drawn in.
-        private void DrawHostBadge(float x, float y, Vector2 spaceOffset)
+        // Area width that leaves controlWidth for the control itself after HostSlot().
+        private static float HostSlotWidth(float controlWidth)
         {
-            if (!HostBadgesVisible())
+            return HostBadgesVisible()
+                ? controlWidth + HostBadgeGap + HostBadgeSize
+                : controlWidth;
+        }
+
+        // Call at the start of a GUI.Window callback, before any badge is drawn.
+        private void BeginHostBadges(HostTipState tip, Rect window)
+        {
+            currentHostTip = tip;
+            hostBadgeWindowOrigin = GUIUtility.GUIToScreenPoint(Vector2.zero);
+            hostBadgeClip = window;
+        }
+
+        // Limits badge hover to a visible area given in the current GUI space.
+        // Returns the previous clip so nested scroll views can restore it.
+        private Rect SetHostBadgeClip(Rect visible)
+        {
+            Rect previous = hostBadgeClip;
+            Vector2 origin = GUIUtility.GUIToScreenPoint(visible.position) - hostBadgeWindowOrigin;
+            hostBadgeClip = Rect.MinMaxRect(
+                Mathf.Max(previous.xMin, origin.x),
+                Mathf.Max(previous.yMin, origin.y),
+                Mathf.Min(previous.xMax, origin.x + visible.width),
+                Mathf.Min(previous.yMax, origin.y + visible.height));
+            return previous;
+        }
+
+        // Small minimalist (!) circle to the right of a control laid out with HostSlot().
+        private void DrawHostBadge(Rect control)
+        {
+            Event e = Event.current;
+            if (e == null || e.type != EventType.Repaint || !HostBadgesVisible())
                 return;
 
-            Rect badge = new Rect(x, y, HostBadgeSize, HostBadgeSize);
-            if (badge.Contains(Event.current.mousePosition))
-            {
-                hostBadgeHovered = true;
-                hostBadgeHoverPos = Event.current.mousePosition + spaceOffset;
-            }
+            Rect badge = new Rect(
+                Mathf.Round(control.xMax + HostBadgeGap),
+                Mathf.Round(control.center.y - HostBadgeSize * 0.5f),
+                HostBadgeSize,
+                HostBadgeSize);
+
+            TrackHostBadgeHover(badge, e.mousePosition);
 
             Color prev = GUI.color;
             GUI.color = new Color(0.96f, 0.72f, 0.24f, 0.92f);
             GUI.DrawTexture(badge, HostBadgeCircleTexture());
-            GUI.color = prev;
 
-            GUIStyle mark = new GUIStyle(GUI.skin.label)
+            if (hostBadgeMarkStyle == null)
             {
-                fontSize = 8,
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleCenter
-            };
-            Color markPrev = GUI.color;
+                hostBadgeMarkStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 8,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleCenter,
+                    wordWrap = false,
+                    clipping = TextClipping.Overflow,
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+            }
+
             GUI.color = new Color(0.12f, 0.10f, 0.05f, 0.95f);
-            GUI.Label(badge, "!", mark);
-            GUI.color = markPrev;
+            GUI.Label(badge, "!", hostBadgeMarkStyle);
+            GUI.color = prev;
         }
 
-        // Called at the very end of OnGUI so the tooltip draws on top.
-        private void DrawHostBadgeTooltip()
+        private void TrackHostBadgeHover(Rect badge, Vector2 mouse)
         {
-            if (!HostBadgesVisible())
-            {
-                hostBadgeHovered = false;
-                hostBadgeTooltipAlpha = Mathf.MoveTowards(
-                    hostBadgeTooltipAlpha, 0f, Time.unscaledDeltaTime * 7f);
-                return;
-            }
+            // Slightly larger than the circle, but still clear of the control.
+            const float hoverPad = 3f;
+            Rect hoverArea = new Rect(
+                badge.x - hoverPad, badge.y - hoverPad,
+                badge.width + hoverPad * 2f, badge.height + hoverPad * 2f);
 
-            if (Event.current.type == EventType.Repaint)
-            {
-                hostBadgeTooltipAlpha = Mathf.MoveTowards(
-                    hostBadgeTooltipAlpha,
-                    hostBadgeHovered ? 1f : 0f,
-                    Time.unscaledDeltaTime * 7f);
-            }
-            hostBadgeHovered = false;
-
-            if (hostBadgeTooltipAlpha <= 0.01f)
+            if (currentHostTip == null || !hoverArea.Contains(mouse))
                 return;
 
-            const string tip = "This function requires host.";
-            float w = 172f;
-            float h = 24f;
-            Rect box = new Rect(
-                hostBadgeHoverPos.x + 14f,
-                hostBadgeHoverPos.y + 16f,
-                w,
-            h);
+            Vector2 screenMouse = GUIUtility.GUIToScreenPoint(mouse);
+            if (!hostBadgeClip.Contains(screenMouse - hostBadgeWindowOrigin))
+                return;
 
+            // The enemy popup covers part of the page beneath it.
+            if (currentHostTip == mainHostTip && activeTab == TAB_ENEMIES &&
+                enemyPopupTarget != null && enemyPopupRect.Contains(screenMouse))
+                return;
+
+            Vector2 origin = GUIUtility.GUIToScreenPoint(badge.position) - hostBadgeWindowOrigin;
+            currentHostTip.Hovered = true;
+            currentHostTip.Anchor = new Rect(origin.x, origin.y, badge.width, badge.height);
+        }
+
+        // Call at the end of the GUI.Window callback that called BeginHostBadges(),
+        // outside of any group, so the tooltip lies above the window contents.
+        // It is anchored to the badge and does not follow the mouse.
+        private void DrawHostBadgeTooltip(Vector2 windowSize, float windowAlpha)
+        {
+            Event e = Event.current;
+            HostTipState tip = currentHostTip;
+            if (tip == null || e == null || e.type != EventType.Repaint)
+                return;
+
+            // The window was closed in between: do not resume an old fade.
+            if (Time.frameCount - tip.LastFrame > 1)
+                tip.Alpha = 0f;
+            tip.LastFrame = Time.frameCount;
+
+            tip.Alpha = Mathf.MoveTowards(
+                tip.Alpha,
+                tip.Hovered ? 1f : 0f,
+                Time.unscaledDeltaTime * 7f);
+            tip.Hovered = false;
+
+            if (tip.Alpha <= 0.01f || !HostBadgesVisible())
+                return;
+
+            const float margin = 8f;
+            const float offset = 6f;
+            const float w = 172f;
+            const float h = 24f;
+
+            // Centred under the badge, kept inside the window; flips above near the bottom.
+            float x = Mathf.Clamp(
+                tip.Anchor.center.x - w * 0.5f,
+                margin,
+                Mathf.Max(margin, windowSize.x - w - margin));
+            float y = tip.Anchor.yMax + offset;
+            if (y + h > windowSize.y - margin)
+                y = tip.Anchor.y - offset - h;
+
+            Rect box = new Rect(Mathf.Round(x), Mathf.Round(y), w, h);
+            float alpha = tip.Alpha * windowAlpha;
             Color prev = GUI.color;
-            GUI.color = new Color(1f, 1f, 1f, hostBadgeTooltipAlpha);
 
-            Color bgPrev = GUI.color;
-            GUI.color = new Color(0.10f, 0.11f, 0.13f, 0.94f * hostBadgeTooltipAlpha);
+            GUI.color = new Color(0.10f, 0.11f, 0.13f, 0.94f * alpha);
             GUI.DrawTexture(box, Texture2D.whiteTexture);
-            GUI.color = bgPrev;
 
-            GUIStyle tipStyle = new GUIStyle(GUI.skin.label)
+            if (hostBadgeTipStyle == null)
             {
-                fontSize = 10,
-                alignment = TextAnchor.MiddleCenter
-            };
-            GUI.Label(box, tip, tipStyle);
+                hostBadgeTipStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 10,
+                    alignment = TextAnchor.MiddleCenter
+                };
+            }
+
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.Label(box, HostBadgeTip, hostBadgeTipStyle);
+
             GUI.color = prev;
         }
 

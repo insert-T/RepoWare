@@ -41,6 +41,7 @@ namespace RepoInsighware
         private const float VisualizerCartCardHeight = 118f;
         private const float VisualizerRingCardHeight = 132f;
         private const float VisualizerStatsCardHeight = 104f;
+        private const float VisualizerIslandCardHeight = 82f;
 
         // Cart cache (PhysGrabCart is read through reflection by type name so a
         // renamed game class degrades to "no HUD" instead of breaking the build).
@@ -113,6 +114,7 @@ namespace RepoInsighware
             return 49f + VisualizerCartCardHeight + 12f +
                    VisualizerRingCardHeight + 12f +
                    VisualizerStatsCardHeight + 12f +
+                   VisualizerIslandCardHeight + 12f +
                    EspWorldVisualCardHeight + 8f + 39f;
         }
 
@@ -182,7 +184,13 @@ namespace RepoInsighware
                 statsFpsSmooth += (instantFps - statsFpsSmooth) * blend;
             }
 
-            if (!visualizerCartHud && !valuableRingEnabled && !sessionStatsEnabled)
+            // Reset here, not in DrawSessionStatsPlaque(): that is never called while the
+            // plaque is hidden. Makes the entrance animation replay on every re-enable.
+            if (!sessionStatsEnabled)
+                statsWasEnabled = false;
+
+            if (!visualizerCartHud && !valuableRingEnabled && !sessionStatsEnabled &&
+                !IslandWants(IslandCart))
                 return;
 
             visualizerCartSearchTimer -= dt;
@@ -421,9 +429,19 @@ namespace RepoInsighware
             DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 57f, statsCard.width - 24f, 20f),
                 "Count-Up Animation", ref sessionStatsAnimate);
             GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 82f, statsCard.width - 24f, 18f),
-                "Small translucent plaque in the bottom-left corner.", featureStatusStyle);
+                "Drag the plaque anywhere while the menu is open.", featureStatusStyle);
             y += VisualizerStatsCardHeight + 12f;
 
+            Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
+            DrawCard(islandCard, "ISLAND");
+            bool islandWasEnabled = islandEnabled;
+            DrawToggle(new Rect(islandCard.x + 12f, islandCard.y + 35f, islandCard.width - 24f, 20f),
+                "Show Island", ref islandEnabled);
+            if (islandWasEnabled != islandEnabled)
+                MarkUiCfgDirty();
+            GUI.Label(new Rect(islandCard.x + 12f, islandCard.y + 60f, islandCard.width - 24f, 18f),
+                "Drag to move. Press its gear to choose what it shows.", featureStatusStyle);
+            y += VisualizerIslandCardHeight + 12f;
 
             // Moved from Overview: noise indicator + enemy trajectory card.
             DrawWorldVisualsCard(new Rect(area.x, y, area.width, EspWorldVisualCardHeight));
@@ -983,12 +1001,6 @@ namespace RepoInsighware
             if (!EspShouldDraw())
                 return;
 
-            if (!sessionStatsEnabled)
-            {
-                statsWasEnabled = false;
-                return;
-            }
-
             EnsureVisualizerStyles();
             float now = Time.unscaledTime;
             if (!statsWasEnabled)
@@ -1032,11 +1044,9 @@ namespace RepoInsighware
 
             const float plaqueWidth = 178f;
             const float plaqueHeight = 60f;
-            Rect plaque = new Rect(
-                16f - (1f - ease) * 10f,
-                Screen.height - plaqueHeight - 16f,
-                plaqueWidth,
-                plaqueHeight);
+            // Placed by the user (Island.cs); slides in from the nearer side of the screen.
+            Rect plaque = plaquePlace.GetRect(plaqueWidth, plaqueHeight);
+            plaque.x += (1f - ease) * (plaque.center.x > Screen.width * 0.5f ? 10f : -10f);
 
             Color previous = GUI.color;
 
@@ -1075,6 +1085,7 @@ namespace RepoInsighware
             GUI.Label(new Rect(plaque.xMax - 92f, plaque.y + 40f, 80f, 18f),
                 statsCartText, statsMoneyStyle ?? bodyStyle);
 
+            DrawPlaqueOutline(plaque, ease);
             GUI.color = previous;
         }
     }
