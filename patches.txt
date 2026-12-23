@@ -111,9 +111,9 @@ Notes
   paths -> DrawWindow is a no-op and the normal translucent surface is shown.
 
 
-================================================================================
+====================================================================================
 3) Design/Watermark.cs  —  clock now shows seconds
-================================================================================
+================================================================================ \\
 - The baked-in clock text was "HH:mm" (rebuilt once per minute). It now shows
   local computer time WITH seconds:
       now.ToString("HH:mm:ss")

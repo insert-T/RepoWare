@@ -683,8 +683,9 @@ namespace RepoInsighware
                 }
             }
 
+            // The triangulation is only drawn by the plan view ("Whole level" requests its own).
             enemyMapNavTimer -= dt;
-            if (enemyMapNavTimer <= 0f)
+            if (enemyMapPlanMode && enemyMapNavTimer <= 0f)
             {
                 enemyMapNavTimer = 4f;
                 RefreshEnemyMapGeometry();
@@ -842,6 +843,9 @@ namespace RepoInsighware
             }
         }
 
+        private Color32[] enemyMapCellRow;
+        private Color32[] enemyMapGridRow;
+
         private void RasterizeEnemyMapPlan()
         {
             enemyMapPlanDirty = false;
@@ -869,14 +873,24 @@ namespace RepoInsighware
             float left = enemyMapCenter.x - width * 0.5f / scale;
             float bottom = enemyMapCenter.y - height * 0.5f / scale;
 
+            // Only two different background rows exist: a grid line and a row of cells.
+            if (enemyMapCellRow == null || enemyMapCellRow.Length != width)
+            {
+                enemyMapCellRow = new Color32[width];
+                enemyMapGridRow = new Color32[width];
+            }
+
+            for (int x = 0; x < width; x++)
+            {
+                bool column = Mathf.FloorToInt((left + x / scale) / 5f) != Mathf.FloorToInt((left + (x - 1) / scale) / 5f);
+                enemyMapCellRow[x] = column ? grid : back;
+                enemyMapGridRow[x] = grid;
+            }
+
             for (int y = 0; y < height; y++)
             {
                 bool row = Mathf.FloorToInt((bottom + y / scale) / 5f) != Mathf.FloorToInt((bottom + (y - 1) / scale) / 5f);
-                for (int x = 0; x < width; x++)
-                {
-                    bool column = Mathf.FloorToInt((left + x / scale) / 5f) != Mathf.FloorToInt((left + (x - 1) / scale) / 5f);
-                    enemyMapPixels[y * width + x] = row || column ? grid : back;
-                }
+                Array.Copy(row ? enemyMapGridRow : enemyMapCellRow, 0, enemyMapPixels, y * width, width);
             }
 
             if (enemyMapVertices != null)
@@ -932,15 +946,24 @@ namespace RepoInsighware
                 return;
 
             float sign = area > 0f ? 1f : -1f;
+            float abX = b.x - a.x, abY = b.y - a.y;
+            float bcX = c.x - b.x, bcY = c.y - b.y;
+            float caX = a.x - c.x, caY = a.y - c.y;
+            Color32[] pixels = enemyMapPixels;
             for (int y = minY; y <= maxY; y++)
             {
+                float py = y + 0.5f;
+                float abRow = abX * (py - a.y);
+                float bcRow = bcX * (py - b.y);
+                float caRow = caX * (py - c.y);
+                int row = y * width;
                 for (int x = minX; x <= maxX; x++)
                 {
-                    float px = x + 0.5f, py = y + 0.5f;
-                    if (sign * ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)) >= 0f &&
-                        sign * ((c.x - b.x) * (py - b.y) - (c.y - b.y) * (px - b.x)) >= 0f &&
-                        sign * ((a.x - c.x) * (py - c.y) - (a.y - c.y) * (px - c.x)) >= 0f)
-                        enemyMapPixels[y * width + x] = color;
+                    float px = x + 0.5f;
+                    if (sign * (abRow - abY * (px - a.x)) >= 0f &&
+                        sign * (bcRow - bcY * (px - b.x)) >= 0f &&
+                        sign * (caRow - caY * (px - c.x)) >= 0f)
+                        pixels[row + x] = color;
                 }
             }
         }
@@ -1128,7 +1151,8 @@ namespace RepoInsighware
             if (player != null)
             {
                 Vector2 at = WorldToEnemyMap(player.position, local);
-                Vector3 look = Camera.main != null ? Camera.main.transform.forward : player.forward;
+                Camera mainCamera = Camera.main;
+                Vector3 look = mainCamera != null ? mainCamera.transform.forward : player.forward;
                 Vector2 direction = new Vector2(look.x, -look.z).normalized;
                 if (local.Contains(at))
                 {
@@ -1273,11 +1297,14 @@ namespace RepoInsighware
                 float actions = 60f + 2f * (actionGap + hostActionW) + 4f;
                 float textWidth = row.width - actions - 24f;
                 Rect nameRect = new Rect(row.x + 22f, row.y, textWidth * 0.38f, row.height);
-                GUI.Label(nameRect, info.Name, bodyStyle);
-                GUI.Label(new Rect(nameRect.xMax, row.y, textWidth * 0.62f, row.height),
-                    (info.Health >= 0 ? info.Health + " HP · " : string.Empty) +
-                    EnemyDistanceText(info) + " · " + info.State,
-                    featureStatusStyle);
+                if (Event.current.type == EventType.Repaint)
+                {
+                    GUI.Label(nameRect, info.Name, bodyStyle);
+                    GUI.Label(new Rect(nameRect.xMax, row.y, textWidth * 0.62f, row.height),
+                        (info.Health >= 0 ? info.Health + " HP · " : string.Empty) +
+                        EnemyDistanceText(info) + " · " + info.State,
+                        featureStatusStyle);
+                }
 
                 float bx = row.xMax - actions;
                 if (DrawActionButton(new Rect(bx, row.y + 2f, 60f, 22f), "TP", UIThemeStyleRender.Accent))
@@ -1310,6 +1337,8 @@ namespace RepoInsighware
             return Mathf.RoundToInt(Vector3.Distance(localPlayer.playerTransform.position, info.Anchor.position)) + " m";
         }
 
+        private static readonly string[] EnemySpawnCountLabels = { "x1", "x3", "x5" };
+
         private void DrawEnemySpawnPage(Rect area, ref float y)
         {
             Rect options = new Rect(area.x, y, area.width, 112f);
@@ -1318,14 +1347,14 @@ namespace RepoInsighware
                 new Rect(options.x + 12f, options.y + 37f, options.width - 24f, 26f), EnemySpawnPlaces, enemySpawnPlace);
             enemySpawnCountIndex = DrawEnemyChoice(
                 new Rect(options.x + 12f, options.y + 73f, options.width - 24f, 26f),
-                new[] { "x1", "x3", "x5" }, enemySpawnCountIndex);
+                EnemySpawnCountLabels, enemySpawnCountIndex);
             y += options.height + 10f;
 
             spawnFilterBuffer.Clear();
             for (int i = 0; i < enemySpawnEntries.Count; i++)
             {
                 EnemySetup candidate = enemySpawnEntries[i];
-                if (candidate != null && MatchesSpawnSearch(CleanMonsterName(candidate.name), enemySpawnSearch))
+                if (candidate != null && MatchesSpawnSearch(enemySpawnNames[i], enemySpawnSearch))
                     spawnFilterBuffer.Add(i);
             }
 
@@ -1348,7 +1377,7 @@ namespace RepoInsighware
             {
                 EnemySetup setup = enemySpawnEntries[spawnFilterBuffer[v]];
                 Rect button = HostSlot(new Rect(card.x + 12f + (v % 3) * (buttonWidth + 9f), listTop + (v / 3) * 29f, buttonWidth, 24f));
-                if (DrawActionButton(button, CleanMonsterName(setup.name), UIThemeStyleRender.Accent))
+                if (DrawActionButton(button, enemySpawnNames[spawnFilterBuffer[v]], UIThemeStyleRender.Accent))
                 {
                     selectedEnemySetupIndex = spawnFilterBuffer[v];
                     SpawnEnemies(setup);

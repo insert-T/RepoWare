@@ -221,6 +221,9 @@ namespace RepoInsighware
         private int selectedEnemySetupIndex;
         private float enemyCatalogTimer;
         private readonly List<EnemySetup> enemySpawnEntries = new List<EnemySetup>(32);
+        // Display names of enemySpawnEntries (same indexes). Object.name allocates a new
+        // string on every read, so it is read once per catalog refresh.
+        private readonly List<string> enemySpawnNames = new List<string>(32);
         private static FieldInfo enemyParentEnemyField;
 
         // ============================================================
@@ -509,7 +512,42 @@ namespace RepoInsighware
         private const int SpawnSectionCosmeticBoxes = 2;
         private int spawnActiveSection = SpawnSectionItems;
         private bool spawnSortDescending;
-        private readonly List<int> spawnCatalogIndexBuffer = new List<int>(256);
+        // Filtered and sorted rows of one spawn catalog. Rebuilt only when the catalog,
+        // the search text or the sort order changes, not on every GUI event.
+        private sealed class SpawnRowIndex
+        {
+            public readonly List<int> Rows = new List<int>(256);
+            private int version = -1;
+            private string filter;
+            private bool descending;
+
+            // Hovered row: once it is scrolled out of view it is no longer drawn, so its
+            // highlight has to be told to fade out.
+            public int HoverRow = -1;
+            public int HoverId;
+            public Rect HoverRect;
+
+            /// <summary>Returns true when the rows have to be collected again.</summary>
+            public bool Begin(int catalogVersion, string search, bool sortDescending)
+            {
+                if (version == catalogVersion && descending == sortDescending &&
+                    string.Equals(filter, search, StringComparison.Ordinal))
+                    return false;
+
+                version = catalogVersion;
+                filter = search;
+                descending = sortDescending;
+                Rows.Clear();
+                return true;
+            }
+        }
+
+        private readonly SpawnRowIndex itemRecordRows = new SpawnRowIndex();
+        private readonly SpawnRowIndex itemLabelRows = new SpawnRowIndex();
+        private readonly SpawnRowIndex valuableRows = new SpawnRowIndex();
+
+        // Incremented whenever the item or valuable catalog is rebuilt.
+        private int spawnCatalogVersion;
 
         // ============================================================
         // COSMETIC BOX SPAWNER
@@ -1170,14 +1208,28 @@ namespace RepoInsighware
             UpdateWorldChams();
         }
 
+        // The license label changes at most once a minute, but the header asks for it on
+        // every GUI event: keep the last translation instead of repeating 28 replacements.
+        private static string expiryLabelSource;
+        private static string expiryLabelTranslated;
+
         private static string TranslateExpiryLabel(string label)
         {
             if (string.IsNullOrEmpty(label))
                 return label;
 
-            // Translate known Russian license-expiry wording while preserving
-            // the actual date, duration, and values returned by authorization.
-            string[,] replacements =
+            if (expiryLabelTranslated == null ||
+                !string.Equals(label, expiryLabelSource, StringComparison.Ordinal))
+            {
+                expiryLabelTranslated = TranslateExpiryLabelUncached(label);
+                expiryLabelSource = label;
+            }
+
+            return expiryLabelTranslated;
+        }
+
+        // Known Russian license-expiry wording and its English counterpart, in replacement order.
+        private static readonly string[,] ExpiryLabelReplacements =
             {
                 { "Срок действия ключа", "Key validity" },
                 { "Действительность ключа", "Key validity" },
@@ -1209,9 +1261,13 @@ namespace RepoInsighware
                 { "Минута", "minute" }
             };
 
+        private static string TranslateExpiryLabelUncached(string label)
+        {
+            // Translate the wording while preserving the actual date, duration,
+            // and values returned by authorization.
             string translated = label;
-            for (int i = 0; i < replacements.GetLength(0); i++)
-                translated = translated.Replace(replacements[i, 0], replacements[i, 1]);
+            for (int i = 0; i < ExpiryLabelReplacements.GetLength(0); i++)
+                translated = translated.Replace(ExpiryLabelReplacements[i, 0], ExpiryLabelReplacements[i, 1]);
 
             return translated;
         }
@@ -1401,7 +1457,7 @@ namespace RepoInsighware
                 if (liquidGlassRequestedAt < 0f)
                     liquidGlassRequestedAt = Time.unscaledTime;
 
-                Camera activeCamera = Camera.main;
+                Camera activeCamera = GetGlassCamera();
                 if (activeCamera == null)
                 {
                     ReleaseLiquidGlassBlur();
@@ -1454,11 +1510,27 @@ namespace RepoInsighware
             UpdateWatermarkGlass();
         }
 
+        // The menu, the Island and the watermark share one Camera.main lookup per frame.
+        private Camera glassMainCamera;
+        private int glassMainCameraFrame = -1;
+
+        private Camera GetGlassCamera()
+        {
+            int frame = Time.frameCount;
+            if (frame != glassMainCameraFrame)
+            {
+                glassMainCameraFrame = frame;
+                glassMainCamera = Camera.main;
+            }
+
+            return glassMainCamera;
+        }
+
         // Attach (or keep) a dedicated LiquidGlassBlur on the main camera for one
         // surface. Returns the instance, or null if no camera / attach failed.
         private LiquidGlassBlur EnsureGlass(ref LiquidGlassBlur blur, ref Camera cam, ref bool owns)
         {
-            Camera active = Camera.main;
+            Camera active = GetGlassCamera();
             if (active == null)
             {
                 ReleaseGlass(ref blur, ref cam, ref owns);
@@ -1573,6 +1645,10 @@ namespace RepoInsighware
             CleanupFlashlights();
             RestoreCameraState();
             CleanupOwnedUiTextures();
+            ReleaseGlass(ref islandGlassBlur, ref islandGlassCamera, ref ownsIslandGlass);
+            ReleaseGlass(ref watermarkGlassBlur, ref watermarkGlassCamera, ref ownsWatermarkGlass);
+            Watermarkss.WmGlassBlur = null;
+            GlassGpu.Release();
             MenuBrandRelease();
 
             if (Instance == this)
@@ -1822,7 +1898,8 @@ namespace RepoInsighware
                 ref contentScroll,
                 new Rect(0f, 0f, pageWidth, scrollContentHeight),
                 false,
-                needsVerticalScroll
+                needsVerticalScroll,
+                false
             );
 
             float tabEase = Anim.EaseOutCubic(Anim.TabProgress);
@@ -1994,6 +2071,9 @@ namespace RepoInsighware
             string title,
             string subtitle)
         {
+            if (!IsRepaintEvent())
+                return;
+
             GUI.Label(
                 new Rect(area.x, area.y, area.width - 10f, 24f),
                 title.ToUpperInvariant(),
@@ -2726,6 +2806,7 @@ namespace RepoInsighware
                     false,
                     needsScroll);
 
+                bool repaint = IsRepaintEvent();
                 for (int i = 0; i < playerEntries.Count; i++)
                 {
                     PlayerAvatar player = playerEntries[i];
@@ -2739,7 +2820,7 @@ namespace RepoInsighware
                         PlayerListRowHeight);
 
                     bool selected = player == playerPopupTarget;
-                    bool isDead = IsPlayerDeadSet(player);
+                    bool isDead = repaint && IsPlayerDeadSet(player);
 
                     Color prev = GUI.color;
                     GUI.color = selected
@@ -2749,10 +2830,11 @@ namespace RepoInsighware
                     GUI.color = prev;
 
                     // Name on the left, live status on the right.
-                    GUI.Label(
-                        new Rect(row.x + 10f, row.y, row.width - 120f, row.height),
-                        GetPlayerDisplayName(player),
-                        bodyStyle);
+                    if (repaint)
+                        GUI.Label(
+                            new Rect(row.x + 10f, row.y, row.width - 120f, row.height),
+                            GetPlayerDisplayName(player),
+                            bodyStyle);
 
                     Color statusPrev = GUI.color;
                     GUI.color = isDead
@@ -2792,7 +2874,8 @@ namespace RepoInsighware
             else
             {
                 PlayerAvatar player = playerPopupTarget;
-                DrawCard(popupCard, "PLAYER ACTIONS — " + GetPlayerDisplayName(player));
+                if (IsRepaintEvent())
+                    DrawCard(popupCard, "PLAYER ACTIONS — " + GetPlayerDisplayName(player));
 
                 float px = popupCard.x + 12f;
                 float pw = popupCard.width - 24f;
@@ -3000,30 +3083,28 @@ namespace RepoInsighware
 
             float y = filterY + filterH + 12f;
 
-            string[] categoryOrder =
+            // Cards consist of drawing (Repaint) and one click button (MouseDown); the other
+            // passes have nothing to do here.
+            Event current = Event.current;
+            if (current != null &&
+                (current.type == EventType.Repaint || current.type == EventType.MouseDown))
             {
-                "Head",
-                "Body",
-                "Arms",
-                "Legs",
-                "Other"
-            };
+                EnsureCosmeticSections();
 
-            for (int c = 0; c < categoryOrder.Length; c++)
-            {
-                string category = categoryOrder[c];
+                for (int c = 0; c < CosmeticCategoryOrder.Length; c++)
+                {
+                    if (!HasCosmeticCategory(c))
+                        continue;
 
-                if (!HasCosmeticCategory(category))
-                    continue;
+                    float categoryHeight;
+                    DrawCosmeticCategory(
+                        new Rect(area.x, y, area.width, 10f),
+                        c,
+                        out categoryHeight
+                    );
 
-                float categoryHeight;
-                DrawCosmeticCategory(
-                    new Rect(area.x, y, area.width, 10f),
-                    category,
-                    out categoryHeight
-                );
-
-                y += categoryHeight + 14f;
+                    y += categoryHeight + 14f;
+                }
             }
 
             if (cosmeticCatalogEntries.Count == 0)
@@ -3071,6 +3152,7 @@ namespace RepoInsighware
 
         private void RefreshCosmeticCatalog()
         {
+            InvalidateCosmeticLayout();
             cosmeticAllCatalogEntries.Clear();
             cosmeticCatalogEntries.Clear();
 
@@ -3154,6 +3236,7 @@ namespace RepoInsighware
 
         private void ApplyCosmeticRarityFilter()
         {
+            InvalidateCosmeticLayout();
             cosmeticCatalogEntries.Clear();
 
             if (cosmeticRarityFilter <= 0)
@@ -3331,23 +3414,93 @@ namespace RepoInsighware
             }
         }
 
-        private bool HasCosmeticCategory(string category)
+        private static readonly string[] CosmeticCategoryOrder =
         {
-            for (int i = 0; i < cosmeticCatalogEntries.Count; i++)
+            "Head",
+            "Body",
+            "Arms",
+            "Legs",
+            "Other"
+        };
+
+        // One run of entries with the same category and type. The runs are found once per
+        // catalog / filter change instead of comparing every entry on every GUI event.
+        private struct CosmeticSection
+        {
+            public int Category;
+            public string TypeTitle;
+            public int Start;
+            public int End;
+        }
+
+        private readonly List<CosmeticSection> cosmeticSections = new List<CosmeticSection>(32);
+        private bool cosmeticSectionsDirty = true;
+        private float cosmeticContentHeight;
+        private int cosmeticContentHeightColumns = -1;
+
+        // Must be called after every change of cosmeticCatalogEntries.
+        private void InvalidateCosmeticLayout()
+        {
+            cosmeticSectionsDirty = true;
+            cosmeticContentHeightColumns = -1;
+        }
+
+        private void EnsureCosmeticSections()
+        {
+            if (!cosmeticSectionsDirty)
+                return;
+
+            cosmeticSectionsDirty = false;
+            cosmeticSections.Clear();
+
+            for (int c = 0; c < CosmeticCategoryOrder.Length; c++)
             {
-                if (string.Equals(
-                    cosmeticCatalogEntries[i].Category,
-                    category,
-                    StringComparison.OrdinalIgnoreCase))
+                string category = CosmeticCategoryOrder[c];
+                int start = 0;
+                while (start < cosmeticCatalogEntries.Count)
                 {
-                    return true;
+                    if (!string.Equals(
+                        cosmeticCatalogEntries[start].Category,
+                        category,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        start++;
+                        continue;
+                    }
+
+                    string type = cosmeticCatalogEntries[start].Type;
+                    int end = start + 1;
+                    while (end < cosmeticCatalogEntries.Count &&
+                           string.Equals(cosmeticCatalogEntries[end].Category, category, StringComparison.OrdinalIgnoreCase) &&
+                           string.Equals(cosmeticCatalogEntries[end].Type, type, StringComparison.OrdinalIgnoreCase))
+                    {
+                        end++;
+                    }
+
+                    cosmeticSections.Add(new CosmeticSection
+                    {
+                        Category = c,
+                        TypeTitle = type.ToUpperInvariant(),
+                        Start = start,
+                        End = end
+                    });
+                    start = end;
                 }
+            }
+        }
+
+        private bool HasCosmeticCategory(int category)
+        {
+            for (int i = 0; i < cosmeticSections.Count; i++)
+            {
+                if (cosmeticSections[i].Category == category)
+                    return true;
             }
 
             return false;
         }
 
-        private void DrawCosmeticCategory(Rect area, string category, out float totalHeight)
+        private void DrawCosmeticCategory(Rect area, int category, out float totalHeight)
         {
             const float categoryHeaderHeight = 24f;
             const float typeHeaderHeight = 19f;
@@ -3375,7 +3528,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(area.x, y, width, categoryHeaderHeight),
-                category.ToUpperInvariant(),
+                CosmeticCategoryOrder[category].ToUpperInvariant(),
                 sectionStyle
             );
 
@@ -3386,30 +3539,18 @@ namespace RepoInsighware
             GUI.color = previous;
             y += categoryHeaderHeight + 2f;
 
-            int categoryStart = 0;
-            while (categoryStart < cosmeticCatalogEntries.Count)
+            for (int s = 0; s < cosmeticSections.Count; s++)
             {
-                if (!string.Equals(
-                    cosmeticCatalogEntries[categoryStart].Category,
-                    category,
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    categoryStart++;
+                CosmeticSection section = cosmeticSections[s];
+                if (section.Category != category)
                     continue;
-                }
 
-                string type = cosmeticCatalogEntries[categoryStart].Type;
-                int typeEnd = categoryStart + 1;
-                while (typeEnd < cosmeticCatalogEntries.Count &&
-                       string.Equals(cosmeticCatalogEntries[typeEnd].Category, category, StringComparison.OrdinalIgnoreCase) &&
-                       string.Equals(cosmeticCatalogEntries[typeEnd].Type, type, StringComparison.OrdinalIgnoreCase))
-                {
-                    typeEnd++;
-                }
+                int categoryStart = section.Start;
+                int typeEnd = section.End;
 
                 GUI.Label(
                     new Rect(area.x, y, width, typeHeaderHeight),
-                    type.ToUpperInvariant(),
+                    section.TypeTitle,
                     bodyStyle
                 );
 
@@ -3441,8 +3582,6 @@ namespace RepoInsighware
 
                     y += cardH + gap;
                 }
-
-                categoryStart = typeEnd;
             }
 
             totalHeight = Mathf.Max(40f, y - area.y);
@@ -4454,6 +4593,10 @@ namespace RepoInsighware
                 3
             );
 
+            // The height depends on the entries and the column count only.
+            if (columns == cosmeticContentHeightColumns)
+                return cosmeticContentHeight;
+
             float height = 49f + 42f + 24f + 8f;
             string currentCategory = null;
             string currentType = null;
@@ -4514,7 +4657,9 @@ namespace RepoInsighware
                 groupItems++;
             }
 
-            return height + 20f + 45f;
+            cosmeticContentHeightColumns = columns;
+            cosmeticContentHeight = height + 20f + 45f;
+            return cosmeticContentHeight;
         }
 
         private bool IsCosmeticUnlocked(int cosmeticId)
@@ -4523,7 +4668,15 @@ namespace RepoInsighware
             if (meta == null)
                 return false;
 
-            IList unlocks = ReadMemberObject(meta, "cosmeticUnlocks") as IList;
+            object unlockList = ReadMemberObject(meta, "cosmeticUnlocks");
+
+            // The game keeps a List<int>. Reading it through IList boxes every element,
+            // for every visible card.
+            List<int> unlockIds = unlockList as List<int>;
+            if (unlockIds != null)
+                return unlockIds.Contains(cosmeticId);
+
+            IList unlocks = unlockList as IList;
             if (unlocks == null)
                 return false;
 
@@ -5700,26 +5853,32 @@ namespace RepoInsighware
             float tabY = area.y + 53f;
             float tabWidth = (area.width - tabGap * 2f) / 3f;
 
-            DrawSpawnCatalogRow(
+            if (DrawSpawnCatalogRow(
                 new Rect(area.x, tabY, tabWidth, tabHeight),
                 "ITEMS  ·  " + itemSpawnEntries.Count,
                 spawnActiveSection == SpawnSectionItems,
-                "spawn-tab-items",
-                () => SetSpawnActiveSection(SpawnSectionItems));
+                "spawn-tab-items"))
+            {
+                SetSpawnActiveSection(SpawnSectionItems);
+            }
 
-            DrawSpawnCatalogRow(
+            if (DrawSpawnCatalogRow(
                 new Rect(area.x + tabWidth + tabGap, tabY, tabWidth, tabHeight),
                 "VALUABLES  ·  " + valuableSpawnEntries.Count,
                 spawnActiveSection == SpawnSectionValuables,
-                "spawn-tab-valuables",
-                () => SetSpawnActiveSection(SpawnSectionValuables));
+                "spawn-tab-valuables"))
+            {
+                SetSpawnActiveSection(SpawnSectionValuables);
+            }
 
-            DrawSpawnCatalogRow(
+            if (DrawSpawnCatalogRow(
                 new Rect(area.x + (tabWidth + tabGap) * 2f, tabY, tabWidth, tabHeight),
                 "COSMETIC BOXES",
                 spawnActiveSection == SpawnSectionCosmeticBoxes,
-                "spawn-tab-boxes",
-                () => SetSpawnActiveSection(SpawnSectionCosmeticBoxes));
+                "spawn-tab-boxes"))
+            {
+                SetSpawnActiveSection(SpawnSectionCosmeticBoxes);
+            }
 
             Rect content = new Rect(area.x, tabY + tabHeight + 10f, area.width, 402f);
 
@@ -5829,14 +5988,68 @@ namespace RepoInsighware
 
         private int CountItemSpawnMatches(string query)
         {
-            int count = 0;
+            return GetItemRecordRows(query).Count;
+        }
+
+        // Source indexes of the item records that match the search, in display order.
+        private List<int> GetItemRecordRows(string query)
+        {
+            List<int> rows = itemRecordRows.Rows;
+            if (!itemRecordRows.Begin(spawnCatalogVersion, query, itemSpawnSortDescending))
+                return rows;
+
             for (int i = 0; i < itemSpawnCatalogRecords.Count; i++)
             {
                 ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[i];
                 if (record != null && MatchesSpawnSearch(record.SearchText, query))
-                    count++;
+                    rows.Add(i);
             }
-            return count;
+
+            rows.Sort((a, b) =>
+            {
+                int compare = string.Compare(
+                    itemSpawnCatalogRecords[a].Label,
+                    itemSpawnCatalogRecords[b].Label,
+                    StringComparison.OrdinalIgnoreCase);
+                return itemSpawnSortDescending ? -compare : compare;
+            });
+            return rows;
+        }
+
+        // Rows of a scroll list that intersect the visible area. Rows outside of it are
+        // clipped anyway, but used to cost a full set of draw calls each.
+        private static void GetVisibleRows(
+            float scrollY, float viewHeight, float rowPitch, int count, out int first, out int last)
+        {
+            first = Mathf.Clamp(Mathf.FloorToInt((scrollY - 1f) / rowPitch), 0, Mathf.Max(0, count - 1));
+            last = Mathf.Min(count - 1, Mathf.FloorToInt((scrollY + viewHeight + 1f) / rowPitch));
+        }
+
+        // Keeps the hover highlight of a list consistent when its hovered row leaves the
+        // view or another entry takes its place (search, sort order).
+        private static void TrackRowHover(
+            SpawnRowIndex index, string key, float rowPitch, Rect firstRow, int first, int last)
+        {
+            if (index.HoverRow >= 0 &&
+                (index.HoverRow < first || index.HoverRow > last || index.Rows[index.HoverRow] != index.HoverId))
+            {
+                Anim.HoverProgress(index.HoverRect, key, index.HoverId, false, Anim.KindButtonHover);
+                index.HoverRow = -1;
+            }
+
+            Vector2 mouse = Event.current.mousePosition;
+            int row = Mathf.FloorToInt(mouse.y / rowPitch);
+            if (row < first || row > last || row >= index.Rows.Count)
+                return;
+
+            Rect rect = firstRow;
+            rect.y = row * rowPitch;
+            if (!rect.Contains(mouse))
+                return;
+
+            index.HoverRow = row;
+            index.HoverId = index.Rows[row];
+            index.HoverRect = rect;
         }
 
         private void DrawItemSpawnRows(Rect area)
@@ -5850,24 +6063,9 @@ namespace RepoInsighware
                 return;
             }
 
-            spawnCatalogIndexBuffer.Clear();
-            for (int i = 0; i < itemSpawnCatalogRecords.Count; i++)
-            {
-                ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[i];
-                if (record != null && MatchesSpawnSearch(record.SearchText, itemSpawnSearch))
-                    spawnCatalogIndexBuffer.Add(i);
-            }
+            List<int> rows = GetItemRecordRows(itemSpawnSearch);
 
-            spawnCatalogIndexBuffer.Sort((a, b) =>
-            {
-                int compare = string.Compare(
-                    itemSpawnCatalogRecords[a].Label,
-                    itemSpawnCatalogRecords[b].Label,
-                    StringComparison.OrdinalIgnoreCase);
-                return itemSpawnSortDescending ? -compare : compare;
-            });
-
-            if (spawnCatalogIndexBuffer.Count == 0)
+            if (rows.Count == 0)
             {
                 GUI.Label(area, "No matching items. Search also checks the game's resource path.", bodyStyle);
                 return;
@@ -5875,8 +6073,9 @@ namespace RepoInsighware
 
             const float rowHeight = 42f;
             const float rowGap = 5f;
-            float contentHeight = spawnCatalogIndexBuffer.Count * (rowHeight + rowGap);
+            float contentHeight = rows.Count * (rowHeight + rowGap);
 
+            bool pointerInside = area.Contains(Event.current.mousePosition);
             itemSpawnScroll = GUI.BeginScrollView(
                 area,
                 itemSpawnScroll,
@@ -5884,32 +6083,45 @@ namespace RepoInsighware
                 false,
                 contentHeight > area.height);
 
-            for (int visibleIndex = 0; visibleIndex < spawnCatalogIndexBuffer.Count; visibleIndex++)
+            const string rowKey = "spawn-item-";
+            int first;
+            int last;
+            GetVisibleRows(itemSpawnScroll.y, area.height, rowHeight + rowGap, rows.Count, out first, out last);
+            if (IsRepaintEvent())
+                TrackRowHover(itemRecordRows, rowKey, rowHeight + rowGap,
+                    new Rect(0f, 0f, area.width - 16f, rowHeight), first, last);
+
+            // A click next to the list must not reach the hidden part of a row.
+            if (Event.current.type == EventType.MouseDown && !pointerInside)
+                last = first - 1;
+
+            for (int visibleIndex = first; visibleIndex <= last; visibleIndex++)
             {
-                int sourceIndex = spawnCatalogIndexBuffer[visibleIndex];
+                int sourceIndex = rows[visibleIndex];
                 ItemSpawnCatalogRecord record = itemSpawnCatalogRecords[sourceIndex];
                 Rect row = new Rect(0f, visibleIndex * (rowHeight + rowGap), area.width - 16f, rowHeight);
-                DrawItemSpawnRow(
+                if (DrawItemSpawnRow(
                     row,
                     record,
                     sourceIndex == selectedItemSpawnIndex,
-                    "spawn-item-" + sourceIndex,
-                    () =>
-                    {
-                        selectedItemSpawnIndex = sourceIndex;
-                        spawnPreviewSelectionDirty = true;
-                    });
+                    rowKey,
+                    sourceIndex))
+                {
+                    selectedItemSpawnIndex = sourceIndex;
+                    spawnPreviewSelectionDirty = true;
+                }
             }
 
             GUI.EndScrollView();
         }
 
-        private void DrawItemSpawnRow(
+        // Returns true when the row was clicked.
+        private bool DrawItemSpawnRow(
             Rect rect,
             ItemSpawnCatalogRecord record,
             bool selected,
             string key,
-            Action onClick)
+            int keyId)
         {
             Event e = Event.current;
             bool hovered = e != null && rect.Contains(e.mousePosition);
@@ -5917,17 +6129,15 @@ namespace RepoInsighware
             if (e != null && e.type == EventType.MouseDown && hovered && e.button == 0)
             {
                 e.Use();
-                if (onClick != null)
-                    onClick();
-                Anim.TriggerPress(rect, key, Anim.KindButtonPress);
-                return;
+                Anim.TriggerPress(rect, key, keyId, Anim.KindButtonPress);
+                return true;
             }
 
             if (e == null || e.type != EventType.Repaint || record == null)
-                return;
+                return false;
 
-            float hoverBlend = Anim.HoverProgress(rect, key, hovered, Anim.KindButtonHover);
-            float pressBlend = Anim.PressProgress(rect, key, Anim.KindButtonPress);
+            float hoverBlend = Anim.HoverProgress(rect, key, keyId, hovered, Anim.KindButtonHover);
+            float pressBlend = Anim.PressProgress(rect, key, keyId, Anim.KindButtonPress);
             Color previous = GUI.color;
 
             GUI.color = Color.white;
@@ -5978,6 +6188,7 @@ namespace RepoInsighware
             }
 
             GUI.color = previous;
+            return false;
         }
 
         private static bool TryConvertSpawnPrice(object rawValue, out float price)
@@ -6168,6 +6379,33 @@ namespace RepoInsighware
             return false;
         }
 
+        private const float SpawnPriceRefreshInterval = 0.5f;
+        private object spawnPriceSource;
+        private string spawnPriceText;
+        private float spawnPriceExpire;
+
+        // The price comes from prefab data (component search + reflection), so the label of
+        // the selected entry is kept for a moment instead of being rebuilt on every GUI event.
+        private string GetSpawnPriceLabel(Item item, PrefabRef valuable)
+        {
+            object source = valuable != null ? (object)valuable : item;
+            float now = Time.unscaledTime;
+            if (spawnPriceText != null && now < spawnPriceExpire &&
+                object.ReferenceEquals(source, spawnPriceSource))
+                return spawnPriceText;
+
+            float minimum;
+            float maximum;
+            bool hasPrice = valuable != null
+                ? TryGetSpawnValuablePriceRange(valuable, out minimum, out maximum)
+                : TryGetSpawnItemPriceRange(item, out minimum, out maximum);
+
+            spawnPriceSource = source;
+            spawnPriceExpire = now + SpawnPriceRefreshInterval;
+            spawnPriceText = hasPrice ? FormatSpawnPriceLabel(minimum, maximum) : "PRICE  UNAVAILABLE";
+            return spawnPriceText;
+        }
+
         private static string FormatSpawnPrice(float price)
         {
             return "$" + Mathf.RoundToInt(price).ToString("N0");
@@ -6207,12 +6445,7 @@ namespace RepoInsighware
                     record.Label,
                     sectionStyle);
 
-                float itemPriceMinimum;
-                float itemPriceMaximum;
-                string priceLabel = TryGetSpawnItemPriceRange(
-                    record.Item, out itemPriceMinimum, out itemPriceMaximum)
-                    ? FormatSpawnPriceLabel(itemPriceMinimum, itemPriceMaximum)
-                    : "PRICE  UNAVAILABLE";
+                string priceLabel = GetSpawnPriceLabel(record.Item, null);
                 Color previousPriceColor = GUI.color;
                 GUI.color = UIThemeStyleRender.AccentGlow;
                 GUI.Label(
@@ -6276,7 +6509,9 @@ namespace RepoInsighware
             List<string> labels = valuable ? valuableSpawnLabels : itemSpawnLabels;
             string search = valuable ? valuableSpawnSearch : itemSpawnSearch;
             int total = labels != null ? labels.Count : 0;
-            int shown = CountSpawnMatches(labels, search);
+            int shown = labels != null
+                ? GetSpawnLabelRows(valuable ? valuableRows : itemLabelRows, labels, search).Count
+                : 0;
 
             const float controlGap = 6f;
             const float sortWidth = 66f;
@@ -6359,23 +6594,23 @@ namespace RepoInsighware
 
             if (valuable)
             {
-                DrawSpawnCatalogRows(
-                    listArea, labels, valuableSpawnSearch, ref valuableSpawnScroll, selectedIndex,
-                    (index) =>
-                    {
-                        selectedValuableIndex = index;
-                        spawnPreviewSelectionDirty = true;
-                    }, "valuable");
+                int clicked = DrawSpawnCatalogRows(
+                    listArea, labels, valuableRows, valuableSpawnSearch, ref valuableSpawnScroll, selectedIndex, "valuable-");
+                if (clicked >= 0)
+                {
+                    selectedValuableIndex = clicked;
+                    spawnPreviewSelectionDirty = true;
+                }
             }
             else
             {
-                DrawSpawnCatalogRows(
-                    listArea, labels, itemSpawnSearch, ref itemSpawnScroll, selectedIndex,
-                    (index) =>
-                    {
-                        selectedItemSpawnIndex = index;
-                        spawnPreviewSelectionDirty = true;
-                    }, "item");
+                int clicked = DrawSpawnCatalogRows(
+                    listArea, labels, itemLabelRows, itemSpawnSearch, ref itemSpawnScroll, selectedIndex, "item-");
+                if (clicked >= 0)
+                {
+                    selectedItemSpawnIndex = clicked;
+                    spawnPreviewSelectionDirty = true;
+                }
             }
         }
 
@@ -6406,33 +6641,20 @@ namespace RepoInsighware
                 selectedName,
                 sectionStyle);
 
-            float previewPriceMinimum = 0f;
-            float previewPriceMaximum = 0f;
-            bool hasPreviewPrice = false;
+            string valuablePriceLabel = selectedIndex < 0 ? "PRICE  —" : "PRICE  UNAVAILABLE";
             if (selectedIndex >= 0)
             {
                 if (valuable && selectedIndex < valuableSpawnEntries.Count)
                 {
-                    hasPreviewPrice = TryGetSpawnValuablePriceRange(
-                        valuableSpawnEntries[selectedIndex],
-                        out previewPriceMinimum,
-                        out previewPriceMaximum);
+                    valuablePriceLabel = GetSpawnPriceLabel(null, valuableSpawnEntries[selectedIndex]);
                 }
                 else if (!valuable && selectedIndex < itemSpawnCatalogRecords.Count)
                 {
                     ItemSpawnCatalogRecord itemRecord = itemSpawnCatalogRecords[selectedIndex];
-                    hasPreviewPrice = itemRecord != null && TryGetSpawnItemPriceRange(
-                        itemRecord.Item,
-                        out previewPriceMinimum,
-                        out previewPriceMaximum);
+                    if (itemRecord != null)
+                        valuablePriceLabel = GetSpawnPriceLabel(itemRecord.Item, null);
                 }
             }
-
-            string valuablePriceLabel = selectedIndex < 0
-                ? "PRICE  —"
-                : hasPreviewPrice
-                    ? FormatSpawnPriceLabel(previewPriceMinimum, previewPriceMaximum)
-                    : "PRICE  UNAVAILABLE";
             Color previousPriceColor = GUI.color;
             GUI.color = UIThemeStyleRender.AccentGlow;
             GUI.Label(
@@ -6475,44 +6697,35 @@ namespace RepoInsighware
                 featureStatusStyle);
         }
 
-        private void DrawSpawnCatalogRows(
+        // Returns the source index of the clicked row, or -1.
+        private int DrawSpawnCatalogRows(
             Rect area,
             List<string> labels,
+            SpawnRowIndex index,
             string filter,
             ref Vector2 scroll,
             int selectedIndex,
-            Action<int> onSelect,
-            string keyPrefix)
+            string key)
         {
             if (labels == null || labels.Count == 0)
             {
                 GUI.Label(area, "Catalog is empty. Press Refresh to try again.", bodyStyle);
-                return;
+                return -1;
             }
 
-            spawnCatalogIndexBuffer.Clear();
-            for (int i = 0; i < labels.Count; i++)
-            {
-                if (MatchesSpawnSearch(labels[i], filter))
-                    spawnCatalogIndexBuffer.Add(i);
-            }
+            List<int> rows = GetSpawnLabelRows(index, labels, filter);
 
-            spawnCatalogIndexBuffer.Sort((a, b) =>
-            {
-                int compare = string.Compare(labels[a], labels[b], StringComparison.OrdinalIgnoreCase);
-                return spawnSortDescending ? -compare : compare;
-            });
-
-            if (spawnCatalogIndexBuffer.Count == 0)
+            if (rows.Count == 0)
             {
                 GUI.Label(area, "No matching entries. Try a shorter search.", bodyStyle);
-                return;
+                return -1;
             }
 
             const float rowHeight = 27f;
             const float rowGap = 4f;
-            float contentHeight = spawnCatalogIndexBuffer.Count * (rowHeight + rowGap);
+            float contentHeight = rows.Count * (rowHeight + rowGap);
 
+            bool pointerInside = area.Contains(Event.current.mousePosition);
             scroll = GUI.BeginScrollView(
                 area,
                 scroll,
@@ -6520,23 +6733,58 @@ namespace RepoInsighware
                 false,
                 contentHeight > area.height);
 
-            for (int visibleIndex = 0; visibleIndex < spawnCatalogIndexBuffer.Count; visibleIndex++)
+            int first;
+            int last;
+            int clicked = -1;
+            GetVisibleRows(scroll.y, area.height, rowHeight + rowGap, rows.Count, out first, out last);
+            if (IsRepaintEvent())
+                TrackRowHover(index, key, rowHeight + rowGap,
+                    new Rect(0f, 0f, area.width - 16f, rowHeight), first, last);
+
+            // A click next to the list must not reach the hidden part of a row.
+            if (Event.current.type == EventType.MouseDown && !pointerInside)
+                last = first - 1;
+
+            for (int visibleIndex = first; visibleIndex <= last; visibleIndex++)
             {
-                int sourceIndex = spawnCatalogIndexBuffer[visibleIndex];
+                int sourceIndex = rows[visibleIndex];
                 Rect row = new Rect(0f, visibleIndex * (rowHeight + rowGap), area.width - 16f, rowHeight);
-                DrawSpawnCatalogRow(row, labels[sourceIndex], sourceIndex == selectedIndex,
-                    keyPrefix + "-" + sourceIndex, () => onSelect?.Invoke(sourceIndex));
+                if (DrawSpawnCatalogRow(row, labels[sourceIndex], sourceIndex == selectedIndex, key, sourceIndex))
+                    clicked = sourceIndex;
             }
 
             GUI.EndScrollView();
+            return clicked;
         }
 
-        private void DrawSpawnCatalogRow(
+        // Source indexes of the labels that match the search, in display order.
+        private List<int> GetSpawnLabelRows(SpawnRowIndex index, List<string> labels, string filter)
+        {
+            List<int> rows = index.Rows;
+            if (!index.Begin(spawnCatalogVersion, filter, spawnSortDescending))
+                return rows;
+
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (MatchesSpawnSearch(labels[i], filter))
+                    rows.Add(i);
+            }
+
+            rows.Sort((a, b) =>
+            {
+                int compare = string.Compare(labels[a], labels[b], StringComparison.OrdinalIgnoreCase);
+                return spawnSortDescending ? -compare : compare;
+            });
+            return rows;
+        }
+
+        // Returns true when the row was clicked.
+        private bool DrawSpawnCatalogRow(
             Rect rect,
             string label,
             bool selected,
             string key,
-            Action onClick)
+            int keyId = 0)
         {
             Event e = Event.current;
             bool hovered = e != null && rect.Contains(e.mousePosition);
@@ -6544,16 +6792,15 @@ namespace RepoInsighware
             if (e != null && e.type == EventType.MouseDown && hovered && e.button == 0)
             {
                 e.Use();
-                onClick?.Invoke();
-                Anim.TriggerPress(rect, key, Anim.KindButtonPress);
-                return;
+                Anim.TriggerPress(rect, key, keyId, Anim.KindButtonPress);
+                return true;
             }
 
             if (e == null || e.type != EventType.Repaint)
-                return;
+                return false;
 
-            float hoverBlend = Anim.HoverProgress(rect, key, hovered, Anim.KindButtonHover);
-            float pressBlend = Anim.PressProgress(rect, key, Anim.KindButtonPress);
+            float hoverBlend = Anim.HoverProgress(rect, key, keyId, hovered, Anim.KindButtonHover);
+            float pressBlend = Anim.PressProgress(rect, key, keyId, Anim.KindButtonPress);
             Color previous = GUI.color;
 
             GUI.color = Color.white;
@@ -6597,6 +6844,7 @@ namespace RepoInsighware
             }
 
             GUI.color = previous;
+            return false;
         }
 
         private void DrawSpawnCosmeticBoxes(Rect area)
@@ -6678,6 +6926,10 @@ namespace RepoInsighware
                 featureStatusStyle);
         }
 
+        private static readonly char[] SpawnSearchSeparator = { ' ' };
+        private static string spawnSearchTokenSource;
+        private static string[] spawnSearchTokens;
+
         private static bool MatchesSpawnSearch(string label, string query)
         {
             if (string.IsNullOrEmpty(query))
@@ -6685,7 +6937,14 @@ namespace RepoInsighware
             if (string.IsNullOrEmpty(label))
                 return false;
 
-            string[] tokens = query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            // One query is matched against a whole catalog: split it once, not once per entry.
+            if (!string.Equals(query, spawnSearchTokenSource, StringComparison.Ordinal))
+            {
+                spawnSearchTokens = query.Split(SpawnSearchSeparator, StringSplitOptions.RemoveEmptyEntries);
+                spawnSearchTokenSource = query;
+            }
+
+            string[] tokens = spawnSearchTokens;
             for (int t = 0; t < tokens.Length; t++)
             {
                 if (label.IndexOf(tokens[t], StringComparison.OrdinalIgnoreCase) < 0)
@@ -6693,23 +6952,6 @@ namespace RepoInsighware
             }
 
             return true;
-        }
-
-        private int CountSpawnMatches(List<string> labels, string query)
-        {
-            if (labels == null)
-                return 0;
-            if (string.IsNullOrEmpty(query))
-                return labels.Count;
-
-            int n = 0;
-            for (int i = 0; i < labels.Count; i++)
-            {
-                if (MatchesSpawnSearch(labels[i], query))
-                    n++;
-            }
-
-            return n;
         }
 
         // [ search field ............ ][ 12 / 87 ][ icon / x ]
@@ -8224,8 +8466,19 @@ namespace RepoInsighware
         // STATUS / CONTROLS
         // ============================================================
 
+        // Labels, textures and styles only produce pixels on Repaint. Purely decorative
+        // helpers use this to skip their work on the Layout and input passes.
+        private static bool IsRepaintEvent()
+        {
+            Event e = Event.current;
+            return e != null && e.type == EventType.Repaint;
+        }
+
         private void DrawStatus(Rect area, float y)
         {
+            if (!IsRepaintEvent())
+                return;
+
             Rect rect = new Rect(area.x, area.y + y, area.width, 28f);
 
             if (statusBackground != null)
@@ -8244,8 +8497,10 @@ namespace RepoInsighware
 
         private void DrawSliderValueChip(Rect rect, string value)
         {
-            Event e = Event.current;
-            if (e != null && e.type == EventType.Repaint && statusBackground != null)
+            if (!IsRepaintEvent())
+                return;
+
+            if (statusBackground != null)
             {
                 Color previous = GUI.color;
                 GUI.color = new Color(1f, 1f, 1f, 0.88f);
@@ -8280,10 +8535,13 @@ namespace RepoInsighware
                 modernSliderThumbStyle
             );
 
-            DrawSliderValueChip(
-                new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
-                value.ToString(format)
-            );
+            if (IsRepaintEvent())
+            {
+                DrawSliderValueChip(
+                    new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
+                    value.ToString(format)
+                );
+            }
         }
 
         private void DrawSliderInt(
@@ -8311,10 +8569,13 @@ namespace RepoInsighware
 
             value = Mathf.RoundToInt(slider);
 
-            DrawSliderValueChip(
-                new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
-                value.ToString()
-            );
+            if (IsRepaintEvent())
+            {
+                DrawSliderValueChip(
+                    new Rect(area.x + area.width - 50f, area.y + y + 1f, 50f, 20f),
+                    value.ToString()
+                );
+            }
         }
 
         private void DrawToggle(
@@ -8643,6 +8904,9 @@ namespace RepoInsighware
 
         private void DrawTopStatusPill(Rect rect, string label)
         {
+            if (!IsRepaintEvent())
+                return;
+
             if (statusBackground != null)
             {
                 GUI.color = new Color(1f, 1f, 1f, 0.72f);
@@ -8664,6 +8928,9 @@ namespace RepoInsighware
 
         private static void DrawSectionLabel(Rect rect, string text)
         {
+            if (!IsRepaintEvent())
+                return;
+
             Color previous = GUI.color;
 
             GUI.color = UIThemeStyleRender.Accent;
@@ -8777,6 +9044,9 @@ namespace RepoInsighware
 
         private void DrawCard(Rect rect, string title)
         {
+            if (!IsRepaintEvent())
+                return;
+
             Color previous = GUI.color;
             Color accent = UIThemeStyleRender.Accent;
 
@@ -8833,6 +9103,9 @@ namespace RepoInsighware
 
         private static void DrawCardDivider(Rect rect)
         {
+            if (!IsRepaintEvent())
+                return;
+
             Color previous = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, 0.055f);
             GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
@@ -9086,6 +9359,9 @@ namespace RepoInsighware
 
         private static void DrawDivider(Rect rect)
         {
+            if (!IsRepaintEvent())
+                return;
+
             Color previous = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, 0.075f);
             GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);

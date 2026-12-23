@@ -115,6 +115,8 @@ namespace RepoInsighware
             return e == null || e.type == EventType.Repaint;
         }
 
+        private float localPlayerSearchTime;
+
         private void RefreshLocalPlayer(bool force)
         {
             if (!force)
@@ -128,8 +130,20 @@ namespace RepoInsighware
 
             PlayerAvatar candidate = PlayerAvatar.instance;
 
+            if (candidate == null && !force && Time.unscaledTime < localPlayerSearchTime)
+            {
+                // No local player right now (menu, loading). PlayerAvatar.instance is still
+                // checked every frame; only the scene-wide fallback search is rate limited.
+                // It used to run on every call, i.e. at least once per frame.
+                if (localPlayer == null)
+                    localSteamId = string.Empty;
+                return;
+            }
+
             if (candidate == null)
             {
+                localPlayerSearchTime = Time.unscaledTime + PlayerRefreshInterval;
+
                 if (playerIsLocalField == null)
                 {
                     playerIsLocalField = typeof(PlayerAvatar).GetField(
@@ -1270,6 +1284,7 @@ namespace RepoInsighware
         private void RefreshEnemySpawnCatalog()
         {
             enemySpawnEntries.Clear();
+            enemySpawnNames.Clear();
 
             EnemyDirector director = EnemyDirector.instance;
             if (director == null)
@@ -1302,7 +1317,11 @@ namespace RepoInsighware
                         continue;
 
                     if (!ContainsEnemySetup(setup))
+                    {
+                        string displayName = CleanMonsterName(setup.name);
                         enemySpawnEntries.Add(setup);
+                        enemySpawnNames.Add(displayName);
+                    }
                 }
             }
             catch { }
@@ -1406,26 +1425,48 @@ namespace RepoInsighware
             return false;
         }
 
+        // GameDirector.PlayerList is the primary source and is read on every refresh. The
+        // scene-wide search only adds avatars missing from it, and it is by far the most
+        // expensive part (it also ran every frame with Player ESP on and nobody else around).
+        private const float PlayerSceneSearchInterval = 2f;
+        private const float PlayerSceneSearchIntervalUnlisted = 0.45f;
+        private PlayerAvatar[] scenePlayerCache;
+        private float scenePlayerSearchedAt;
+
         private void RefreshPlayers()
         {
             playerEntries.Clear();
 
             RefreshLocalPlayer(false);
 
+            bool listed = false;
             GameDirector director = GameDirector.instance;
             if (director != null && director.PlayerList != null)
             {
                 for (int i = 0; i < director.PlayerList.Count; i++)
                 {
                     PlayerAvatar player = director.PlayerList[i];
-                    if (player == null || IsLocalPlayer(player) || playerEntries.Contains(player))
+                    if (player == null)
+                        continue;
+
+                    listed = true;
+                    if (IsLocalPlayer(player) || playerEntries.Contains(player))
                         continue;
 
                     playerEntries.Add(player);
                 }
             }
 
-            PlayerAvatar[] scenePlayers = UnityEngine.Object.FindObjectsOfType<PlayerAvatar>();
+            float now = Time.unscaledTime;
+            if (scenePlayerCache == null ||
+                now - scenePlayerSearchedAt >=
+                (listed ? PlayerSceneSearchInterval : PlayerSceneSearchIntervalUnlisted))
+            {
+                scenePlayerSearchedAt = now;
+                scenePlayerCache = UnityEngine.Object.FindObjectsOfType<PlayerAvatar>();
+            }
+
+            PlayerAvatar[] scenePlayers = scenePlayerCache;
             for (int i = 0; i < scenePlayers.Length; i++)
             {
                 PlayerAvatar player = scenePlayers[i];
@@ -2995,6 +3036,7 @@ namespace RepoInsighware
                 : null;
             string previousIdentity = GetItemSpawnIdentity(previouslySelected);
 
+            spawnCatalogVersion++;
             itemSpawnEntries.Clear();
             itemSpawnLabels.Clear();
             itemSpawnCatalogRecords.Clear();
@@ -3158,6 +3200,7 @@ namespace RepoInsighware
 
         private void RefreshValuableSpawnCatalog()
         {
+            spawnCatalogVersion++;
             valuableSpawnEntries.Clear();
             valuableSpawnLabels.Clear();
 

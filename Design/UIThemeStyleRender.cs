@@ -791,12 +791,21 @@ namespace Insightware.Styles
             Texture2D texture,
             int borderSize = 8)
         {
-            if (texture == null || rect.width <= 0f || rect.height <= 0f)
-                return;
-
-            int cap = Mathf.Clamp(borderSize, 0, Mathf.Min(texture.width, texture.height) / 2);
-            DrawNineSlice(rect, texture, cap, cap, cap, cap);
+            DrawNineSlice(rect, texture, borderSize, UniformBorder, UniformBorder, UniformBorder);
         }
+
+        /// <summary>
+        /// Rounded surface created with a cap derived from its own size: the border is
+        /// half of the shorter side minus a two-pixel stretchable centre.
+        /// </summary>
+        internal static void DrawNineSliceAuto(Rect rect, Texture2D texture)
+        {
+            DrawNineSlice(rect, texture, AutoBorder, UniformBorder, UniformBorder, UniformBorder);
+        }
+
+        // Markers for borders that are resolved from the texture size when the style is created.
+        private const int UniformBorder = int.MinValue;     // same cap on all four sides
+        private const int AutoBorder = int.MinValue + 1;    // cap derived from the texture size
 
         /// <summary>Draws a texture using fixed left/right/top/bottom nine-slice caps.</summary>
         public static void DrawNineSlice(
@@ -807,14 +816,16 @@ namespace Insightware.Styles
             int top,
             int bottom)
         {
+            // Styles produce pixels on Repaint only; Layout and input passes skip the lookup.
+            Event current = Event.current;
+            if (current == null || current.type != EventType.Repaint)
+                return;
+
             if (texture == null || rect.width <= 0f || rect.height <= 0f)
                 return;
 
-            left = Mathf.Clamp(left, 0, texture.width / 2);
-            right = Mathf.Clamp(right, 0, texture.width / 2);
-            top = Mathf.Clamp(top, 0, texture.height / 2);
-            bottom = Mathf.Clamp(bottom, 0, texture.height / 2);
-
+            // Keyed by the requested borders. The texture size is needed only to
+            // clamp them, i.e. once, when the style is created.
             NineSliceStyleKey key = new NineSliceStyleKey
             {
                 textureId = texture.GetInstanceID(),
@@ -827,6 +838,20 @@ namespace Insightware.Styles
             GUIStyle style;
             if (!nineSliceStyleCache.TryGetValue(key, out style) || style == null)
             {
+                int width = texture.width;
+                int height = texture.height;
+
+                if (left == AutoBorder)
+                    left = Mathf.Max(1, (Mathf.Min(width, height) - 4) / 2);
+
+                if (right == UniformBorder)
+                    left = right = top = bottom = Mathf.Clamp(left, 0, Mathf.Min(width, height) / 2);
+
+                left = Mathf.Clamp(left, 0, width / 2);
+                right = Mathf.Clamp(right, 0, width / 2);
+                top = Mathf.Clamp(top, 0, height / 2);
+                bottom = Mathf.Clamp(bottom, 0, height / 2);
+
                 style = new GUIStyle(GUIStyle.none)
                 {
                     border = new RectOffset(left, right, top, bottom),
@@ -2490,42 +2515,38 @@ namespace Insightware.Styles
             GUILayout.EndScrollView();
         }
 
+        /// <param name="restoreSkin">
+        /// True when the caller closes the view with EndRectScrollView, which puts the
+        /// previous scrollbar styles back. The page scroll view passes false: it closes
+        /// with plain GUI.EndScrollView, and the lists nested in it use the same
+        /// themed scrollbars from the skin.
+        /// </param>
         public static void BeginRectScrollView(
             Rect position,
             ref Vector2 scrollPosition,
             Rect viewRect,
             bool alwaysShowHorizontal,
-            bool alwaysShowVertical)
+            bool alwaysShowVertical,
+            bool restoreSkin = true)
         {
             EnsureInitialized();
 
-            savedVerticalScrollbars.Push(
-                GUI.skin.verticalScrollbar
-            );
+            GUISkin skin = GUI.skin;
 
-            savedVerticalScrollbarThumbs.Push(
-                GUI.skin.verticalScrollbarThumb
-            );
+            if (restoreSkin)
+            {
+                savedVerticalScrollbars.Push(skin.verticalScrollbar);
+                savedVerticalScrollbarThumbs.Push(skin.verticalScrollbarThumb);
+                savedHorizontalScrollbars.Push(skin.horizontalScrollbar);
+                savedHorizontalScrollbarThumbs.Push(skin.horizontalScrollbarThumb);
+            }
 
-            savedHorizontalScrollbars.Push(
-                GUI.skin.horizontalScrollbar
-            );
-
-            savedHorizontalScrollbarThumbs.Push(
-                GUI.skin.horizontalScrollbarThumb
-            );
-
-            GUI.skin.verticalScrollbar =
-                verticalScrollbarStyle;
-
-            GUI.skin.verticalScrollbarThumb =
-                verticalScrollbarThumbStyle;
-
-            GUI.skin.horizontalScrollbar =
-                horizontalScrollbarStyle;
-
-            GUI.skin.horizontalScrollbarThumb =
-                horizontalScrollbarThumbStyle;
+            ApplySkinScrollbars(
+                skin,
+                verticalScrollbarStyle,
+                verticalScrollbarThumbStyle,
+                horizontalScrollbarStyle,
+                horizontalScrollbarThumbStyle);
 
             scrollPosition =
                 GUI.BeginScrollView(
@@ -2541,41 +2562,39 @@ namespace Insightware.Styles
         {
             GUI.EndScrollView();
 
-            if (
-                savedVerticalScrollbars.Count >
-                0
-            )
-            {
-                GUI.skin.verticalScrollbar =
-                    savedVerticalScrollbars.Pop();
-            }
+            // The four stacks are always pushed and cleared together.
+            if (savedVerticalScrollbars.Count == 0)
+                return;
 
-            if (
-                savedVerticalScrollbarThumbs.Count >
-                0
-            )
-            {
-                GUI.skin.verticalScrollbarThumb =
-                    savedVerticalScrollbarThumbs.Pop();
-            }
+            ApplySkinScrollbars(
+                GUI.skin,
+                savedVerticalScrollbars.Pop(),
+                savedVerticalScrollbarThumbs.Pop(),
+                savedHorizontalScrollbars.Pop(),
+                savedHorizontalScrollbarThumbs.Pop());
+        }
 
-            if (
-                savedHorizontalScrollbars.Count >
-                0
-            )
-            {
-                GUI.skin.horizontalScrollbar =
-                    savedHorizontalScrollbars.Pop();
-            }
+        // Every GUISkin style setter rebuilds the skin's complete name -> style
+        // dictionary, so a style is assigned only when it really changes. Previously
+        // the page scroll view alone forced eight rebuilds (~20 KB of garbage) per frame.
+        private static void ApplySkinScrollbars(
+            GUISkin skin,
+            GUIStyle vertical,
+            GUIStyle verticalThumb,
+            GUIStyle horizontal,
+            GUIStyle horizontalThumb)
+        {
+            if (!ReferenceEquals(skin.verticalScrollbar, vertical))
+                skin.verticalScrollbar = vertical;
 
-            if (
-                savedHorizontalScrollbarThumbs.Count >
-                0
-            )
-            {
-                GUI.skin.horizontalScrollbarThumb =
-                    savedHorizontalScrollbarThumbs.Pop();
-            }
+            if (!ReferenceEquals(skin.verticalScrollbarThumb, verticalThumb))
+                skin.verticalScrollbarThumb = verticalThumb;
+
+            if (!ReferenceEquals(skin.horizontalScrollbar, horizontal))
+                skin.horizontalScrollbar = horizontal;
+
+            if (!ReferenceEquals(skin.horizontalScrollbarThumb, horizontalThumb))
+                skin.horizontalScrollbarThumb = horizontalThumb;
         }
 
         // ============================================================

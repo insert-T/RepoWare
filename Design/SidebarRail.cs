@@ -200,15 +200,7 @@ namespace RepoInsighware
         // Draws a rounded texture 9-sliced: corners keep their pixel radius at any size.
         private static void DrawRoundedSurface(Rect rect, Texture2D texture)
         {
-            if (texture == null || rect.width <= 0f || rect.height <= 0f)
-                return;
-
-            int cap = Mathf.Max(
-                1,
-                (Mathf.Min(texture.width, texture.height) - 4) / 2
-            );
-
-            UIThemeStyleRender.DrawNineSlice(rect, texture, cap);
+            UIThemeStyleRender.DrawNineSliceAuto(rect, texture);
         }
         private void EnsureRailResources()
         {
@@ -709,7 +701,7 @@ namespace RepoInsighware
                     name,
                     railLabelStyle);
 
-                GUI.color = previous;
+                GUI.color = previous; //
             }
         }
     }

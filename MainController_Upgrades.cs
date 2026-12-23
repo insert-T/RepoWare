@@ -120,6 +120,36 @@ namespace RepoInsighware
         // Tab
         // ------------------------------------------------------------
 
+        private int[] upgradeLevels;
+
+        // All levels from one snapshot of the player's upgrades: the game builds a new
+        // dictionary for every FetchPlayerUpgrades call.
+        private void ReadAppliedUpgradeLevels(int[] levels)
+        {
+            System.Collections.Generic.Dictionary<string, int> upgrades = null;
+            try
+            {
+                StatsManager stats = StatsManager.instance;
+                if (stats != null)
+                {
+                    RefreshLocalPlayer(false);
+                    if (!string.IsNullOrEmpty(localSteamId))
+                        upgrades = stats.FetchPlayerUpgrades(localSteamId);
+                }
+            }
+            catch { }
+
+            for (int i = 0; i < levels.Length; i++)
+            {
+                int id = upgradeEntries[i].Id;
+                int count;
+                levels[i] = upgrades != null && id >= 0 && id < UpgradeStatKeys.Length &&
+                            upgrades.TryGetValue(UpgradeStatKeys[id], out count)
+                    ? Mathf.Max(0, count)
+                    : 0;
+            }
+        }
+
         private void DrawUpgradesTab(Rect area)
         {
             EnsureUpgradeStyles();
@@ -130,14 +160,16 @@ namespace RepoInsighware
                 "Click a level number to enter any non-negative count, or use − / +."
             );
 
-            // Read every level once per frame.
-            int[] levels = new int[upgradeEntries.Length];
+            // Read every level once per event. The Layout pass shows nothing, so it needs none.
+            if (upgradeLevels == null || upgradeLevels.Length != upgradeEntries.Length)
+                upgradeLevels = new int[upgradeEntries.Length];
+            int[] levels = upgradeLevels;
+            if (Event.current == null || Event.current.type != EventType.Layout)
+                ReadAppliedUpgradeLevels(levels);
+
             int totalLevels = 0;
             for (int i = 0; i < levels.Length; i++)
-            {
-                levels[i] = GetAppliedUpgradeCount(upgradeEntries[i].Id);
                 totalLevels += levels[i];
-            }
 
             float y = area.y + 49f;
 
@@ -302,12 +334,15 @@ namespace RepoInsighware
                 float px1 = r.xMax - 8f - btnW - 6f;
                 float pw = (px1 - px0 - (UpgradePipMax - 1)) / UpgradePipMax;
                 float py = r.y + 43f + 6f;
+                Texture2D white = Texture2D.whiteTexture;
                 for (int p = 0; p < UpgradePipMax; p++)
                 {
-                    GUI.color = p < level
-                        ? new Color(accent.r, accent.g, accent.b, 0.95f)
-                        : new Color(1f, 1f, 1f, 0.09f);
-                    GUI.DrawTexture(new Rect(px0 + p * (pw + 1f), py, pw, 4f), Texture2D.whiteTexture);
+                    // The colour changes at most once along the row.
+                    if (p == 0 || p == level)
+                        GUI.color = p < level
+                            ? new Color(accent.r, accent.g, accent.b, 0.95f)
+                            : new Color(1f, 1f, 1f, 0.09f);
+                    GUI.DrawTexture(new Rect(px0 + p * (pw + 1f), py, pw, 4f), white);
                 }
 
                 GUI.color = previous;
@@ -362,15 +397,31 @@ namespace RepoInsighware
                 featureStatus = "Enter a whole number of 0 or greater.";
         }
 
+        private static readonly string[] upgradeLevelTexts = new string[100];
+
+        private static string UpgradeLevelText(int level)
+        {
+            if (level < 0 || level >= upgradeLevelTexts.Length)
+                return level.ToString();
+
+            return upgradeLevelTexts[level] ?? (upgradeLevelTexts[level] = level.ToString());
+        }
+
         private void DrawUpgradeLevelControl(Rect rect, UpgradeEntry entry, int currentLevel, bool active)
         {
-            string controlName = UpgradeLevelControlPrefix + entry.Id;
             if (editingUpgradeLevelId != entry.Id)
             {
+                // Neither drawing nor a click can happen on the other passes.
+                Event current = Event.current;
+                if (current == null ||
+                    (current.type != EventType.Repaint && current.type != EventType.MouseDown))
+                    return;
+
                 Color previous = GUI.color;
                 GUI.color = active ? Color.white : new Color(1f, 1f, 1f, 0.76f);
-                if (DrawActionButton(rect, currentLevel.ToString(), UIThemeStyleRender.Accent))
+                if (DrawActionButton(rect, UpgradeLevelText(currentLevel), UIThemeStyleRender.Accent))
                 {
+                    string controlName = UpgradeLevelControlPrefix + entry.Id;
                     editingUpgradeLevelId = entry.Id;
                     editingUpgradeLevelText = currentLevel.ToString();
                     editingUpgradeLevelStartedFrame = Time.frameCount;
@@ -382,7 +433,8 @@ namespace RepoInsighware
             }
 
             Event e = Event.current;
-            GUI.SetNextControlName(controlName);
+            string editControlName = UpgradeLevelControlPrefix + entry.Id;
+            GUI.SetNextControlName(editControlName);
             editingUpgradeLevelText = GUI.TextField(
                 rect,
                 editingUpgradeLevelText ?? "",
@@ -410,7 +462,7 @@ namespace RepoInsighware
                 commit = true;
             else if (!commit && !cancel &&
                      Time.frameCount > editingUpgradeLevelStartedFrame &&
-                     GUI.GetNameOfFocusedControl() != controlName)
+                     GUI.GetNameOfFocusedControl() != editControlName)
                 commit = true;
 
             if (cancel)
@@ -594,19 +646,24 @@ namespace RepoInsighware
                     DrawRoundedSurface(rect, buttonActiveBackground);
                 }
 
-                GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Clamp01(hb * 0.14f + pb * 0.24f));
-                GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                Texture2D white = Texture2D.whiteTexture;
+                float washAlpha = Mathf.Clamp01(hb * 0.14f + pb * 0.24f);
+                if (washAlpha > 0f)
+                {
+                    GUI.color = new Color(accent.r, accent.g, accent.b, washAlpha);
+                    GUI.DrawTexture(rect, white, ScaleMode.StretchToFill, true);
+                }
 
                 GUI.color = new Color(accent.r, accent.g, accent.b, Mathf.Lerp(0.14f, 0.42f, Mathf.Max(hb, pb)));
-                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), white);
 
                 // Glyph.
                 GUI.color = UIThemeStyleRender.TextHeader;
                 float cx = Mathf.Round(rect.center.x);
                 float cy = Mathf.Round(rect.center.y) - 1f;
-                GUI.DrawTexture(new Rect(cx - 4f, cy - 1f, 8f, 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(cx - 4f, cy - 1f, 8f, 2f), white);
                 if (plus)
-                    GUI.DrawTexture(new Rect(cx - 1f, cy - 4f, 2f, 8f), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(cx - 1f, cy - 4f, 2f, 8f), white);
 
                 GUI.color = previous;
             }

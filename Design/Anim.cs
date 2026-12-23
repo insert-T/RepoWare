@@ -42,13 +42,18 @@ namespace RepoInsighware.Design
                 return obj is TweenKey && Equals((TweenKey)obj);
             }
 
+            // The position already separates almost every control, so the label only
+            // contributes its length and edge characters instead of a full string hash.
+            // Equals still compares the complete key.
             public override int GetHashCode()
             {
                 unchecked
                 {
                     int hash = 17;
                     hash = hash * 31 + Rect.GetHashCode();
-                    hash = hash * 31 + (Label == null ? 0 : StringComparer.Ordinal.GetHashCode(Label));
+                    int length = Label == null ? 0 : Label.Length;
+                    if (length > 0)
+                        hash = hash * 31 + length * 65599 + Label[0] * 257 + Label[length - 1];
                     hash = hash * 31 + SubId;
                     hash = hash * 31 + Kind;
                     return hash;
@@ -56,8 +61,11 @@ namespace RepoInsighware.Design
             }
         }
 
-        private struct Tween
+        // A reference type: drawing code and Tick() update the same object in place
+        // instead of copying it out of the dictionary and storing it back.
+        private sealed class Tween
         {
+            public TweenKey Key;
             public float Value;
             public float Target;
             public float Velocity;
@@ -66,7 +74,7 @@ namespace RepoInsighware.Design
         }
 
         private static readonly Dictionary<TweenKey, Tween> Tweens = new Dictionary<TweenKey, Tween>(256);
-        private static readonly List<TweenKey> TweenIds = new List<TweenKey>(256);
+        private static readonly List<Tween> ActiveTweens = new List<Tween>(256);
 
         private static float menuProgress;
         private static float menuVelocity;
@@ -95,7 +103,7 @@ namespace RepoInsighware.Design
             localTransitionStart = -100f;
             lastTickFrame = -1;
             Tweens.Clear();
-            TweenIds.Clear();
+            ActiveTweens.Clear();
         }
 
         /// <summary>Retargets the menu spring without restarting it mid-flight.</summary>
@@ -203,16 +211,9 @@ namespace RepoInsighware.Design
 
             // Update the small set of cached control tweens without enumerator or LINQ allocations.
             // Inactive settled entries are pruned to keep the cache bounded over long sessions.
-            for (int i = 0; i < TweenIds.Count;)
+            for (int i = 0; i < ActiveTweens.Count;)
             {
-                TweenKey id = TweenIds[i];
-                Tween tween;
-                if (!Tweens.TryGetValue(id, out tween))
-                {
-                    TweenIds[i] = TweenIds[TweenIds.Count - 1];
-                    TweenIds.RemoveAt(TweenIds.Count - 1);
-                    continue;
-                }
+                Tween tween = ActiveTweens[i];
 
                 // Most cached tweens are settled most of the time; skip the
                 // SmoothDamp math for them and only run the prune check below.
@@ -237,13 +238,12 @@ namespace RepoInsighware.Design
                 bool stale = frame - tween.LastTouchedFrame > 900;
                 if (settled && stale)
                 {
-                    Tweens.Remove(id);
-                    TweenIds[i] = TweenIds[TweenIds.Count - 1];
-                    TweenIds.RemoveAt(TweenIds.Count - 1);
+                    Tweens.Remove(tween.Key);
+                    ActiveTweens[i] = ActiveTweens[ActiveTweens.Count - 1];
+                    ActiveTweens.RemoveAt(ActiveTweens.Count - 1);
                     continue;
                 }
 
-                Tweens[id] = tween;
                 i++;
             }
         }
@@ -299,7 +299,6 @@ namespace RepoInsighware.Design
             tween.Target = hovered ? 1f : 0f;
             tween.SmoothTime = 0.105f;
             tween.LastTouchedFrame = Time.frameCount;
-            Tweens[id] = tween;
             return tween.Value;
         }
 
@@ -312,7 +311,6 @@ namespace RepoInsighware.Design
             tween.Target = target;
             tween.SmoothTime = Mathf.Clamp(smoothTime, 0.06f, 0.45f);
             tween.LastTouchedFrame = Time.frameCount;
-            Tweens[id] = tween;
             return tween.Value;
         }
 
@@ -330,26 +328,36 @@ namespace RepoInsighware.Design
         /// <summary>Creates a short press flash that fades out smoothly.</summary>
         public static void TriggerPress(Rect rect, string label, int kind)
         {
-            TweenKey id = MakeKey(rect, label, kind);
+            TriggerPress(rect, label, 0, kind);
+        }
+
+        /// <summary>TriggerPress keyed by a constant label plus a numeric sub-id.</summary>
+        public static void TriggerPress(Rect rect, string label, int subId, int kind)
+        {
+            TweenKey id = MakeKey(rect, label, subId, kind);
             Tween tween = GetOrCreate(id, 0f, 0.12f);
             tween.Value = 1f;
             tween.Target = 0f;
             tween.Velocity = 0f;
             tween.SmoothTime = 0.12f;
             tween.LastTouchedFrame = Time.frameCount;
-            Tweens[id] = tween;
         }
 
         /// <summary>Reads a press flash; absent controls are fully idle.</summary>
         public static float PressProgress(Rect rect, string label, int kind)
         {
-            TweenKey id = MakeKey(rect, label, kind);
+            return PressProgress(rect, label, 0, kind);
+        }
+
+        /// <summary>PressProgress keyed by a constant label plus a numeric sub-id.</summary>
+        public static float PressProgress(Rect rect, string label, int subId, int kind)
+        {
+            TweenKey id = MakeKey(rect, label, subId, kind);
             Tween tween;
             if (!Tweens.TryGetValue(id, out tween))
                 return 0f;
 
             tween.LastTouchedFrame = Time.frameCount;
-            Tweens[id] = tween;
             return tween.Value;
         }
 
@@ -361,6 +369,7 @@ namespace RepoInsighware.Design
 
             tween = new Tween
             {
+                Key = id,
                 Value = initialValue,
                 Target = initialValue,
                 Velocity = 0f,
@@ -369,7 +378,7 @@ namespace RepoInsighware.Design
             };
 
             Tweens.Add(id, tween);
-            TweenIds.Add(id);
+            ActiveTweens.Add(tween);
             return tween;
         }
 

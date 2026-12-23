@@ -14,6 +14,29 @@ namespace RepoInsighware
     // loot totals, exact money and quota loot spawning.
     public partial class MainController
     {
+        // AccessTools.Field walks the type hierarchy on every call; the result never changes.
+        private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> gameFieldCache =
+            new Dictionary<Type, Dictionary<string, FieldInfo>>();
+
+        private static FieldInfo GetGameField(Type type, string name)
+        {
+            Dictionary<string, FieldInfo> fields;
+            if (!gameFieldCache.TryGetValue(type, out fields))
+            {
+                fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+                gameFieldCache[type] = fields;
+            }
+
+            FieldInfo info;
+            if (!fields.TryGetValue(name, out info))
+            {
+                info = AccessTools.Field(type, name);
+                fields[name] = info;
+            }
+
+            return info;
+        }
+
         // Reads a game field of any visibility; returns the fallback when it does not exist.
         private static T ReadGame<T>(object instance, string field, T fallback = default(T))
         {
@@ -22,7 +45,7 @@ namespace RepoInsighware
 
             try
             {
-                FieldInfo info = AccessTools.Field(instance.GetType(), field);
+                FieldInfo info = GetGameField(instance.GetType(), field);
                 if (info != null && info.GetValue(instance) is T value)
                     return value;
             }
@@ -652,6 +675,11 @@ namespace RepoInsighware
         private void DrawLootCard(Rect card)
         {
             RefreshLootTotals();
+
+            // Everything below is text; the quota lookup walks the haul list.
+            if (!IsRepaintEvent())
+                return;
+
             DrawCard(card, "LOOT VALUE");
 
             float x = card.x + 12f;
