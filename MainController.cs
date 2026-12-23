@@ -1619,6 +1619,7 @@ namespace RepoInsighware
             NavIcons.Release();
             EspWorldIcons.Release();
             EspPreviewArt.Release();
+            CollectorArt.Release();
             ESPStyle.Release();
             Watermarkss.WmReleaseResources();
             ProductIconAsset.Release();
@@ -1965,7 +1966,7 @@ namespace RepoInsighware
                     return GetVisualizerContentHeight();
 
                 case TAB_COLLECTORS:
-                    return 652f;
+                    return GetCollectorsTabContentHeight();
 
                 case TAB_COSMETICS:
                     RefreshCosmeticCatalogIfNeeded();

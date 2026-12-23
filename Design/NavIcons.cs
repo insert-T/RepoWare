@@ -35,7 +35,20 @@ namespace RepoInsighware.Design
         public const int ChevronsRight = 17;
         public const int Visualizer = 18;
         public const int Skull = 19;
-        public const int Count = 20;
+
+        // Collection point states and the point lock (Collectors tab).
+        public const int StateReady = 20;
+        public const int StateActive = 21;
+        public const int StateSuccess = 22;
+        public const int StateSurplus = 23;
+        public const int StateWarning = 24;
+        public const int StateExtracting = 25;
+        public const int StateComplete = 26;
+        public const int StateCancel = 27;
+        public const int StateTaxReturn = 28;
+        public const int Lock = 29;
+        public const int Unlock = 30;
+        public const int Count = 31;
 
         private const int TextureSize = 96;
         private const float Grid = 24f;
@@ -148,6 +161,17 @@ namespace RepoInsighware.Design
                 case ChevronsRight: return DistChevrons(p, false);
                 case Visualizer: return DistVisualizer(p);
                 case Skull: return DistSkull(p);
+                case StateReady: return DistStateCircle(p);
+                case StateActive: return Mathf.Min(DistStateCircle(p), Dot(p, 12f, 12f, 4.2f));
+                case StateSuccess: return Mathf.Min(DistStateCircle(p), Poly(p, false, ShapeCheckSmall));
+                case StateSurplus: return DistStateSurplus(p);
+                case StateWarning: return DistStateWarning(p);
+                case StateExtracting: return DistStateExtracting(p);
+                case StateComplete: return Poly(p, false, ShapeCheck);
+                case StateCancel: return DistStateCancel(p);
+                case StateTaxReturn: return DistStateTaxReturn(p);
+                case Lock: return DistLock(p, true);
+                case Unlock: return DistLock(p, false);
                 default: return 999f;
             }
         }
@@ -270,6 +294,11 @@ namespace RepoInsighware.Design
         private static readonly float[] Shape15 = { 19f, 6f, 13f, 12f, 19f, 18f };
         private static readonly float[] Shape16 = { 13f, 6f, 19f, 12f, 13f, 18f };
         private static readonly float[] Shape17 = { 5f, 6f, 11f, 12f, 5f, 18f };
+        private static readonly float[] ShapeCheck = { 5f, 12.5f, 9.5f, 17f, 19f, 7.5f };
+        private static readonly float[] ShapeCheckSmall = { 8.5f, 12.3f, 11f, 14.7f, 15.6f, 9.7f };
+        private static readonly float[] ShapeTriangle = { 12f, 3.5f, 21f, 19.5f, 3f, 19.5f };
+        private static readonly float[] ShapeArrowDown = { 8.8f, 12.8f, 12f, 16f, 15.2f, 12.8f };
+        private static readonly float[] ShapeArrowLeft = { 8f, 5f, 4f, 9f, 8f, 13f };
 
         // ------------------------------------------------------------------
         // Icons
@@ -435,6 +464,64 @@ namespace RepoInsighware.Design
             d = Mathf.Min(d, Seg(p, 10.5f, 14.5f, 10.5f, 18.5f));   // teeth
             d = Mathf.Min(d, Seg(p, 13.5f, 14.5f, 13.5f, 18.5f));
             d = Mathf.Min(d, Seg(p, 8.6f, 16.5f, 15.4f, 16.5f));
+            return d;
+        }
+
+        // Collection point states: one circle family, so the icons read as a set.
+        private static float DistStateCircle(Vector2 p)
+        {
+            return Circ(p, 12f, 12f, 8.5f);
+        }
+
+        private static float DistStateSurplus(Vector2 p)
+        {
+            float d = DistStateCircle(p);
+            d = Mathf.Min(d, Seg(p, 12f, 8.5f, 12f, 15.5f));
+            d = Mathf.Min(d, Seg(p, 8.5f, 12f, 15.5f, 12f));
+            return d;
+        }
+
+        private static float DistStateWarning(Vector2 p)
+        {
+            float d = Poly(p, true, ShapeTriangle);
+            d = Mathf.Min(d, Seg(p, 12f, 9.5f, 12f, 13.6f));
+            d = Mathf.Min(d, Dot(p, 12f, 16.6f, 1.1f));
+            return d;
+        }
+
+        private static float DistStateExtracting(Vector2 p)
+        {
+            float d = DistStateCircle(p);
+            d = Mathf.Min(d, Seg(p, 12f, 8f, 12f, 16f));
+            d = Mathf.Min(d, Poly(p, false, ShapeArrowDown));
+            return d;
+        }
+
+        private static float DistStateCancel(Vector2 p)
+        {
+            float d = DistStateCircle(p);
+            d = Mathf.Min(d, Seg(p, 9f, 9f, 15f, 15f));
+            d = Mathf.Min(d, Seg(p, 15f, 9f, 9f, 15f));
+            return d;
+        }
+
+        private static float DistStateTaxReturn(Vector2 p)
+        {
+            float d = Poly(p, false, ShapeArrowLeft);
+            d = Mathf.Min(d, Seg(p, 4f, 9f, 14f, 9f));
+            d = Mathf.Min(d, Arc(p, 14f, 14.5f, 5.5f, -90f, 90f));
+            d = Mathf.Min(d, Seg(p, 14f, 20f, 9f, 20f));
+            return d;
+        }
+
+        // Padlock; an open one has its shackle lifted off the right side.
+        private static float DistLock(Vector2 p, bool closed)
+        {
+            float d = RRect(p, 12f, 16f, 7f, 5f, 2f);
+            d = Mathf.Min(d, Seg(p, 8f, 11f, 8f, 7.5f));
+            d = Mathf.Min(d, Arc(p, 12f, 7.5f, 4f, 180f, closed ? 360f : 335f));
+            if (closed)
+                d = Mathf.Min(d, Seg(p, 16f, 7.5f, 16f, 11f));
             return d;
         }
 
