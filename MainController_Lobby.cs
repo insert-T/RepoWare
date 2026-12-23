@@ -1,39 +1,16 @@
-using HarmonyLib;
 using Insightware;
 using Insightware.Styles;
 using Photon.Pun;
 using RepoInsighware.Design;
 using System;
-using System.Reflection;
 using UnityEngine;
 
 namespace RepoInsighware
 {
     // LOBBY category: "Spoofing" tab (network nickname and fake ping) and
-    // "Lobby" tab (Force Start Game for non-host clients).
-    //
-    // NOTE: game-internal names used below (SemiFunc.IsMasterClient*, the lobby
-    // menu start handler, RunManager.ChangeLevel) are resolved by reflection and
-    // are best guesses. Verify them against Assembly-CSharp (dnSpy) and adjust
-    // the *Names arrays if a method is not found.
+    // "Lobby" tab (room info + participants, SteamID copy/open).
     public partial class MainController
     {
-        private const float ForceStartBypassSeconds = 3f;
-
-        // Host-check methods on SemiFunc that get forced while the bypass is on.
-        private static readonly string[] HostTrueNames =
-            { "IsMasterClient", "IsMasterClientOrSingleplayer" };
-        private static readonly string[] HostFalseNames =
-            { "IsNotMasterClient" };
-
-        // Lobby-menu handlers that start the run, tried in order.
-        private static readonly string[] LobbyStartTypeNames = { "MenuPageLobby" };
-        private static readonly string[] LobbyStartMethodNames = { "ButtonStart", "StartGame" };
-
-        private float lobbyBypassTimer;
-        private static Harmony lobbyHarmony;
-        private static bool lobbyHarmonyAttempted;
-
         // ------------------------------------------------------------
         // Spoofing tab: only features the game can replicate to unmodified peers.
         // ------------------------------------------------------------
@@ -72,13 +49,12 @@ namespace RepoInsighware
         }
 
         // ------------------------------------------------------------
-        // Lobby tab: ROOM info, PARTICIPANTS list, SINGLEPLAYER (force start)
+        // Lobby tab (L1): one-line header strip + PARTICIPANTS list
         // ------------------------------------------------------------
 
-        private const float LobbyRoomCardH = 92f;
-        private const float LobbyForceCardH = 118f;
-        private const float LobbyRowH = 28f;
-        private const float LobbyRowPitch = 30f;
+        private const float LobbyStripH = 48f;
+        private const float LobbyRowH = 38f;
+        private const float LobbyRowPitch = 42f;
         private const float LobbyCardGap = 10f;
 
         private struct LobbyRow
@@ -103,6 +79,7 @@ namespace RepoInsighware
         private GUIStyle lobbyTagStyle;
         private GUIStyle lobbyBadgeStyle;
         private GUIStyle lobbyTextStyle;
+        private GUIStyle lobbyNameStyle;
 
         private bool lobbyVersionLogged;
 
@@ -111,7 +88,7 @@ namespace RepoInsighware
             if (!lobbyVersionLogged)
             {
                 lobbyVersionLogged = true;
-                UnityEngine.Debug.Log("[Lobby] Lobby tab v2 (ROOM / PARTICIPANTS / SINGLEPLAYER) is active.");
+                UnityEngine.Debug.Log("[Lobby] Lobby tab v3 (header strip / PARTICIPANTS) is active.");
             }
 
             if (lobbyValueStyle == null)
@@ -144,6 +121,13 @@ namespace RepoInsighware
                 lobbyTextStyle.wordWrap = false;
                 lobbyTextStyle.clipping = TextClipping.Clip;
                 lobbyTextStyle.alignment = TextAnchor.MiddleLeft;
+            }
+
+            if (lobbyNameStyle == null)
+            {
+                lobbyNameStyle = new GUIStyle(lobbyTextStyle != null ? lobbyTextStyle : bodyStyle);
+                lobbyNameStyle.fontStyle = FontStyle.Bold;
+                lobbyNameStyle.fontSize = 12;
             }
         }
 
@@ -249,13 +233,21 @@ namespace RepoInsighware
         }
 
         // Total scroll height of the tab (used by GetContentHeight).
+        // L1: a one-line header strip on top, then the participants card
+        // stretches to fill the window (page scroll only takes over when
+        // there are many participants).
         private float GetLobbyContentHeight()
+        {
+            float needed = GetLobbyNeededHeight();
+            return Mathf.Max(needed, mainWindowRect.height - 72f);
+        }
+
+        private float GetLobbyNeededHeight()
         {
             RefreshLobbyData(false);
             return 49f +
-                   LobbyRoomCardH + LobbyCardGap +
+                   LobbyStripH + LobbyCardGap +
                    GetLobbyPlayersCardHeight() + LobbyCardGap +
-                   LobbyForceCardH + LobbyCardGap +
                    28f + 12f;
         }
 
@@ -267,89 +259,113 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Lobby",
-                "Room info, participants and start controls."
+                "Room info and participants. Copy a SteamID or open a profile."
             );
 
             float y = area.y + 49f;
 
-            Rect roomCard = new Rect(area.x, y, area.width, LobbyRoomCardH);
-            DrawLobbyRoomCard(roomCard);
-            y = roomCard.yMax + LobbyCardGap;
+            Rect strip = new Rect(area.x, y, area.width, LobbyStripH);
+            DrawLobbyHeaderStrip(strip);
+            y = strip.yMax + LobbyCardGap;
 
             Rect playersCard = new Rect(area.x, y, area.width, GetLobbyPlayersCardHeight());
             DrawLobbyPlayersCard(playersCard);
             y = playersCard.yMax + LobbyCardGap;
 
-            Rect forceCard = new Rect(area.x, y, area.width, LobbyForceCardH);
-            DrawLobbyForceCard(forceCard);
-            y = forceCard.yMax + LobbyCardGap;
-
             DrawStatus(area, y - area.y);
         }
 
-        // Card 1: four small stat blocks.
-        private void DrawLobbyRoomCard(Rect card)
+        // L1 header strip: room / players / ping / region on one line,
+        // Copy-all-IDs pinned at the right. Replaces the old 92px ROOM card.
+        private void DrawLobbyHeaderStrip(Rect strip)
         {
-            DrawCard(card, "ROOM");
+            DrawFlatSurface(strip);
 
-            float x = card.x + SpoofPad;
-            float w = card.width - SpoofPad * 2f;
-            float y = card.y + SpoofHeaderH;
-            const float gap = 8f;
-            float cw = (w - gap * 3f) / 4f;
+            float x = strip.x + SpoofPad;
+            float w = strip.width - SpoofPad * 2f;
+            float gap = 14f;
+
+            Color accent = UIThemeStyleRender.Accent;
+            const float copyW = 112f;
+            float statsW = w - copyW - gap;
+            float playersW = 80f;
+            float pingW = 84f;
+            float regionW = 92f;
+            float roomW = Mathf.Max(110f, statsW - playersW - pingW - regionW - gap * 3f);
 
             string players = lobbyMaxPlayers > 0
                 ? lobbyRows.Count + " / " + lobbyMaxPlayers
                 : lobbyRows.Count.ToString();
 
-            DrawLobbyStat(new Rect(x, y, cw, 40f), "ROOM", lobbyInRoom ? lobbyRoomName : "Singleplayer");
-            DrawLobbyStat(new Rect(x + (cw + gap), y, cw, 40f), "PLAYERS", players);
-            DrawLobbyStat(new Rect(x + (cw + gap) * 2f, y, cw, 40f), "PING", lobbyPing >= 0 ? lobbyPing + " ms" : "-");
-            DrawLobbyStat(new Rect(x + (cw + gap) * 3f, y, cw, 40f), "REGION", lobbyRegion);
+            Color pingColor = UIThemeStyleRender.TextMuted;
+            if (lobbyPing >= 0 && lobbyPing < 80)
+                pingColor = new Color(0.35f, 0.85f, 0.45f, 1f);
+            else if (lobbyPing >= 80 && lobbyPing < 160)
+                pingColor = new Color(0.98f, 0.75f, 0.30f, 1f);
+            else if (lobbyPing >= 160)
+                pingColor = new Color(0.95f, 0.38f, 0.35f, 1f);
+
+            float cx = x;
+            DrawLobbyStripStat(new Rect(cx, strip.y, roomW, strip.height),
+                "ROOM", lobbyInRoom ? lobbyRoomName : "Singleplayer", UIThemeStyleRender.TextHeader);
+            cx += roomW + gap;
+            DrawLobbyStripStat(new Rect(cx, strip.y, playersW, strip.height),
+                "PLAYERS", players, UIThemeStyleRender.TextHeader);
+            cx += playersW + gap;
+            DrawLobbyStripStat(new Rect(cx, strip.y, pingW, strip.height),
+                "PING", lobbyPing >= 0 ? lobbyPing + " ms" : "-", pingColor);
+            cx += pingW + gap;
+            DrawLobbyStripStat(new Rect(cx, strip.y, regionW, strip.height),
+                "REGION", lobbyRegion, UIThemeStyleRender.TextHeader);
+
+            // Copy every SteamID (moved here from the old card header).
+            float copyY = strip.y + (strip.height - 28f) * 0.5f;
+            if (DrawMiniTextButton(
+                    new Rect(strip.xMax - SpoofPad - copyW, copyY, copyW, 28f),
+                    "Copy all IDs", accent))
+                CopyAllLobbySteamIds();
         }
 
-        private void DrawLobbyStat(Rect r, string caption, string value)
+        private void DrawLobbyStripStat(Rect r, string caption, string value, Color valueColor)
         {
-            Event e = Event.current;
-            if (e == null || e.type != EventType.Repaint)
+            if (!IsRepaintEvent())
                 return;
 
             Color previous = GUI.color;
             Color accent = UIThemeStyleRender.Accent;
 
-            GUI.color = new Color(1f, 1f, 1f, 0.72f);
-            DrawRoundedSurface(r, buttonBackground);
-            GUI.color = new Color(accent.r, accent.g, accent.b, 0.42f);
-            GUI.DrawTexture(new Rect(r.x + 1f, r.y + 6f, 2f, r.height - 12f), Texture2D.whiteTexture);
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.35f);
+            GUI.DrawTexture(new Rect(r.x, r.y + 9f, 2f, r.height - 18f),
+                Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
 
-            GUI.color = Color.white;
-            GUI.Label(new Rect(r.x + 9f, r.y + 3f, r.width - 12f, 14f), caption, featureStatusStyle ?? bodyStyle);
-            GUI.Label(new Rect(r.x + 9f, r.y + 17f, r.width - 12f, 20f), value, lobbyValueStyle);
+            float tx = r.x + 9f;
+            float tw = Mathf.Max(20f, r.width - 11f);
+            GUI.color = UIThemeStyleRender.TextMuted;
+            GUI.Label(new Rect(tx, r.y + 6f, tw, 12f), caption, featureStatusStyle ?? bodyStyle);
+
+            GUI.color = valueColor;
+            GUI.Label(new Rect(tx, r.y + 19f, tw, 20f), value, lobbyValueStyle ?? bodyStyle);
             GUI.color = previous;
         }
 
-        // Card 2: participants (actor number, name, host/you tag, SteamID, copy / open).
+        // Participants (actor number, name, host/you chip, SteamID, copy / open).
         private void DrawLobbyPlayersCard(Rect card)
         {
             DrawCard(card, "PARTICIPANTS");
 
             float x = card.x + SpoofPad;
             float w = card.width - SpoofPad * 2f;
-            Color accent = UIThemeStyleRender.Accent;
-
-            // Header button: copy every SteamID.
-            if (DrawMiniTextButton(new Rect(card.xMax - SpoofPad - 96f, card.y + 8f, 96f, 20f), "Copy all IDs", accent))
-                CopyAllLobbySteamIds();
 
             // Column captions.
             float y = card.y + SpoofHeaderH;
             LobbyColumns cap = GetLobbyColumns(new Rect(x, y, w, LobbyRowH));
             GUI.color = new Color(1f, 1f, 1f, 0.75f);
-            GUI.Label(new Rect(cap.BadgeX, y, 40f, 14f), "ACTOR", featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.BadgeX, y, 44f, 14f), "ACTOR", featureStatusStyle ?? bodyStyle);
             GUI.Label(new Rect(cap.NameX, y, 80f, 14f), "NAME", featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.RoleX, y, LobbyRoleW, 14f), "ROLE", featureStatusStyle ?? bodyStyle);
             GUI.Label(new Rect(cap.SteamX, y, 100f, 14f), "STEAM ID", featureStatusStyle ?? bodyStyle);
             GUI.color = Color.white;
-            y += 16f;
+            y += 18f;
 
             if (lobbyRows.Count == 0)
             {
@@ -369,9 +385,9 @@ namespace RepoInsighware
             public float BadgeX, NameX, NameW, RoleX, SteamX, CopyX, OpenX;
         }
 
-        private const float LobbyRoleW = 70f;
-        private const float LobbySteamW = 134f;
-        private const float LobbyBtnW = 38f;
+        private const float LobbyRoleW = 84f;
+        private const float LobbySteamW = 148f;
+        private const float LobbyBtnW = 54f;
 
         private static LobbyColumns GetLobbyColumns(Rect r)
         {
@@ -411,11 +427,12 @@ namespace RepoInsighware
                 if (row.Local)
                 {
                     GUI.color = new Color(accent.r, accent.g, accent.b, 0.95f);
-                    GUI.DrawTexture(new Rect(r.x, r.y, 2f, r.height), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(r.x + 1f, r.y + 6f, 2f, r.height - 12f),
+                        Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
                 }
 
                 // Actor badge.
-                Rect badge = new Rect(c.BadgeX, r.y + 5f, 34f, 18f);
+                Rect badge = new Rect(c.BadgeX, r.y + (LobbyRowH - 20f) * 0.5f, 36f, 20f);
                 GUI.color = row.Host
                     ? new Color(1f, 1f, 1f, 0.70f)
                     : new Color(1f, 1f, 1f, 0.42f);
@@ -424,33 +441,41 @@ namespace RepoInsighware
                 GUI.Label(badge, row.Actor > 0 ? "#" + row.Actor : "-", lobbyBadgeStyle);
 
                 // Name.
-                GUI.color = Color.white;
-                GUI.Label(new Rect(c.NameX, r.y, c.NameW, r.height), row.Name, lobbyTextStyle);
+                GUI.color = UIThemeStyleRender.TextHeader;
+                GUI.Label(new Rect(c.NameX, r.y, c.NameW, r.height), row.Name, lobbyNameStyle ?? lobbyTextStyle ?? bodyStyle);
 
-                // Role tags.
-                string role = row.Host && row.Local ? "HOST  YOU" : (row.Host ? "HOST" : (row.Local ? "YOU" : ""));
+                // Role chip.
+                string role = row.Host && row.Local ? "HOST YOU" : (row.Host ? "HOST" : (row.Local ? "YOU" : ""));
                 if (role.Length > 0)
                 {
-                    GUI.color = row.Host ? accent : new Color(1f, 1f, 1f, 0.65f);
-                    GUI.Label(new Rect(c.RoleX, r.y, LobbyRoleW, r.height), role, lobbyTagStyle);
+                    Rect chip = new Rect(c.RoleX, r.y + (LobbyRowH - 18f) * 0.5f, LobbyRoleW, 18f);
+                    GUI.color = new Color(1f, 1f, 1f, 0.85f);
+                    DrawRoundedSurface(chip, row.Host ? buttonActiveBackground : buttonBackground);
+                    if (row.Host)
+                    {
+                        GUI.color = new Color(accent.r, accent.g, accent.b, 0.35f);
+                        DrawRoundedSurface(chip, surfaceRingControl);
+                    }
+                    GUI.color = row.Host ? Color.white : UIThemeStyleRender.TextMuted;
+                    GUI.Label(chip, role, lobbyBadgeStyle);
                 }
 
                 // SteamID.
                 GUI.color = new Color(1f, 1f, 1f, hasId ? 0.80f : 0.40f);
-                GUI.Label(new Rect(c.SteamX, r.y, LobbySteamW, r.height), hasId ? row.SteamId : "-", lobbyTextStyle);
+                GUI.Label(new Rect(c.SteamX, r.y, LobbySteamW, r.height), hasId ? row.SteamId : "-", lobbyTextStyle ?? bodyStyle);
 
                 GUI.color = previous;
             }
 
             // Buttons (every event type so clicks are handled).
-            float by = r.y + 4f;
-            if (DrawMiniTextButton(new Rect(c.CopyX, by, LobbyBtnW, 20f), "Copy", accent, hasId))
+            float by = r.y + (LobbyRowH - 26f) * 0.5f;
+            if (DrawMiniTextButton(new Rect(c.CopyX, by, LobbyBtnW, 26f), "Copy", accent, hasId))
             {
                 GUIUtility.systemCopyBuffer = row.SteamId;
                 featureStatus = "Copied SteamID of " + row.Name + ": " + row.SteamId;
             }
 
-            if (DrawMiniTextButton(new Rect(c.OpenX, by, LobbyBtnW, 20f), "Open", accent, hasId))
+            if (DrawMiniTextButton(new Rect(c.OpenX, by, LobbyBtnW, 26f), "Open", accent, hasId))
             {
                 try
                 {
@@ -490,25 +515,6 @@ namespace RepoInsighware
 
             GUIUtility.systemCopyBuffer = sb.ToString();
             featureStatus = "Copied " + count + " SteamID(s).";
-        }
-
-        // Card 3: force start.
-        private void DrawLobbyForceCard(Rect card)
-        {
-            DrawCard(card, "SINGLEPLAYER");
-
-            float x = card.x + SpoofPad;
-            float w = card.width - SpoofPad * 2f;
-            float y = card.y + SpoofHeaderH;
-
-            if (DrawActionButton(new Rect(x, y, w, 28f), "Force Start Game", UIThemeStyleRender.Accent))
-                ForceStartGame();
-            y += 28f + SpoofRowGap;
-
-            DrawRestrictionNote(
-                new Rect(x, y, w, 30f),
-                "Calls the lobby start path with the host check forced on this client. Works only if the game accepts it from a non-host."
-            );
         }
 
         // Small text button without the inner padding of DrawActionButton, so short labels fit.
@@ -564,179 +570,5 @@ namespace RepoInsighware
             return clicked;
         }
 
-        // ------------------------------------------------------------
-        // Force start
-        // ------------------------------------------------------------
-
-        private void ForceStartGame()
-        {
-            bool multiplayer = false;
-            try { multiplayer = GameManager.Multiplayer(); } catch { }
-            bool isHost = !multiplayer || PhotonNetwork.IsMasterClient;
-
-            if (!isHost)
-                EnsureLobbyHooks();
-
-            lobbyBypassTimer = isHost ? 0f : ForceStartBypassSeconds;
-            LobbyForceStartHooks.Bypass = lobbyBypassTimer > 0f;
-
-            try
-            {
-                string path = InvokeLobbyStart();
-                if (path == null)
-                {
-                    LobbyForceStartHooks.Bypass = false;
-                    lobbyBypassTimer = 0f;
-                    featureStatus = "Force start: no start method found (check names in MainController.Lobby.cs).";
-                    return;
-                }
-
-                featureStatus = "Force start sent via " + path + (isHost ? "." : " (host check bypassed).");
-            }
-            catch (Exception ex)
-            {
-                LobbyForceStartHooks.Bypass = false;
-                lobbyBypassTimer = 0f;
-                Exception inner = ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
-                featureStatus = "Force start failed: " + inner.Message;
-                Debug.LogWarning("[Lobby] Force start failed: " + inner);
-            }
-        }
-
-        // Returns a description of the path used, or null when nothing was found.
-        private string InvokeLobbyStart()
-        {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            Assembly asm = typeof(PlayerAvatar).Assembly;
-
-            // 1) Lobby menu start handler (same code path as the Start button).
-            foreach (string typeName in LobbyStartTypeNames)
-            {
-                Type type = asm.GetType(typeName, false);
-                if (type == null)
-                    continue;
-
-                UnityEngine.Object target = UnityEngine.Object.FindObjectOfType(type);
-                if (target == null)
-                    continue;
-
-                foreach (string methodName in LobbyStartMethodNames)
-                {
-                    MethodInfo method = type.GetMethod(methodName, flags, null, Type.EmptyTypes, null);
-                    if (method == null)
-                        continue;
-
-                    method.Invoke(target, null);
-                    return typeName + "." + methodName;
-                }
-            }
-
-            // 2) Direct level change: RunManager.ChangeLevel(true, false, <default type>).
-            RunManager run = RunManager.instance;
-            if (run != null)
-            {
-                foreach (MethodInfo method in typeof(RunManager).GetMethods(flags))
-                {
-                    if (method.Name != "ChangeLevel")
-                        continue;
-
-                    ParameterInfo[] ps = method.GetParameters();
-                    if (ps.Length < 2 || ps[0].ParameterType != typeof(bool) || ps[1].ParameterType != typeof(bool))
-                        continue;
-
-                    object[] args = new object[ps.Length];
-                    args[0] = true;
-                    args[1] = false;
-                    for (int i = 2; i < ps.Length; i++)
-                    {
-                        Type pt = ps[i].ParameterType;
-                        args[i] = ps[i].HasDefaultValue
-                            ? ps[i].DefaultValue
-                            : (pt.IsValueType ? Activator.CreateInstance(pt) : null);
-                    }
-
-                    method.Invoke(run, args);
-                    return "RunManager.ChangeLevel";
-                }
-            }
-
-            return null;
-        }
-
-        // Called from Update(): keeps the host-check bypass alive for a short window only.
-        private void LobbyForceStartTick()
-        {
-            if (lobbyBypassTimer <= 0f)
-            {
-                LobbyForceStartHooks.Bypass = false;
-                return;
-            }
-
-            lobbyBypassTimer -= Time.unscaledDeltaTime;
-            LobbyForceStartHooks.Bypass = lobbyBypassTimer > 0f;
-        }
-
-        private void EnsureLobbyHooks()
-        {
-            if (lobbyHarmonyAttempted)
-                return;
-            lobbyHarmonyAttempted = true;
-
-            try
-            {
-                lobbyHarmony = new Harmony("RepoInsighware.LobbyForceStart");
-                Type semi = typeof(PlayerAvatar).Assembly.GetType("SemiFunc", false);
-                if (semi == null)
-                {
-                    Debug.LogWarning("[Lobby] SemiFunc type not found.");
-                    lobbyHarmony = null;
-                    return;
-                }
-
-                MethodInfo toTrue = typeof(LobbyForceStartHooks).GetMethod("ForceTrue", BindingFlags.Static | BindingFlags.Public);
-                MethodInfo toFalse = typeof(LobbyForceStartHooks).GetMethod("ForceFalse", BindingFlags.Static | BindingFlags.Public);
-                const BindingFlags sf = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-                int patched = 0;
-
-                foreach (string n in HostTrueNames)
-                {
-                    MethodInfo m = semi.GetMethod(n, sf, null, Type.EmptyTypes, null);
-                    if (m == null || m.ReturnType != typeof(bool))
-                        continue;
-                    lobbyHarmony.Patch(m, postfix: new HarmonyMethod(toTrue));
-                    patched++;
-                }
-                foreach (string n in HostFalseNames)
-                {
-                    MethodInfo m = semi.GetMethod(n, sf, null, Type.EmptyTypes, null);
-                    if (m == null || m.ReturnType != typeof(bool))
-                        continue;
-                    lobbyHarmony.Patch(m, postfix: new HarmonyMethod(toFalse));
-                    patched++;
-                }
-
-                Debug.Log("[Lobby] Host-check hooks installed: " + patched);
-            }
-            catch (Exception ex)
-            {
-                lobbyHarmony = null;
-                Debug.LogWarning("[Lobby] Could not install hooks: " + ex);
-            }
-        }
-    }
-
-    internal static class LobbyForceStartHooks
-    {
-        internal static bool Bypass;
-
-        public static void ForceTrue(ref bool __result)
-        {
-            if (Bypass) __result = true;
-        }
-
-        public static void ForceFalse(ref bool __result)
-        {
-            if (Bypass) __result = false;
-        }
     }
 }

@@ -676,7 +676,7 @@ namespace RepoInsighware
                     GUI.color = new Color(1f, 1f, 1f, hoverEase * 0.8f);
                     DrawRoundedSurface(chip, buttonHoverBackground);
                 }
-
+                // The ring is drawn on top of the chip, so it can be partially transparent.
                 Color accent = UIThemeStyleRender.Accent;
                 float ringAlpha = Mathf.Max(0.10f * hoverEase, 0.80f * sel);
                 if (ringAlpha > 0.003f)

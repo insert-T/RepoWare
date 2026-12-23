@@ -980,7 +980,6 @@ namespace RepoInsighware
             NameSpoofTick();
             UpdateVisualizerTracking(dt);
             MenuBrandTick();
-            LobbyForceStartTick();
 
             if (HotkeyAllowed(bindNoclipKey) && Input.GetKeyDown(bindNoclipKey))
                 SetNoclipEnabled(!noclipEnabled);
@@ -2022,7 +2021,7 @@ namespace RepoInsighware
                     return 465f;
 
                 case TAB_PLAYER:
-                    return 585f;
+                    return GetPlayerTabContentHeight();
 
                 case TAB_SPOOFING:
                     return GetSpoofingContentHeight();
@@ -2738,232 +2737,693 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // PLAYER TAB — list of players with action buttons
+        // PLAYER TAB (P1 Master-Detail) - list left, selected player right.
+        // Team-wide assists live in the pinned bar above the panels, so the
+        // detail card never has to move and the list keeps the full height.
+        // All actions/logic are unchanged: Heal / Revive / Kill / TP /
+        // TP to Me / Auto-Heal per player, Auto-Revive Team and TP All.
         // ============================================================
 
-        // Players tab: every row is one big button; clicking a player opens the
-        // action popup below. The popup carries every per-player action
-        // (Heal / Revive / Kill / TP / TP To Me / Auto-Heal); the Actions card
-        // below the list carries team-wide assists (Auto-Revive, TP All).
-        private PlayerAvatar playerPopupTarget;
-        private const float PlayerListRowHeight = 26f;
-        private const float PlayerPopupCardHeight = 158f;
-        private const float PlayerActionsCardHeight = 130f;
+        private PlayerAvatar playerPopupTarget; // detail-card target (legacy name kept)
+        private const float PlayerHeaderH = 49f;
+        private const float PlayerBlockGap = 8f;
+        private const float PlayerTeamBarH = 42f;
+        private const float PlayerPanelGap = 10f;
+        private const float PlayerPanelMinH = 340f;
+        private const float PlayerRowH = 44f;
+        private const float PlayerRowPitch = 49f;
+        private const float PlayerStatusH = 28f;
+        private const float PlayerBottomPad = 12f;
+
+        private GUIStyle playerNameStyle;
+        private GUIStyle playerSmallStyle;
+        private GUIStyle playerValueStyle;
+        private GUIStyle playerAvatarStyle;
+
+        // PlayerHealth members are resolved once instead of a hierarchy walk
+        // on every repaint of every row.
+        private static bool playerHealthMembersResolved;
+        private static MemberInfo playerHealthCurrentMember;
+        private static MemberInfo playerHealthMaxMember;
+
+        private float GetPlayerTabContentHeight()
+        {
+            float needed = PlayerHeaderH + PlayerBlockGap + PlayerTeamBarH + PlayerPanelGap +
+                           PlayerPanelMinH + PlayerBlockGap + PlayerStatusH + PlayerBottomPad;
+            // Fill the window like the ESP tab, so the panels stretch instead
+            // of leaving a scroll gap at the minimum window size.
+            return Mathf.Max(needed, mainWindowRect.height - 72f);
+        }
+
+        private void EnsurePlayerTabStyles()
+        {
+            if (playerNameStyle != null)
+                return;
+
+            GUIStyle baseStyle = bodyStyle != null ? bodyStyle : GUI.skin.label;
+            playerNameStyle = new GUIStyle(baseStyle)
+            {
+                fontSize = 13,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleLeft,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+            playerNameStyle.normal.textColor = Color.white;
+
+            playerSmallStyle = new GUIStyle(baseStyle)
+            {
+                fontSize = 11,
+                fontStyle = FontStyle.Normal,
+                alignment = TextAnchor.MiddleLeft,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+            playerSmallStyle.normal.textColor = Color.white;
+
+            playerValueStyle = new GUIStyle(baseStyle)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleRight,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+            playerValueStyle.normal.textColor = Color.white;
+
+            playerAvatarStyle = new GUIStyle(baseStyle)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0)
+            };
+            playerAvatarStyle.normal.textColor = Color.white;
+        }
+
+        // Flat card surface without a title (team bar / lobby header strip).
+        // Shared by the Players and Lobby tabs.
+        private void DrawFlatSurface(Rect rect)
+        {
+            if (!IsRepaintEvent() || panelBackground == null)
+                return;
+
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(menuOpacity / 0.96f));
+            DrawRoundedSurface(rect, panelBackground);
+            GUI.color = new Color(1f, 1f, 1f, 0.045f);
+            DrawRoundedSurface(rect, surfaceRingCard);
+            GUI.color = Color.white;
+        }
+
+        private static MemberInfo ResolvePlayerHealthMember(string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                FieldInfo field = FindInstanceFieldInHierarchy(typeof(PlayerHealth), names[i]);
+                if (field != null)
+                    return field;
+
+                PropertyInfo property = typeof(PlayerHealth).GetProperty(
+                    names[i],
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (property != null && property.CanRead)
+                    return property;
+            }
+            return null;
+        }
+
+        private static float ReadPlayerHealthMember(MemberInfo member, PlayerHealth health)
+        {
+            if (member == null || health == null)
+                return 0f;
+
+            try
+            {
+                object value = member is FieldInfo field
+                    ? field.GetValue(health)
+                    : ((PropertyInfo)member).GetValue(health, null);
+                return Convert.ToSingle(value);
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
+        // Returns -1 when the game exposes no readable health for this player.
+        private static float GetPlayerHealthFraction(PlayerAvatar player, out float current, out float max)
+        {
+            current = 0f;
+            max = 0f;
+            if (player == null)
+                return -1f;
+
+            PlayerHealth health = ResolvePlayerHealth(player);
+            if (health == null)
+                return -1f;
+
+            if (!playerHealthMembersResolved)
+            {
+                playerHealthMembersResolved = true;
+                playerHealthCurrentMember = ResolvePlayerHealthMember(
+                    new[] { "health", "healthCurrent", "currentHealth" });
+                playerHealthMaxMember = ResolvePlayerHealthMember(
+                    new[] { "maxHealth", "healthMax", "maxHealthValue" });
+            }
+
+            current = Mathf.Max(0f, ReadPlayerHealthMember(playerHealthCurrentMember, health));
+            max = Mathf.Max(0f, ReadPlayerHealthMember(playerHealthMaxMember, health));
+            if (max <= 0f)
+                return -1f;
+
+            return Mathf.Clamp01(current / max);
+        }
+
+        private float GetPlayerDistance(PlayerAvatar player)
+        {
+           
+            Transform mine = ResolvePlayerTransform(localPlayer);
+            Transform theirs = ResolvePlayerTransform(player);
+            if (mine == null || theirs == null)
+                return -1f;
+
+            return Vector3.Distance(mine.position, theirs.position);
+        }
+
+        private static string GetPlayerInitial(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return "?";
+
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (char.IsLetterOrDigit(c))
+                    return char.ToUpperInvariant(c).ToString();
+            }
+            return "?";
+        }
+
+        private static Color GetPlayerStatusColor(float fraction, bool dead)
+        {
+            if (dead)
+                return new Color(0.95f, 0.38f, 0.35f, 1f);
+
+            Color accent = UIThemeStyleRender.Accent;
+            if (fraction >= 0f && fraction <= 0.3f)
+                return Color.Lerp(accent, new Color(1f, 0.72f, 0.22f), 0.55f);
+
+            return accent;
+        }
+
+        private void DrawPlayerAvatarChip(Rect rect, string name, bool selected, bool dead)
+        {
+            if (!IsRepaintEvent())
+                return;
+
+            Color accent = UIThemeStyleRender.Accent;
+            Color previous = GUI.color;
+            GUI.color = Color.white;
+            DrawRoundedSurface(rect, selected ? buttonActiveBackground : buttonBackground);
+
+            if (selected || dead)
+            {
+                Color tint = dead ? new Color(0.95f, 0.38f, 0.35f, 1f) : accent;
+                GUI.color = new Color(tint.r, tint.g, tint.b, selected ? 0.28f : 0.16f);
+                DrawRoundedSurface(rect, surfaceRingControl);
+            }
+
+            GUI.color = dead
+                ? new Color(1f, 0.72f, 0.68f, 1f)
+                : UIThemeStyleRender.TextHeader;
+            GUI.Label(rect, GetPlayerInitial(name), playerAvatarStyle ?? bodyStyle);
+            GUI.color = previous;
+        }
+
+        // Small HP bar: dim track + status-tinted fill. Unknown health draws
+        // only the track (fraction < 0).
+        private void DrawPlayerHealthBar(Rect rect, float fraction, bool dead)
+        {
+            if (!IsRepaintEvent() || rect.width < 4f || rect.height < 2f)
+                return;
+
+            Color previous = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, 0.14f);
+            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+            if (fraction > 0f)
+            {
+                Color fill = GetPlayerStatusColor(fraction, dead);
+                GUI.color = new Color(fill.r, fill.g, fill.b, 0.92f);
+                GUI.DrawTexture(
+                    new Rect(rect.x, rect.y, rect.width * fraction, rect.height),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            }
+
+            GUI.color = previous;
+        }
+
+        private static string FormatPlayerHealthText(float fraction, float current, float max, bool dead)
+        {
+            if (dead)
+                return max > 0f
+                    ? "0 / " + Mathf.RoundToInt(max) + " HP"
+                    : "DEAD";
+            if (fraction < 0f || max <= 0f)
+                return "Alive";
+
+            return Mathf.RoundToInt(current) + " / " + Mathf.RoundToInt(max) +
+                   " HP (" + Mathf.RoundToInt(fraction * 100f) + "%)";
+        }
+
+        private static string FormatPlayerDistance(float distance)
+        {
+            if (distance < 0f)
+                return "";
+            return Mathf.RoundToInt(distance) + " m";
+        }
 
         private void DrawPlayerTab(Rect area)
         {
+            EnsurePlayerTabStyles();
             DrawPageHeader(
                 area,
                 "Players",
-                "Tap a player row to open its action window. Team assists live in the Actions card."
+                "Select a player on the left - actions stay on the right. Team assists are pinned above."
             );
 
-            float y = area.y + 49f;
-            float gap = 8f;
-            float statusH = 34f;
+            float y = area.y + PlayerHeaderH + PlayerBlockGap;
 
-            float listH = Mathf.Max(
-                96f,
-                area.height - 49f - PlayerPopupCardHeight -
-                PlayerActionsCardHeight - gap * 3f - statusH);
+            Rect teamBar = new Rect(area.x, y, area.width, PlayerTeamBarH);
+            DrawPlayerTeamBar(teamBar);
+            y = teamBar.yMax + PlayerPanelGap;
 
-            Rect listCard = new Rect(area.x, y, area.width, listH);
-            DrawCard(listCard, "PLAYER LIST");
+            float statusTop = area.yMax - PlayerStatusH;
+            float panelsH = Mathf.Max(PlayerPanelMinH, statusTop - PlayerBlockGap - y);
 
-            // Drop the popup selection when the player left the list.
+            float listW = Mathf.Clamp(area.width * 0.38f, 210f, 310f);
+            if (area.width - listW - PlayerPanelGap < 240f)
+                listW = Mathf.Max(160f, area.width - 240f - PlayerPanelGap);
+
+            Rect listCard = new Rect(area.x, y, listW, panelsH);
+            Rect detailCard = new Rect(
+                listCard.xMax + PlayerPanelGap,
+                y,
+                Mathf.Max(180f, area.width - listW - PlayerPanelGap),
+                panelsH);
+
+            // Drop / repair the selection when the player left the list.
             if (playerPopupTarget != null && !playerEntries.Contains(playerPopupTarget))
                 playerPopupTarget = null;
-
-            if (playerEntries.Count == 0)
+            if (playerPopupTarget == null && playerEntries.Count > 0)
             {
-                GUI.Label(
-                    new Rect(listCard.x + 12f, listCard.y + 51f, listCard.width - 24f, 60f),
-                    "No other players found.",
-                    bodyStyle);
-            }
-            else
-            {
-                DrawRestrictionNote(
-                    new Rect(listCard.x + 12f, listCard.y + 31f, listCard.width - 24f, 13f),
-                    "Heal / Revive / Kill / Auto-Heal / TP To Me: host or solo only. TP remains a local action."
-                );
-
-                float listTop = listCard.y + 47f;
-                float listW = listCard.width - 24f;
-                float listHInner = listCard.height - 57f;
-
-                Rect listArea = new Rect(listCard.x + 12f, listTop, listW, listHInner);
-
-                const float rowGap = 5f;
-                float contentHeight = playerEntries.Count * (PlayerListRowHeight + rowGap);
-                bool needsScroll = contentHeight > listHInner;
-                float innerWidth = listW - (needsScroll ? 16f : 0f);
-
-                playerListScroll = GUI.BeginScrollView(
-                    listArea,
-                    playerListScroll,
-                    new Rect(0f, 0f, innerWidth, contentHeight),
-                    false,
-                    needsScroll);
-
-                bool repaint = IsRepaintEvent();
-                for (int i = 0; i < playerEntries.Count; i++)
-                {
-                    PlayerAvatar player = playerEntries[i];
-                    if (player == null)
-                        continue;
-
-                    Rect row = new Rect(
-                        0f,
-                        i * (PlayerListRowHeight + rowGap),
-                        innerWidth,
-                        PlayerListRowHeight);
-
-                    bool selected = player == playerPopupTarget;
-                    bool isDead = repaint && IsPlayerDeadSet(player);
-
-                    Color prev = GUI.color;
-                    GUI.color = selected
-                        ? new Color(0.22f, 0.30f, 0.42f, 0.98f)
-                        : new Color(0.13f, 0.15f, 0.18f, 0.95f);
-                    GUI.DrawTexture(row, Texture2D.whiteTexture);
-                    GUI.color = prev;
-
-                    // Name on the left, live status on the right.
-                    if (repaint)
-                        GUI.Label(
-                            new Rect(row.x + 10f, row.y, row.width - 120f, row.height),
-                            GetPlayerDisplayName(player),
-                            bodyStyle);
-
-                    Color statusPrev = GUI.color;
-                    GUI.color = isDead
-                        ? new Color(0.95f, 0.42f, 0.38f, 1f)
-                        : new Color(0.62f, 0.78f, 0.62f, 1f);
-                    GUI.Label(
-                        new Rect(row.xMax - 108f, row.y, 64f, row.height),
-                        isDead ? "DEAD" : "Alive",
-                        bodyStyle);
-                    GUI.color = statusPrev;
-
-                    // The whole row is the button.
-                    if (GUI.Button(row, GUIContent.none, GUIStyle.none))
-                        playerPopupTarget = player;
-                }
-
-                GUI.EndScrollView();
+                playerPopupTarget = playerEntries[0];
+                selectedPlayerIndex = 0;
             }
 
-            // ---------------------------------------------------------
-            // PLAYER ACTIONS popup (appears right under the list)
-            // ---------------------------------------------------------
-            Rect popupCard = new Rect(
-                area.x,
-                listCard.yMax + gap,
-                area.width,
-                PlayerPopupCardHeight);
+            DrawCard(listCard, "PLAYER LIST");
+            DrawPlayerList(listCard);
+            DrawCard(detailCard, "SELECTED PLAYER");
+            DrawPlayerDetail(detailCard);
 
-            if (playerPopupTarget == null)
+            DrawStatus(area, statusTop - area.y);
+        }
+
+        private void DrawPlayerTeamBar(Rect bar)
+        {
+            DrawFlatSurface(bar);
+
+            float x = bar.x + 12f;
+            float w = bar.width - 24f;
+            float by = bar.y + (bar.height - 28f) * 0.5f;
+
+            // Fixed label keeps the toggle away from the card edge on narrow windows.
+            if (IsRepaintEvent())
             {
-                DrawCard(popupCard, "PLAYER ACTIONS");
-                GUI.Label(
-                    new Rect(popupCard.x + 12f, popupCard.y + 52f, popupCard.width - 24f, 40f),
-                    "Select a player above to open the action window.",
-                    bodyStyle);
+                GUI.color = UIThemeStyleRender.TextMuted;
+                GUI.Label(new Rect(x, by, 38f, 28f), "TEAM", featureStatusStyle ?? bodyStyle);
+                GUI.color = Color.white;
             }
-            else
-            {
-                PlayerAvatar player = playerPopupTarget;
-                if (IsRepaintEvent())
-                    DrawCard(popupCard, "PLAYER ACTIONS — " + GetPlayerDisplayName(player));
+            x += 42f;
+            w -= 42f;
 
-                float px = popupCard.x + 12f;
-                float pw = popupCard.width - 24f;
+            float gap = 8f;
+            float toggleW = Mathf.Clamp(w * 0.30f, 186f, 230f);
+            float buttonsW = w - toggleW - gap;
+            float btnW = (buttonsW - gap) * 0.5f;
 
-                float btnY = popupCard.y + 42f;
-                float btnH = 24f;
-                int btnCount = 5;
-                float btnGap = 6f;
-                float btnW = (pw - btnGap * (btnCount - 1)) / btnCount;
+            Rect reviveRect = HostSlot(new Rect(x, by, toggleW, 28f));
+            DrawToggle(reviveRect, "Auto-Revive Team", ref autoReviveTeam);
+            DrawHostBadge(reviveRect);
 
-                Rect healBtn = HostSlot(new Rect(px, btnY, btnW, btnH));
-                if (DrawActionButton(healBtn, "Heal", UIThemeStyleRender.Accent))
-                    HealPlayerDirect(player);
-                DrawHostBadge(healBtn);
-
-                Rect reviveBtn = HostSlot(new Rect(px + (btnW + btnGap), btnY, btnW, btnH));
-                if (DrawActionButton(reviveBtn, "Revive", UIThemeStyleRender.Accent))
-                    RevivePlayerDirect(player);
-                DrawHostBadge(reviveBtn);
-
-                Rect killBtn = HostSlot(new Rect(px + (btnW + btnGap) * 2f, btnY, btnW, btnH));
-                if (DrawActionButton(killBtn, "Kill", UIThemeStyleRender.Accent))
-                    KillPlayerDirect(player);
-                DrawHostBadge(killBtn);
-
-                Rect tpBtn = new Rect(px + (btnW + btnGap) * 3f, btnY, btnW, btnH);
-                if (DrawActionButton(tpBtn, "TP", UIThemeStyleRender.Accent))
-                    TeleportToPlayerDirect(player);
-
-                Rect tpMeBtn = HostSlot(new Rect(px + (btnW + btnGap) * 4f, btnY, btnW, btnH));
-                if (DrawActionButton(tpMeBtn, "TP To Me", UIThemeStyleRender.Accent))
-                    TeleportPlayerToMeDirect(player);
-                DrawHostBadge(tpMeBtn);
-
-                // Per-player Auto-Heal toggle.
-                bool autoHeal = playerAutoHealIds.Contains(player.GetInstanceID());
-                Rect autoHealRow = HostSlot(new Rect(px, btnY + btnH + 10f, pw, 22f));
-                DrawToggle(autoHealRow, "Auto-Heal", ref autoHeal);
-                DrawHostBadge(autoHealRow);
-
-                if (autoHeal)
-                    playerAutoHealIds.Add(player.GetInstanceID());
-                else
-                    playerAutoHealIds.Remove(player.GetInstanceID());
-
-                DrawCardDescription(
-                    new Rect(px, autoHealRow.yMax + 4f, pw, 16f),
-                    "Keeps this player topped up while the toggle is on.");
-            }
-
-            // ---------------------------------------------------------
-            // ACTIONS card (team-wide assists)
-            // ---------------------------------------------------------
-            Rect actionsCard = new Rect(
-                area.x,
-                popupCard.yMax + gap,
-                area.width,
-                PlayerActionsCardHeight);
-
-            DrawCard(actionsCard, "ACTIONS");
-
-            float ax = actionsCard.x + 12f;
-            float aw = actionsCard.width - 24f;
-
-            Rect reviveTeamRow = HostSlot(new Rect(ax, actionsCard.y + 40f, aw, 22f));
-            DrawToggle(reviveTeamRow, "Auto-Revive Team", ref autoReviveTeam);
-            DrawHostBadge(reviveTeamRow);
-
-            DrawCardDescription(
-                new Rect(ax, reviveTeamRow.yMax + 2f, aw, 16f),
-                "Automatically revives dead teammates (host / solo).");
-
-            float actBtnY = reviveTeamRow.yMax + 22f;
-            float actBtnH = 24f;
-            float actBtnW = (aw - 8f) * 0.5f;
-
-            Rect truckBtn = HostSlot(new Rect(ax, actBtnY, actBtnW, actBtnH));
-            if (DrawActionButton(truckBtn, "Teleport All To Truck", UIThemeStyleRender.Accent))
+            float bx = x + toggleW + gap;
+            Rect truckBtn = HostSlot(new Rect(bx, by, btnW, 28f));
+            if (DrawActionButton(truckBtn, "TP All To Truck", UIThemeStyleRender.Accent))
                 TeleportAllPlayersCore(false);
             DrawHostBadge(truckBtn);
 
-            Rect allMeBtn = HostSlot(new Rect(ax + actBtnW + 8f, actBtnY, actBtnW, actBtnH));
-            if (DrawActionButton(allMeBtn, "Teleport All To Me", UIThemeStyleRender.Accent))
+            Rect allMeBtn = HostSlot(new Rect(bx + btnW + gap, by, btnW, 28f));
+            if (DrawActionButton(allMeBtn, "TP All To Me", UIThemeStyleRender.Accent))
                 TeleportAllPlayersCore(true);
             DrawHostBadge(allMeBtn);
-
-            DrawStatus(area, actionsCard.yMax - area.y + 8f);
         }
+
+        private void DrawPlayerList(Rect card)
+        {
+            float x = card.x + 12f;
+            float w = card.width - 24f;
+            float top = card.y + 36f;
+
+            bool repaint = IsRepaintEvent();
+
+            if (playerEntries.Count == 0)
+            {
+                if (repaint)
+                {
+                    GUI.color = UIThemeStyleRender.TextHeader;
+                    GUI.Label(new Rect(x, top + 10f, w, 18f), "No other players found.", playerSmallStyle ?? bodyStyle);
+                    GUI.color = UIThemeStyleRender.TextMuted;
+                    GUI.Label(
+                        new Rect(x, top + 30f, w, 30f),
+                        "Players appear here once the level has loaded.",
+                        featureStatusStyle ?? bodyStyle);
+                    GUI.color = Color.white;
+                }
+                return;
+            }
+
+            int deadCount = 0;
+            if (repaint)
+            {
+                for (int i = 0; i < playerEntries.Count; i++)
+                {
+                    PlayerAvatar p = playerEntries[i];
+                    if (p != null && IsPlayerDeadSet(p))
+                        deadCount++;
+                }
+
+                GUI.color = UIThemeStyleRender.TextMuted;
+                GUI.Label(
+                    new Rect(x, top, w, 14f),
+                    playerEntries.Count + " players" + (deadCount > 0 ? " · " + deadCount + " dead" : ""),
+                    featureStatusStyle ?? bodyStyle);
+                GUI.color = Color.white;
+            }
+
+            float listTop = top + 18f;
+            Rect listArea = new Rect(x, listTop, w, card.yMax - 12f - listTop);
+            float contentHeight = playerEntries.Count * PlayerRowPitch - 5f;
+            bool needsScroll = contentHeight > listArea.height;
+            float innerWidth = w - (needsScroll ? 16f : 0f);
+
+            // A click outside the visible list must not reach a hidden row.
+            bool pointerInside = Event.current == null || listArea.Contains(Event.current.mousePosition);
+
+            playerListScroll = GUI.BeginScrollView(
+                listArea,
+                playerListScroll,
+                new Rect(0f, 0f, innerWidth, contentHeight),
+                false,
+                needsScroll);
+
+            bool canClick = pointerInside || Event.current.type != EventType.MouseDown;
+            int first;
+            int last;
+            GetVisibleRows(playerListScroll.y, listArea.height, PlayerRowPitch, playerEntries.Count, out first, out last);
+            if (!canClick)
+                last = first - 1;
+
+            for (int i = first; i <= last; i++)
+            {
+                PlayerAvatar player = playerEntries[i];
+                if (player == null)
+                    continue;
+
+                Rect row = new Rect(0f, i * PlayerRowPitch, innerWidth, PlayerRowH);
+                if (DrawPlayerListRow(row, player, player == playerPopupTarget))
+                {
+                    playerPopupTarget = player;
+                    selectedPlayerIndex = i;
+                }
+            }
+
+            GUI.EndScrollView();
+        }
+
+        private bool DrawPlayerListRow(Rect row, PlayerAvatar player, bool selected)
+        {
+            Event e = Event.current;
+            string key = "playerrow";
+            int id = player.GetInstanceID();
+            bool hovered = e != null && row.Contains(e.mousePosition);
+            bool clicked = false;
+
+            if (e != null && e.type == EventType.MouseDown && e.button == 0 && hovered)
+            {
+                e.Use();
+                clicked = true;
+                Anim.TriggerPress(row, key, id, Anim.KindButtonPress);
+            }
+
+            if (e == null || e.type != EventType.Repaint)
+                return clicked;
+
+            bool dead = IsPlayerDeadSet(player);
+            string name = GetPlayerDisplayName(player);
+            float current;
+            float max;
+            float fraction = GetPlayerHealthFraction(player, out current, out max);
+            float distance = GetPlayerDistance(player);
+
+            float hoverBlend = Anim.HoverProgress(row, key, id, hovered, Anim.KindButtonHover);
+            float pressBlend = Anim.PressProgress(row, key, id, Anim.KindButtonPress);
+
+            Color previous = GUI.color;
+            Color accent = UIThemeStyleRender.Accent;
+            GUI.color = Color.white;
+            DrawRoundedSurface(row, selected ? buttonActiveBackground : buttonBackground);
+
+            if (hoverBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, hoverBlend * 0.55f);
+                DrawRoundedSurface(row, buttonHoverBackground);
+            }
+
+            if (pressBlend > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, pressBlend * 0.35f);
+                DrawRoundedSurface(row, buttonActiveBackground);
+            }
+
+            if (selected)
+            {
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.30f + hoverBlend * 0.25f);
+                DrawRoundedSurface(row, surfaceRingControl);
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.95f);
+                GUI.DrawTexture(new Rect(row.x + 1f, row.y + 6f, 2f, row.height - 12f),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+            }
+
+            // Avatar chip.
+            DrawPlayerAvatarChip(new Rect(row.x + 8f, row.y + 8f, 28f, 28f), name, selected, dead);
+
+            float textX = row.x + 44f;
+            float statusW = 56f;
+            float textW = Mathf.Max(30f, row.width - (textX - row.x) - statusW - 10f);
+
+            GUI.color = selected
+                ? UIThemeStyleRender.TextHeader
+                : Color.Lerp(UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader,
+                    Mathf.Clamp01(0.45f + hoverBlend * 0.55f));
+            if (dead && !selected)
+                GUI.color = Color.Lerp(GUI.color, new Color(0.95f, 0.55f, 0.50f, 1f), 0.45f);
+            GUI.Label(new Rect(textX, row.y + 3f, textW, 16f), name, playerNameStyle ?? bodyStyle);
+
+            // Status (top-right) + health/distance line under the name.
+            Color status = GetPlayerStatusColor(fraction, dead);
+            GUI.color = status;
+            GUI.Label(
+                new Rect(row.xMax - statusW - 8f, row.y + 3f, statusW, 16f),
+                dead ? "DEAD" : "Alive",
+                playerValueStyle ?? bodyStyle);
+
+            float barW = Mathf.Max(36f, textW * 0.55f);
+            DrawPlayerHealthBar(new Rect(textX, row.y + 24f, barW, 4f), dead ? 0f : fraction, dead);
+
+            string detail = dead
+                ? FormatPlayerHealthText(0f, current, max, true)
+                : (fraction >= 0f
+                    ? Mathf.RoundToInt(fraction * 100f) + "% HP"
+                    : "Alive");
+            string dist = FormatPlayerDistance(distance);
+            if (dist.Length > 0)
+                detail += " · " + dist;
+
+            GUI.color = UIThemeStyleRender.TextMuted;
+            GUI.Label(
+                new Rect(textX + barW + 7f, row.y + 19f,
+                    Mathf.Max(24f, row.xMax - (textX + barW + 7f) - 8f), 14f),
+                detail,
+                playerSmallStyle ?? bodyStyle);
+
+            GUI.color = previous;
+            return clicked;
+        }
+
+        private void DrawPlayerDetail(Rect card)
+        {
+            float x = card.x + 12f;
+            float w = card.width - 24f;
+            float y = card.y + 36f;
+            bool repaint = IsRepaintEvent();
+            PlayerAvatar player = playerPopupTarget;
+
+            // Footnote is pinned to the card bottom so a tall window stretches
+            // the empty middle instead of leaving dead space under the actions.
+            float footY = card.yMax - 32f;
+
+            if (player == null)
+            {
+                if (repaint)
+                {
+                    GUI.color = UIThemeStyleRender.TextHeader;
+                    GUI.Label(new Rect(x, y + 8f, w, 18f), "No player selected.", playerNameStyle ?? bodyStyle);
+                    GUI.color = UIThemeStyleRender.TextMuted;
+                    GUI.Label(
+                        new Rect(x, y + 30f, w, 30f),
+                        playerEntries.Count == 0
+                            ? "No other players found."
+                            : "Select a player on the left to see actions.",
+                        playerSmallStyle ?? bodyStyle);
+                    GUI.color = Color.white;
+                }
+                return;
+            }
+
+            bool dead = IsPlayerDeadSet(player);
+            string name = GetPlayerDisplayName(player);
+            float current;
+            float max;
+            float fraction = GetPlayerHealthFraction(player, out current, out max);
+            float distance = GetPlayerDistance(player);
+            Color accent = UIThemeStyleRender.Accent;
+
+            // Header: avatar, name, actor/distance meta, status.
+            DrawPlayerAvatarChip(new Rect(x, y, 38f, 38f), name, true, dead);
+
+            float headX = x + 48f;
+            float headW = w - 48f;
+            if (repaint)
+            {
+                Color previous = GUI.color;
+                GUI.color = UIThemeStyleRender.TextHeader;
+                GUI.Label(new Rect(headX, y, Mathf.Max(40f, headW - 76f), 20f),
+                    name, playerNameStyle ?? bodyStyle);
+
+                GUI.color = GetPlayerStatusColor(fraction, dead);
+                GUI.Label(new Rect(headX + headW - 72f, y + 1f, 72f, 18f),
+                    dead ? "DEAD" : "Alive", playerValueStyle ?? bodyStyle);
+
+                string meta = FormatPlayerDistance(distance);
+                int actor = 0;
+                try
+                {
+                    if (player.photonView != null && player.photonView.Owner != null)
+                        actor = player.photonView.Owner.ActorNumber;
+                }
+                catch { }
+                if (actor > 0)
+                    meta = "#" + actor + (meta.Length > 0 ? " · " + meta + " away" : "");
+                else if (meta.Length > 0)
+                    meta += " away";
+
+                GUI.color = UIThemeStyleRender.TextMuted;
+                GUI.Label(new Rect(headX, y + 21f, headW, 15f), meta, playerSmallStyle ?? bodyStyle);
+                GUI.color = previous;
+            }
+            y += 48f;
+
+            // Health label + bar.
+            if (repaint)
+            {
+                Color previous = GUI.color;
+                GUI.color = UIThemeStyleRender.TextMuted;
+                GUI.Label(new Rect(x, y, 80f, 15f), "HEALTH", featureStatusStyle ?? bodyStyle);
+                GUI.color = UIThemeStyleRender.TextHeader;
+                GUI.Label(new Rect(x, y - 1f, w, 16f),
+                    FormatPlayerHealthText(fraction, current, max, dead),
+                    playerValueStyle ?? bodyStyle);
+                GUI.color = previous;
+            }
+            y += 17f;
+            DrawPlayerHealthBar(new Rect(x, y, w, 6f), dead ? 0f : fraction, dead);
+            y += 14f;
+
+            DrawCardDivider(new Rect(x, y, w, 1f));
+            y += 10f;
+
+            // Actions: two-column grid, Kill separated as a danger row.
+            float gap = 8f;
+            float btnH = 32f;
+            float colW = (w - gap) * 0.5f;
+
+            Rect healBtn = HostSlot(new Rect(x, y, colW, btnH));
+            if (DrawActionButton(healBtn, "Heal", accent, !dead))
+                HealPlayerDirect(player);
+            DrawHostBadge(healBtn);
+
+            Rect reviveBtn = HostSlot(new Rect(x + colW + gap, y, colW, btnH));
+            if (DrawActionButton(reviveBtn, "Revive", accent, dead))
+                RevivePlayerDirect(player);
+            DrawHostBadge(reviveBtn);
+            y += btnH + gap;
+
+            Rect tpBtn = new Rect(x, y, colW, btnH);
+            if (DrawActionButton(tpBtn, "TP to Player", accent))
+                TeleportToPlayerDirect(player);
+
+            Rect tpMeBtn = HostSlot(new Rect(x + colW + gap, y, colW, btnH));
+            if (DrawActionButton(tpMeBtn, "TP to Me", accent))
+                TeleportPlayerToMeDirect(player);
+            DrawHostBadge(tpMeBtn);
+            y += btnH + gap;
+
+            Rect killBtn = HostSlot(new Rect(x, y, w, btnH));
+            if (DrawActionButton(killBtn, "Kill", new Color(0.95f, 0.36f, 0.38f, 1f), !dead))
+                KillPlayerDirect(player);
+            DrawHostBadge(killBtn);
+            y += btnH + 10f;
+
+            // Per-player Auto-Heal toggle.
+            bool autoHeal = playerAutoHealIds.Contains(player.GetInstanceID());
+            Rect autoHealRow = HostSlot(new Rect(x, y, w, 28f));
+            DrawToggle(autoHealRow, "Auto-Heal", ref autoHeal);
+            DrawHostBadge(autoHealRow);
+
+            if (autoHeal)
+                playerAutoHealIds.Add(player.GetInstanceID());
+            else
+                playerAutoHealIds.Remove(player.GetInstanceID());
+            y += 28f + 2f;
+
+            DrawCardDescription(
+                new Rect(x, y, w, 15f),
+                "Keeps this player topped up while the toggle is on.");
+
+            if (repaint && footY > y + 18f)
+            {
+                DrawCardDivider(new Rect(x, footY - 6f, w, 1f));
+                DrawRestrictionNote(
+                    new Rect(x, footY, w, 15f),
+                    "Heal · Revive · Kill · TP to Me: host / solo only. TP to Player is local.");
+            }
+        }
+
 
         // ============================================================
         // WORLD TAB (Item Tools only)
