@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -71,15 +70,19 @@ namespace RepoInsighware
 
         private static void EnsureCameraBasis(Camera cam)
         {
-            int frame = Time.frameCount;
-            if (frame == camBasisFrame && camBasisCamera == cam)
+            if (Time.frameCount == camBasisFrame && camBasisCamera == cam)
                 return;
 
             Transform t = cam.transform;
-            camBasisPos = t.position;
-            camBasisFwd = t.forward;
-            camBasisRight = t.right;
-            camBasisUp = t.up;
+            SetCameraBasis(cam, t.position, t.rotation);
+        }
+
+        private static void SetCameraBasis(Camera cam, Vector3 position, Quaternion rotation)
+        {
+            camBasisPos = position;
+            camBasisFwd = rotation * Vector3.forward;
+            camBasisRight = rotation * Vector3.right;
+            camBasisUp = rotation * Vector3.up;
 
             float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             float tanH = tanV * cam.aspect;
@@ -88,7 +91,14 @@ namespace RepoInsighware
             camBasisNormV = 1f / Mathf.Sqrt(1f + tanV * tanV);
             camBasisNormH = 1f / Mathf.Sqrt(1f + tanH * tanH);
             camBasisCamera = cam;
-            camBasisFrame = frame;
+            camBasisFrame = Time.frameCount;
+        }
+
+        // Chams fill the basis in LateUpdate. The game may still move the camera after that, so
+        // the overlays read it again: a label must use the pose its frame was rendered with.
+        private static void InvalidateCameraBasis()
+        {
+            camBasisFrame = -1;
         }
 
         // Managed equivalent of Camera.WorldToViewportPoint (perspective camera):
@@ -115,18 +125,21 @@ namespace RepoInsighware
             return e == null || e.type == EventType.Repaint;
         }
 
+        // Its own timer: sharing playerRefreshTimer made the two refreshes reset each other,
+        // so the player list was updated irregularly.
+        private float localPlayerTimer;
         private float localPlayerSearchTime;
 
         private void RefreshLocalPlayer(bool force)
         {
             if (!force)
             {
-                playerRefreshTimer -= Time.unscaledDeltaTime;
-                if (playerRefreshTimer > 0f && localPlayer != null)
+                localPlayerTimer -= Time.unscaledDeltaTime;
+                if (localPlayerTimer > 0f && localPlayer != null)
                     return;
             }
 
-            playerRefreshTimer = PlayerRefreshInterval;
+            localPlayerTimer = PlayerRefreshInterval;
 
             PlayerAvatar candidate = PlayerAvatar.instance;
 
@@ -152,8 +165,8 @@ namespace RepoInsighware
                     );
                 }
 
-                PlayerAvatar[] avatars = UnityEngine.Object.FindObjectsOfType<PlayerAvatar>();
-                for (int i = 0; i < avatars.Length; i++)
+                List<PlayerAvatar> avatars = scenePlayers.Get();
+                for (int i = 0; i < avatars.Count; i++)
                 {
                     PlayerAvatar avatar = avatars[i];
                     if (avatar == null || playerIsLocalField == null)
@@ -1143,11 +1156,8 @@ namespace RepoInsighware
         {
             medkitEntries.Clear();
 
-            ItemHealthPack[] packs;
-            try { packs = UnityEngine.Object.FindObjectsOfType<ItemHealthPack>(); }
-            catch { packs = null; }
-
-            if (packs != null)
+            List<ItemHealthPack> packs = sceneMedkits.Get();
+            if (packs.Count > 0)
             {
                 PlayerAvatar local = localPlayer != null ? localPlayer : PlayerAvatar.instance;
                 Camera cam = Camera.main;
@@ -1155,10 +1165,10 @@ namespace RepoInsighware
                     ? local.transform.position
                     : (cam != null ? cam.transform.position : Vector3.zero);
 
-                for (int i = 0; i < packs.Length; i++)
+                for (int i = 0; i < packs.Count; i++)
                 {
                     ItemHealthPack pack = packs[i];
-                    if (pack == null)
+                    if (pack == null || !pack.gameObject.activeInHierarchy)
                         continue;
 
                     if (GetMemberBool(pack, typeof(ItemHealthPack), "used"))
@@ -1425,51 +1435,31 @@ namespace RepoInsighware
             return false;
         }
 
-        // GameDirector.PlayerList is the primary source and is read on every refresh. The
-        // scene-wide search only adds avatars missing from it, and it is by far the most
-        // expensive part (it also ran every frame with Player ESP on and nobody else around).
-        private const float PlayerSceneSearchInterval = 2f;
-        private const float PlayerSceneSearchIntervalUnlisted = 0.45f;
-        private PlayerAvatar[] scenePlayerCache;
-        private float scenePlayerSearchedAt;
-
+        // GameDirector.PlayerList is the primary source; the scene list only adds avatars that
+        // are missing from it.
         private void RefreshPlayers()
         {
             playerEntries.Clear();
 
             RefreshLocalPlayer(false);
 
-            bool listed = false;
             GameDirector director = GameDirector.instance;
             if (director != null && director.PlayerList != null)
             {
                 for (int i = 0; i < director.PlayerList.Count; i++)
                 {
                     PlayerAvatar player = director.PlayerList[i];
-                    if (player == null)
-                        continue;
-
-                    listed = true;
-                    if (IsLocalPlayer(player) || playerEntries.Contains(player))
+                    if (player == null || IsLocalPlayer(player) || playerEntries.Contains(player))
                         continue;
 
                     playerEntries.Add(player);
                 }
             }
 
-            float now = Time.unscaledTime;
-            if (scenePlayerCache == null ||
-                now - scenePlayerSearchedAt >=
-                (listed ? PlayerSceneSearchInterval : PlayerSceneSearchIntervalUnlisted))
+            List<PlayerAvatar> avatars = scenePlayers.Get();
+            for (int i = 0; i < avatars.Count; i++)
             {
-                scenePlayerSearchedAt = now;
-                scenePlayerCache = UnityEngine.Object.FindObjectsOfType<PlayerAvatar>();
-            }
-
-            PlayerAvatar[] scenePlayers = scenePlayerCache;
-            for (int i = 0; i < scenePlayers.Length; i++)
-            {
-                PlayerAvatar player = scenePlayers[i];
+                PlayerAvatar player = avatars[i];
                 if (player == null || !player.gameObject.activeInHierarchy ||
                     IsLocalPlayer(player) || playerEntries.Contains(player))
                     continue;
@@ -1680,6 +1670,16 @@ namespace RepoInsighware
 
         private const float VisionRescanInterval = 2f;
 
+        // Finding the volumes walks the whole scene, so it runs once per level; the list is
+        // re-applied every VisionRescanInterval. A volume that is switched on later is added
+        // by a hook on its OnEnable (without the hook: a search every 15 s).
+        private const float VisionVolumeSearchInterval = 15f;
+        private static readonly List<Component> visionVolumes = new List<Component>();
+        private int visionVolumeEpoch = -1;
+        private float visionVolumeSearchTime;
+        private static Harmony visionHarmony;
+        private static bool visionVolumesHooked;
+
         // Post-processing effects that only obscure the view. Enhanced Vision turns
         // every one of them off for a clean, unobstructed picture.
         private static readonly string[] VisionDisableEffectNames =
@@ -1693,19 +1693,27 @@ namespace RepoInsighware
         {
             // Re-scan on a throttle rather than once: REPO can load extra volume
             // profiles mid-level (rooms, events), and we want every one of them cleared.
-            visionScanTimer -= Time.unscaledDeltaTime;
-            if (visionScanTimer > 0f)
+            // visionScanTimer holds the time of the next pass: this method is called from both
+            // Update and LateUpdate, so subtracting deltaTime made the pass run too often.
+            if (Time.unscaledTime < visionScanTimer)
                 return;
-            visionScanTimer = VisionRescanInterval;
+            visionScanTimer = Time.unscaledTime + VisionRescanInterval;
 
             try
             {
-                Component[] components = FindVisionComponents();
+                if (visionVolumeEpoch != sceneEpoch ||
+                    (!visionVolumesHooked && Time.unscaledTime >= visionVolumeSearchTime))
+                {
+                    visionVolumeEpoch = sceneEpoch;
+                    visionVolumeSearchTime = Time.unscaledTime + VisionVolumeSearchInterval;
+                    FindVisionComponents();
+                }
+
                 bool applied = false;
 
-                for (int i = 0; i < components.Length; i++)
+                for (int i = 0; i < visionVolumes.Count; i++)
                 {
-                    Component component = components[i];
+                    Component component = visionVolumes[i];
                     if (component == null)
                         continue;
 
@@ -1793,7 +1801,7 @@ namespace RepoInsighware
         // managed objects) on each retry; searching only these types is far cheaper.
         private static Type[] visionComponentTypes;
 
-        private static Component[] FindVisionComponents()
+        private static void FindVisionComponents()
         {
             if (visionComponentTypes == null)
             {
@@ -1821,16 +1829,19 @@ namespace RepoInsighware
                         if (type == null || type.IsAbstract || !typeof(Component).IsAssignableFrom(type))
                             continue;
 
-                        if (type.Name.Contains("Volume") || type.Name.Contains("PostProcess"))
+                        // RoomVolume, ValuableVolume and similar gameplay types match by name
+                        // but carry no profile: skip them, each one costs a full scene search.
+                        if ((type.Name.Contains("Volume") || type.Name.Contains("PostProcess")) &&
+                            HasVisionProfile(type))
                             found.Add(type);
                     }
                 }
 
                 visionComponentTypes = found.ToArray();
+                HookVisionVolumes();
             }
 
-            List<Component> result = new List<Component>();
-            HashSet<int> seen = new HashSet<int>();
+            visionVolumes.Clear();
             for (int i = 0; i < visionComponentTypes.Length; i++)
             {
                 UnityEngine.Object[] objects;
@@ -1840,12 +1851,75 @@ namespace RepoInsighware
                 for (int o = 0; o < objects.Length; o++)
                 {
                     Component component = objects[o] as Component;
-                    if (component != null && seen.Add(component.GetInstanceID()))
-                        result.Add(component);
+                    if (component != null && !visionVolumes.Contains(component))
+                        visionVolumes.Add(component);
                 }
             }
+        }
 
-            return result.ToArray();
+        // Every type must be hooked, otherwise the timed search stays on.
+        private static void HookVisionVolumes()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            try
+            {
+                visionHarmony = new Harmony("repoinsightware.visionvolumes");
+                HarmonyMethod postfix = new HarmonyMethod(typeof(MainController), nameof(VisionVolumeEnabledPostfix));
+                bool all = visionComponentTypes.Length > 0;
+                HashSet<MethodInfo> patched = new HashSet<MethodInfo>();
+
+                for (int i = 0; i < visionComponentTypes.Length; i++)
+                {
+                    MethodInfo method = visionComponentTypes[i].GetMethod("OnEnable", flags, null, Type.EmptyTypes, null);
+                    if (method != null && method.DeclaringType != visionComponentTypes[i])
+                        method = method.DeclaringType.GetMethod("OnEnable", flags, null, Type.EmptyTypes, null);
+
+                    if (method == null || method.IsAbstract || method.IsGenericMethod)
+                        all = false;
+                    else if (patched.Add(method))
+                        visionHarmony.Patch(method, postfix: postfix);
+                }
+
+                visionVolumesHooked = all;
+            }
+            catch
+            {
+                visionVolumesHooked = false;
+            }
+        }
+
+        private static void VisionVolumeEnabledPostfix(Component __instance)
+        {
+            if (__instance != null && !visionVolumes.Contains(__instance))
+                visionVolumes.Add(__instance);
+        }
+
+        private static void ReleaseVisionVolumes()
+        {
+            try
+            {
+                if (visionHarmony != null)
+                    visionHarmony.UnpatchSelf();
+            }
+            catch { }
+
+            visionHarmony = null;
+            visionVolumesHooked = false;
+            visionComponentTypes = null;
+            visionVolumes.Clear();
+        }
+
+        private static bool HasVisionProfile(Type type)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            try
+            {
+                return type.GetField("sharedProfile", flags) != null ||
+                       type.GetProperty("sharedProfile", flags) != null ||
+                       type.GetField("profile", flags) != null ||
+                       type.GetProperty("profile", flags) != null;
+            }
+            catch { return false; }
         }
 
         private object GetVisionMember(object target, string name)
@@ -2012,12 +2086,46 @@ namespace RepoInsighware
         // CAMERA / VISION
         // ============================================================
 
-        // Enhanced Vision turns the fog off. The game's camera far clip is tuned to its fog
-        // (about 20 m), so with fog off the cut-off becomes visible as a white void. While
-        // fog is disabled the far clip is raised so the scene keeps rendering behind it.
-        // Set EnhancedVisionDisableFog = false to keep the game's fog and distance untouched.
-        private const bool EnhancedVisionDisableFog = true;
-        private const float EnhancedVisionFarClip = 150f;
+        // Enhanced Vision pushes the fog back instead of removing it. The fog hides the edge of
+        // the drawn map, so a moderate distance is enough and there is no white void behind it.
+        // One level module is 15 m long; walls do not stop Unity from drawing what is behind
+        // them, so the cost grows roughly with the square of this distance. See MapLimit.cs.
+        private const float EnhancedVisionDistance = 30f;
+        private const float EnhancedVisionFogStart = 0.6f;   // share of the distance that stays clear
+
+        // The death camera orbits far away (near 70 / far 90). It must keep its own range.
+        private const float DeathCameraMinNearClip = 5f;
+        private const float MinClipDepth = 20f;
+
+        // Last value this mod wrote. Anything else on the camera was written by the game.
+        private float trackedCameraWrittenFarClip;
+        private bool trackedCameraFovWritten;
+        private float visionSavedShadowDistance = -1f;
+        private float visionAppliedShadowDistance;
+
+        // Unity limits shadows by min(shadowDistance, farClipPlane), so raising the far clip
+        // also makes distant lights and casters render shadow maps. 0 turns shadows off, a
+        // negative range gives the game its own value back.
+        private void ApplyShadowLimit(float range)
+        {
+            if (range >= 0f)
+            {
+                float current = QualitySettings.shadowDistance;
+                if (visionSavedShadowDistance < 0f || !Mathf.Approximately(current, visionAppliedShadowDistance))
+                    visionSavedShadowDistance = current;   // written by the game
+
+                visionAppliedShadowDistance = Mathf.Min(visionSavedShadowDistance, range);
+                if (!Mathf.Approximately(current, visionAppliedShadowDistance))
+                    QualitySettings.shadowDistance = visionAppliedShadowDistance;
+            }
+            else if (visionSavedShadowDistance >= 0f)
+            {
+                // The game may have set its own value meanwhile (death camera, settings menu).
+                if (Mathf.Approximately(QualitySettings.shadowDistance, visionAppliedShadowDistance))
+                    QualitySettings.shadowDistance = visionSavedShadowDistance;
+                visionSavedShadowDistance = -1f;
+            }
+        }
 
         private void ApplyCameraFeatures()
         {
@@ -2033,7 +2141,14 @@ namespace RepoInsighware
                 trackedCameraOriginalFov = camera.fieldOfView;
                 trackedCameraOriginalFarClip = camera.farClipPlane;
                 trackedCameraOriginalFog = RenderSettings.fog;
+                trackedCameraWrittenFarClip = trackedCameraOriginalFarClip;
                 cameraStateCaptured = true;
+            }
+            else if (!Mathf.Approximately(camera.farClipPlane, trackedCameraWrittenFarClip))
+            {
+                // The game rewrites its far clip while playing (level setup, room fog, death
+                // camera). A value captured once at scene load could stay far too large.
+                trackedCameraOriginalFarClip = camera.farClipPlane;
             }
 
             if (betterVision)
@@ -2054,70 +2169,104 @@ namespace RepoInsighware
 
             if (cameraStateCaptured)
             {
-                // Unity clips geometry beyond farClipPlane. Chams owns a separate range
-                // control and raises the camera clip plane only while that feature is active.
-                // Enhanced Vision changes lighting/post-processing, not draw distance.
-                // Keep the game's original distance to avoid rendering extra geometry.
-                float requiredFarClip = trackedCameraOriginalFarClip;
-                if (playerChams)
-                {
-                    float chamsFarClip = Mathf.Clamp(playerChamsMaxDistance, 100f, 3000f) +
-                                         PlayerChamsFarClipMargin;
-                    requiredFarClip = Mathf.Max(requiredFarClip, chamsFarClip);
-                }
-                if (monsterChams)
-                {
-                    float chamsFarClip = Mathf.Clamp(monsterChamsMaxDistance, 100f, 3000f) +
-                                         PlayerChamsFarClipMargin;
-                    requiredFarClip = Mathf.Max(requiredFarClip, chamsFarClip);
-                }
-                if (itemChams)
-                {
-                    float chamsFarClip = Mathf.Clamp(itemChamsMaxDistance, 100f, 3000f) +
-                                         PlayerChamsFarClipMargin;
-                    requiredFarClip = Mathf.Max(requiredFarClip, chamsFarClip);
-                }
+                // Unity clips geometry beyond farClipPlane. Chams own a separate range control
+                // and raise the far clip only while they are active.
+                bool deathCamera = camera.nearClipPlane > DeathCameraMinNearClip;
+                bool outside = mapViewOutside && !deathCamera;
 
-                if (betterVision && EnhancedVisionDisableFog)
-                    requiredFarClip = Mathf.Max(requiredFarClip, EnhancedVisionFarClip);
+                float chamsRange = 0f;
+                if (playerChams) chamsRange = Mathf.Max(chamsRange, playerChamsMaxDistance);
+                if (monsterChams) chamsRange = Mathf.Max(chamsRange, monsterChamsMaxDistance);
+                if (itemChams) chamsRange = Mathf.Max(chamsRange, itemChamsMaxDistance);
+                bool anyChams = playerChams || monsterChams || itemChams;
+
+                // How far walls, floor and decor are drawn inside the map.
+                float mapDistance = trackedCameraOriginalFarClip;
+                if (betterVision && !deathCamera)
+                    mapDistance = Mathf.Max(mapDistance, EnhancedVisionDistance);
+
+                float requiredFarClip = mapDistance;
+                if (outside)
+                    requiredFarClip = Mathf.Max(requiredFarClip, GetOutsideRange());
+                if (anyChams)
+                    requiredFarClip = Mathf.Max(requiredFarClip,
+                        Mathf.Clamp(chamsRange, 100f, 3000f) + PlayerChamsFarClipMargin);
+
+                // A far plane in front of the near plane renders an empty frame.
+                requiredFarClip = Mathf.Max(requiredFarClip, camera.nearClipPlane + MinClipDepth);
 
                 // Writing these every frame forces a projection-matrix rebuild; only write
                 // when the value really differs (the end result is identical).
                 if (!Mathf.Approximately(camera.farClipPlane, requiredFarClip))
                     camera.farClipPlane = requiredFarClip;
+                trackedCameraWrittenFarClip = requiredFarClip;
 
-                bool targetFog = (betterVision && EnhancedVisionDisableFog) ? false : trackedCameraOriginalFog;
+                // The far clip alone already ends the map when nothing asks for more.
+                bool limitMap = !outside && !deathCamera && requiredFarClip > mapDistance + 0.5f;
+                ApplyMapLimit(camera, limitMap ? mapDistance : 0f);
+
+                bool targetFog = trackedCameraOriginalFog;
+                if (outside || (betterVision && deathCamera))
+                    targetFog = false;
                 if (RenderSettings.fog != targetFog)
                     RenderSettings.fog = targetFog;
 
-                float targetFov = customFov
-                    ? Mathf.Clamp(customFovValue, 50f, 120f)
-                    : trackedCameraOriginalFov;
-                if (!Mathf.Approximately(camera.fieldOfView, targetFov))
-                    camera.fieldOfView = targetFov;
+                // The game writes its own fog distances every Update, so ours are applied here,
+                // after it, and vanish by themselves one frame after the toggle is turned off.
+                if (betterVision && targetFog)
+                {
+                    RenderSettings.fogStartDistance = Mathf.Max(
+                        RenderSettings.fogStartDistance, EnhancedVisionDistance * EnhancedVisionFogStart);
+                    RenderSettings.fogEndDistance = Mathf.Max(
+                        RenderSettings.fogEndDistance, EnhancedVisionDistance);
+                }
+
+                if (deathCamera || !(outside || betterVision || anyChams))
+                    ApplyShadowLimit(-1f);
+                else
+                    ApplyShadowLimit(outside ? 0f : trackedCameraOriginalFarClip);
+
+                // Without a custom FOV the value belongs to the game (sprint and aim zoom).
+                if (customFov)
+                {
+                    float targetFov = Mathf.Clamp(customFovValue, 50f, 120f);
+                    if (!Mathf.Approximately(camera.fieldOfView, targetFov))
+                        camera.fieldOfView = targetFov;
+                    trackedCameraFovWritten = true;
+                }
+                else if (trackedCameraFovWritten)
+                {
+                    camera.fieldOfView = trackedCameraOriginalFov;
+                    trackedCameraFovWritten = false;
+                }
             }
         }
 
         private void RestoreCameraState()
         {
             RestoreEnhancedVisionPostProcessing();
+            ApplyShadowLimit(-1f);
+            ReleaseMapLimit();
 
             if (!cameraStateCaptured || trackedCamera == null)
             {
                 trackedCamera = null;
+                trackedCameraFovWritten = false;
                 cameraStateCaptured = false;
                 return;
             }
 
             try
             {
-                trackedCamera.fieldOfView = trackedCameraOriginalFov;
+                if (trackedCameraFovWritten)
+                    trackedCamera.fieldOfView = trackedCameraOriginalFov;
                 trackedCamera.farClipPlane = trackedCameraOriginalFarClip;
                 RenderSettings.fog = trackedCameraOriginalFog;
             }
             catch { }
 
             trackedCamera = null;
+            trackedCameraFovWritten = false;
             cameraStateCaptured = false;
         }
 
@@ -2141,11 +2290,12 @@ namespace RepoInsighware
             {
                 flashlightRefreshTimer = 0.75f;
                 flashlightControllers.Clear();
-                FlashlightController[] found = UnityEngine.Object.FindObjectsOfType<FlashlightController>();
-                for (int i = 0; i < found.Length; i++)
+                List<FlashlightController> found = sceneFlashlights.Get();
+                for (int i = 0; i < found.Count; i++)
                 {
                     FlashlightController controller = found[i];
-                    if (controller == null || controller.spotlight == null)
+                    if (controller == null || controller.spotlight == null ||
+                        !controller.gameObject.activeInHierarchy)
                         continue;
 
                     flashlightControllers.Add(controller);
@@ -3889,13 +4039,15 @@ namespace RepoInsighware
         //      CameraEvent.AfterForwardAlpha. At that point the camera target still
         //      owns a valid depth buffer, so occlusion-aware passes work and the
         //      result goes through the game's own post-processing (pixel look).
-        //   2. Renderer targets are cached per player and rebuilt on a timer, never
-        //      per frame (GetComponentsInChildren every frame allocates heavily).
+        //   2. The renderers of an object are collected once (GetRootRenderers); the timer
+        //      only decides which objects are in range.
         //   3. The buffer is re-recorded every LateUpdate. DrawRenderer resolves the
         //      renderer's transform / skinning at execution time, so animation is exact.
         //   4. Two passes per sub-mesh:
         //        - hidden  : ZTest Greater   -> only the parts behind walls
         //        - visible : ZTest LessEqual -> only the parts in direct line of sight
+        //      Past the map distance (MapLimit.cs) there are no walls and no depth, so
+        //      those objects get one pass without a depth test instead.
         //
         // The previous version relied on MonoBehaviour.OnPreRender, which Unity only
         // invokes for scripts attached to a Camera. MainController is not on a camera,
@@ -3913,73 +4065,8 @@ namespace RepoInsighware
         private const float ChamsMaxGroupRadius = 40f;
         private const float ChamsNoCullRadius = 1000000f;
 
-        // Thin Outline is built from actual silhouette edges, not an enlarged copy
-        // of the model. The resulting edges are converted to narrow camera-facing
-        // ribbons, so thickness stays clean and consistent on screen.
-        private const float ChamsThinOutlinePixelWidth = 1.35f;
-        private const float ChamsThinOutlineHiddenAlpha = 0.72f;
-        private const float ChamsThinOutlineVisibleAlpha = 0.96f;
-        private const float ChamsThinOutlineSurfaceBias = 0.0005f;
-
-        private struct ChamsOutlineEdgeInfo
-        {
-            public int A;
-            public int B;
-            public int FaceCount;
-            public bool HasFront;
-            public bool HasBack;
-        }
-
-        // Fallback for imported meshes whose CPU copy was discarded (Read/Write off).
-        // The hull is built from the world bounds of all failed renderers in one
-        // character group, so the result remains a single thin screen-space contour
-        // rather than a filled mesh or dozens of small boxes.
-        private struct ChamsProjectedBoundsPoint
-        {
-            public Vector3 Screen;
-            public Vector3 World;
-        }
-
-        private struct ChamsOutlineBound
-        {
-            public Bounds Bounds;
-            public Matrix4x4 LocalToWorld;
-        }
-
-        private static ModuleBuilder chamsVertexReadbackModule;
-        private static readonly Dictionary<long, Type> chamsVertexReadbackTypes =
-            new Dictionary<long, Type>(16);
-
-        private sealed class ChamsOutlineMeshCache
-        {
-            public Renderer Renderer;
-            public SkinnedMeshRenderer SkinnedRenderer;
-            public Mesh SourceMesh;
-            public Mesh BakedMesh;
-            public Mesh RibbonMesh;
-            public bool StaticGpuReadbackAttempted;
-            public bool StaticGpuReadbackSucceeded;
-            public readonly List<Vector3> VertexScratch = new List<Vector3>(512);
-            public readonly List<int> TriangleScratch = new List<int>(1024);
-            public readonly List<int> CanonicalVertexIds = new List<int>(512);
-            public readonly List<Vector3> CanonicalPositions = new List<Vector3>(512);
-            public readonly List<Vector3> RibbonVertices = new List<Vector3>(1024);
-            public readonly List<int> RibbonTriangles = new List<int>(1536);
-            public readonly Dictionary<Vector3, int> WeldedPositions = new Dictionary<Vector3, int>(512);
-            public readonly Dictionary<ulong, ChamsOutlineEdgeInfo> Edges = new Dictionary<ulong, ChamsOutlineEdgeInfo>(1024);
-            public Color32[] WhiteRibbonColors;
-            public float LastBuildTime = -1f;
-        }
-
         private readonly Dictionary<Material, Color> chamsAppliedColors =
             new Dictionary<Material, Color>(8);
-        private readonly List<ChamsOutlineBound> chamsOutlineBoundsScratch = new List<ChamsOutlineBound>(128);
-        private readonly List<ChamsProjectedBoundsPoint> chamsOutlineProjectedScratch =
-            new List<ChamsProjectedBoundsPoint>(1024);
-        private readonly List<ChamsProjectedBoundsPoint> chamsOutlineUniqueScratch =
-            new List<ChamsProjectedBoundsPoint>(1024);
-        private readonly List<ChamsProjectedBoundsPoint> chamsOutlineHullScratch =
-            new List<ChamsProjectedBoundsPoint>(1024);
         private float playerChamsLodTimer;
         private float worldChamsLodTimer;
         private int playerChamsGroupCounter;
@@ -4058,31 +4145,16 @@ namespace RepoInsighware
         }
 
         private readonly List<ChamsRenderTarget> playerChamsTargets = new List<ChamsRenderTarget>(64);
-        private readonly List<Renderer> playerChamsRendererScratch = new List<Renderer>(32);
         private readonly HashSet<Renderer> playerChamsRendererSet = new HashSet<Renderer>();
         private readonly Dictionary<LODGroup, ChamsLodTarget> playerChamsLodTargets =
             new Dictionary<LODGroup, ChamsLodTarget>();
         private readonly HashSet<LODGroup> playerChamsLodSeen = new HashSet<LODGroup>();
-        private readonly List<LODGroup> playerChamsLodScratch = new List<LODGroup>(8);
         private readonly List<LODGroup> playerChamsLodStale = new List<LODGroup>(8);
         private float playerChamsRendererTimer;
         private float playerChamsRetryTimer;
-        private float playerOutlineDiagnosticTimer;
         private int playerChamsCachedPlayerCount = -1;
         private bool playerChamsShaderMissingReported;
         private bool playerChamsRuntimeErrorReported;
-        private Material playerChamsOutlineHiddenMaterial;
-        private Material playerChamsOutlineVisibleMaterial;
-        private Material playerChamsOutlineHiddenMirroredMaterial;
-        private Material playerChamsOutlineVisibleMirroredMaterial;
-        private readonly Dictionary<Renderer, ChamsOutlineMeshCache> playerChamsOutlineMeshes =
-            new Dictionary<Renderer, ChamsOutlineMeshCache>(64);
-        private readonly HashSet<Renderer> playerChamsOutlineSeen = new HashSet<Renderer>();
-        private readonly List<Renderer> playerChamsOutlineStale = new List<Renderer>(16);
-        private readonly List<ChamsOutlineMeshCache> playerChamsOutlineFrame =
-            new List<ChamsOutlineMeshCache>(64);
-        private readonly List<ChamsOutlineMeshCache> playerChamsBoundsOutlineMeshes =
-            new List<ChamsOutlineMeshCache>(16);
 
         /// <summary>
         /// Called once per frame from LateUpdate (after the game has finished moving
@@ -4090,19 +4162,13 @@ namespace RepoInsighware
         /// </summary>
         private void UpdatePlayerChams()
         {
-            if ((!playerChams && !playerChamsThinOutline) || authorization == null || !authorization.IsAuthorized)
+            if (!playerChams || authorization == null || !authorization.IsAuthorized ||
+                !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(Sentinel_Cicada_Cerbe.SccFeatureGroup.Visuals))
             {
                 if (playerChamsCommandBuffer != null || playerChamsTargets.Count > 0 ||
-                    playerChamsLodTargets.Count > 0 || playerChamsOutlineMeshes.Count > 0)
+                    playerChamsLodTargets.Count > 0)
                     CleanupPlayerChams();
                 return;
-            }
-
-            if (!playerChamsThinOutline &&
-                (playerChamsOutlineMeshes.Count > 0 || playerChamsBoundsOutlineMeshes.Count > 0))
-            {
-                ReleaseChamsOutlineMeshes(playerChamsOutlineMeshes);
-                ReleaseChamsBoundsOutlineCaches(playerChamsBoundsOutlineMeshes);
             }
 
             if (playerChamsRetryTimer > 0f)
@@ -4179,9 +4245,8 @@ namespace RepoInsighware
             if (playerChamsCommandBuffer == null)
                 playerChamsCommandBuffer = new CommandBuffer { name = "Insightware Player Chams" };
 
-            bool needsOutline = playerChamsThinOutline;
             if (playerChamsHiddenMaterial != null && playerChamsVisibleMaterial != null &&
-                (!needsOutline || (playerChamsOutlineHiddenMaterial != null && playerChamsOutlineVisibleMaterial != null)))
+                playerChamsFarMaterial != null)
                 return true;
 
             // Hidden/Internal-Colored is always included in player builds (used by GL/Gizmos)
@@ -4203,23 +4268,11 @@ namespace RepoInsighware
             if (playerChamsVisibleMaterial == null)
                 playerChamsVisibleMaterial = CreatePlayerChamsMaterial(shader, CompareFunction.LessEqual, -1f, 3002);
 
-            if (needsOutline && playerChamsOutlineHiddenMaterial == null)
-                playerChamsOutlineHiddenMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.Greater, 0f, 3003, "Insightware Player Thin Outline (Hidden)", CullMode.Off);
-
-            if (needsOutline && playerChamsOutlineVisibleMaterial == null)
-                playerChamsOutlineVisibleMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.LessEqual, 0f, 3004, "Insightware Player Thin Outline (Visible)", CullMode.Off);
-            if (needsOutline && playerChamsOutlineHiddenMirroredMaterial == null)
-                playerChamsOutlineHiddenMirroredMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.Greater, 0f, 3003, "Insightware Player Thin Outline Mirrored (Hidden)", CullMode.Off);
-            if (needsOutline && playerChamsOutlineVisibleMirroredMaterial == null)
-                playerChamsOutlineVisibleMirroredMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.LessEqual, 0f, 3004, "Insightware Player Thin Outline Mirrored (Visible)", CullMode.Off);
+            if (playerChamsFarMaterial == null)
+                playerChamsFarMaterial = CreatePlayerChamsMaterial(shader, CompareFunction.Always, 0f, 3001);
 
             return playerChamsHiddenMaterial != null && playerChamsVisibleMaterial != null &&
-                   (!needsOutline || (playerChamsOutlineHiddenMaterial != null && playerChamsOutlineVisibleMaterial != null &&
-                    playerChamsOutlineHiddenMirroredMaterial != null && playerChamsOutlineVisibleMirroredMaterial != null));
+                   playerChamsFarMaterial != null;
         }
 
         private static Material CreatePlayerChamsMaterial(Shader shader, CompareFunction zTest, float zBias, int renderQueue)
@@ -4240,32 +4293,6 @@ namespace RepoInsighware
             return material;
         }
 
-        private static Material CreateChamsOutlineMaterial(
-            Shader shader,
-            CompareFunction zTest,
-            float zBias,
-            int renderQueue,
-            string materialName,
-            CullMode cullMode)
-        {
-            Material material = CreatePlayerChamsMaterial(shader, zTest, zBias, renderQueue);
-            if (material == null)
-                return null;
-
-            // The outline geometry consists of camera-facing ribbon quads, so both
-            // sides must render regardless of mesh winding or mirrored transforms.
-            material.SetInt("_Cull", (int)cullMode);
-            material.name = materialName;
-            return material;
-        }
-
-        private static Color MakeThinOutlineColor(Color source, float alpha)
-        {
-            Color color = Color.Lerp(source, Color.white, 0.16f);
-            color.a = alpha;
-            return color;
-        }
-
         private void ApplyPlayerChamsColors()
         {
             float alpha = Mathf.Clamp01(playerChamsOpacity);
@@ -4273,17 +4300,11 @@ namespace RepoInsighware
             Color hidden = playerChamsHiddenColor;
             hidden.a = alpha;
             ApplyChamsColor(playerChamsHiddenMaterial, hidden);
+            ApplyChamsColor(playerChamsFarMaterial, hidden);
 
             Color visible = playerChamsVisibleColor;
             visible.a = alpha;
             ApplyChamsColor(playerChamsVisibleMaterial, visible);
-
-            Color outlineHidden = MakeThinOutlineColor(playerChamsHiddenColor, ChamsThinOutlineHiddenAlpha);
-            Color outlineVisible = MakeThinOutlineColor(playerChamsVisibleColor, ChamsThinOutlineVisibleAlpha);
-            ApplyChamsColor(playerChamsOutlineHiddenMaterial, outlineHidden);
-            ApplyChamsColor(playerChamsOutlineVisibleMaterial, outlineVisible);
-            ApplyChamsColor(playerChamsOutlineHiddenMirroredMaterial, outlineHidden);
-            ApplyChamsColor(playerChamsOutlineVisibleMirroredMaterial, outlineVisible);
         }
 
         private void AttachPlayerChamsToCamera(Camera camera)
@@ -4356,15 +4377,6 @@ namespace RepoInsighware
                     RestorePlayerChamsLodForce(staleTarget);
                 playerChamsLodTargets.Remove(staleGroup);
             }
-
-            playerChamsOutlineSeen.Clear();
-            for (int i = 0; i < playerChamsTargets.Count; i++)
-            {
-                Renderer renderer = playerChamsTargets[i].Renderer;
-                if (renderer != null)
-                    playerChamsOutlineSeen.Add(renderer);
-            }
-            PruneChamsOutlineMeshes(playerChamsOutlineMeshes, playerChamsOutlineSeen, playerChamsOutlineStale);
         }
 
         private void CollectPlayerChamsRenderers(PlayerAvatar owner, Transform root)
@@ -4372,15 +4384,13 @@ namespace RepoInsighware
             if (root == null)
                 return;
 
-            playerChamsRendererScratch.Clear();
-            root.GetComponentsInChildren(true, playerChamsRendererScratch);
-
+            Renderer[] renderers = GetRootRenderers(root).Renderers;
             int groupId = playerChamsGroupCounter++;
             int firstIndex = playerChamsTargets.Count;
 
-            for (int i = 0; i < playerChamsRendererScratch.Count; i++)
+            for (int i = 0; i < renderers.Length; i++)
             {
-                Renderer renderer = playerChamsRendererScratch[i];
+                Renderer renderer = renderers[i];
                 if (renderer == null || !playerChamsRendererSet.Add(renderer))
                     continue;
 
@@ -4423,8 +4433,6 @@ namespace RepoInsighware
                     playerChamsTargets[j] = t;
                 }
             }
-
-            playerChamsRendererScratch.Clear();
         }
 
         private void CollectPlayerChamsLodGroups(PlayerAvatar owner, Transform root)
@@ -4432,12 +4440,10 @@ namespace RepoInsighware
             if (owner == null || root == null)
                 return;
 
-            playerChamsLodScratch.Clear();
-            root.GetComponentsInChildren(true, playerChamsLodScratch);
-
-            for (int i = 0; i < playerChamsLodScratch.Count; i++)
+            LODGroup[] groups = GetRootRenderers(root).LodGroups;
+            for (int i = 0; i < groups.Length; i++)
             {
-                LODGroup group = playerChamsLodScratch[i];
+                LODGroup group = groups[i];
                 if (group == null || playerChamsLodSeen.Contains(group))
                     continue;
 
@@ -4528,7 +4534,6 @@ namespace RepoInsighware
                 }
             }
 
-            playerChamsLodScratch.Clear();
         }
 
         private void UpdatePlayerChamsLodFallback(Camera camera)
@@ -4536,7 +4541,7 @@ namespace RepoInsighware
             if (camera == null || playerChamsLodTargets.Count == 0)
                 return;
 
-            Vector3 cameraPosition = camera.transform.position;
+            Vector3 cameraPosition = renderCameraPosition;
             float maxDistance = Mathf.Clamp(playerChamsMaxDistance, 100f, 3000f);
             float maxDistanceSqr = maxDistance * maxDistance;
             float releaseDistanceSqr = PlayerChamsLodReleaseDistance * PlayerChamsLodReleaseDistance;
@@ -4654,989 +4659,62 @@ namespace RepoInsighware
 
             buffer.Clear();
 
-            bool drawFill = playerChams && playerChamsHiddenMaterial != null && playerChamsVisibleMaterial != null;
-            // Use only the depth-tested visible silhouette pass. The Greater-depth
-            // pass also renders the far side of the hull through the model itself,
-            // which makes the entire model look filled instead of outlined.
-            bool drawOutline = playerChamsThinOutline && playerChamsOutlineHiddenMaterial != null &&
-                               playerChamsOutlineVisibleMaterial != null;
-            if (!drawFill && !drawOutline)
+            if (!playerChams || playerChamsHiddenMaterial == null ||
+                playerChamsVisibleMaterial == null || playerChamsFarMaterial == null)
                 return;
 
             bool drawVisible = playerChamsShowVisible;
-            Vector3 cameraPosition = camera.transform.position;
+            EnsureChamsFrustum(camera);
+            Vector3 cameraPosition = camBasisPos;
             float maxDistance = Mathf.Clamp(playerChamsMaxDistance, 100f, 3000f);
             float maxDistanceSqr = maxDistance * maxDistance;
-            EnsureChamsFrustum(camera);
 
-            // Pass 1: the original Chams fill. It is skipped completely when only
-            // Thin Outline is enabled, leaving the old fill path unchanged.
-            if (drawFill)
+            int lastGroup = -1;
+            bool groupVisible = false;
+            bool groupFar = false;
+            int count = playerChamsTargets.Count;
+
+            for (int i = 0; i < count; i++)
             {
-                int lastGroup = -1;
-                bool groupVisible = false;
-                int count = playerChamsTargets.Count;
-
-                for (int i = 0; i < count; i++)
+                ChamsRenderTarget target = playerChamsTargets[i];
+                if (target.Group != lastGroup)
                 {
-                    ChamsRenderTarget target = playerChamsTargets[i];
-                    if (target.Group != lastGroup)
-                    {
-                        lastGroup = target.Group;
-                        groupVisible = false;
-                        PlayerAvatar owner = target.Owner;
-                        if (owner != null && owner.gameObject.activeInHierarchy)
-                        {
-                            Vector3 center = owner.transform.position;
-                            float distanceSqr = (center - cameraPosition).sqrMagnitude;
-                            groupVisible = distanceSqr <= maxDistanceSqr &&
-                                           ChamsGroupInFrustum(center, target.Radius, distanceSqr);
-                        }
-                    }
-
-                    if (!groupVisible)
-                        continue;
-
-                    Renderer renderer = target.Renderer;
-                    if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
-                        continue;
-
-                    int liveSubMeshCount = GetPlayerChamsSubMeshCount(renderer);
-                    int subMeshCount = Mathf.Min(target.SubMeshCount, liveSubMeshCount);
-                    for (int sub = 0; sub < subMeshCount; sub++)
-                    {
-                        buffer.DrawRenderer(renderer, playerChamsHiddenMaterial, sub, 0);
-                        if (drawVisible)
-                            buffer.DrawRenderer(renderer, playerChamsVisibleMaterial, sub, 0);
-                    }
-                }
-            }
-
-            // Pass 2: build a true mesh silhouette and submit its ribbons twice:
-            // Greater draws only edges behind the scene depth (x-ray), while LEqual
-            // draws edges visible to the camera. Unlike a hull fill, these are lines.
-            int outlinePrepared = 0;
-            int outlinePrepareFailed = 0;
-            int outlineBoundsGroups = 0;
-            int outlineSubmitted = 0;
-            int outlineSegments = 0;
-            int outlineBoundsSegments = 0;
-            List<ChamsOutlineMeshCache> outlineFrame = playerChamsOutlineFrame;
-            outlineFrame.Clear();
-
-            if (drawOutline)
-            {
-                int count = playerChamsTargets.Count;
-                int groupStart = 0;
-                while (groupStart < count)
-                {
-                    int groupId = playerChamsTargets[groupStart].Group;
-                    int groupEnd = groupStart + 1;
-                    while (groupEnd < count && playerChamsTargets[groupEnd].Group == groupId)
-                        groupEnd++;
-
-                    ChamsRenderTarget groupTarget = playerChamsTargets[groupStart];
-                    PlayerAvatar owner = groupTarget.Owner;
-                    bool groupVisible = false;
+                    lastGroup = target.Group;
+                    groupVisible = false;
+                    PlayerAvatar owner = target.Owner;
                     if (owner != null && owner.gameObject.activeInHierarchy)
                     {
                         Vector3 center = owner.transform.position;
                         float distanceSqr = (center - cameraPosition).sqrMagnitude;
-                        // Uses the same Range slider as Player Chams; there is no separate outline range.
                         groupVisible = distanceSqr <= maxDistanceSqr &&
-                                       ChamsGroupInFrustum(center, groupTarget.Radius, distanceSqr);
-                    }
-
-                    if (groupVisible)
-                    {
-                        chamsOutlineBoundsScratch.Clear();
-                        for (int i = groupStart; i < groupEnd; i++)
-                        {
-                            ChamsRenderTarget target = playerChamsTargets[i];
-                            Renderer renderer = target.Renderer;
-                            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
-                                continue;
-
-                            ChamsOutlineMeshCache cache;
-                            if (TryPrepareChamsOutlineMesh(playerChamsOutlineMeshes, renderer, out cache) &&
-                                BuildChamsSilhouetteRibbon(cache, renderer, camera))
-                            {
-                                outlinePrepared++;
-                                outlineSegments += cache.RibbonTriangles.Count / 6;
-                                outlineFrame.Add(cache);
-                            }
-                            else
-                            {
-                                outlinePrepareFailed++;
-                                AddChamsOutlineBounds(renderer, chamsOutlineBoundsScratch);
-                            }
-                        }
-
-                        if (chamsOutlineBoundsScratch.Count > 0)
-                        {
-                            ChamsOutlineMeshCache boundsCache = GetChamsBoundsOutlineCache(
-                                playerChamsBoundsOutlineMeshes, groupId);
-                            if (BuildChamsBoundsSilhouetteRibbon(boundsCache, chamsOutlineBoundsScratch, camera))
-                            {
-                                outlineBoundsGroups++;
-                                int segments = boundsCache.RibbonTriangles.Count / 6;
-                                outlineBoundsSegments += segments;
-                                outlineSegments += segments;
-                                outlineFrame.Add(boundsCache);
-                            }
-                        }
-                    }
-
-                    groupStart = groupEnd;
-                }
-            }
-
-            // Draw all occluded edges first, then visible edges. This prevents a
-            // hidden contour from being drawn over a nearer visible player's rim.
-            for (int i = 0; i < outlineFrame.Count; i++)
-            {
-                Mesh ribbon = outlineFrame[i].RibbonMesh;
-                if (ribbon == null || ribbon.vertexCount == 0)
-                    continue;
-                buffer.DrawMesh(ribbon, Matrix4x4.identity, playerChamsOutlineHiddenMaterial, 0, 0);
-                outlineSubmitted++;
-            }
-            for (int i = 0; i < outlineFrame.Count; i++)
-            {
-                Mesh ribbon = outlineFrame[i].RibbonMesh;
-                if (ribbon == null || ribbon.vertexCount == 0)
-                    continue;
-                buffer.DrawMesh(ribbon, Matrix4x4.identity, playerChamsOutlineVisibleMaterial, 0, 0);
-                outlineSubmitted++;
-            }
-
-            if (drawOutline && Time.unscaledTime >= playerOutlineDiagnosticTimer)
-            {
-                playerOutlineDiagnosticTimer = Time.unscaledTime + 3f;
-                UnityEngine.Debug.Log("[ThinOutline] Players: targets=" + playerChamsTargets.Count +
-                    ", prepared=" + outlinePrepared + ", prepareFailed=" + outlinePrepareFailed +
-                    ", silhouetteSegments=" + outlineSegments + ", drawCommands=" + outlineSubmitted +
-                    ", boundsFallbackGroups=" + outlineBoundsGroups +
-                    ", boundsFallbackSegments=" + outlineBoundsSegments +
-                    ", range=" + Mathf.Clamp(playerChamsMaxDistance, 100f, 3000f).ToString("0") + "m" +
-                    ", mode=visible+through-walls-silhouette");
-            }
-        }
-
-        private bool TryPrepareChamsOutlineMesh(
-            Dictionary<Renderer, ChamsOutlineMeshCache> caches,
-            Renderer renderer,
-            out ChamsOutlineMeshCache cache)
-        {
-            cache = null;
-            if (renderer == null)
-                return false;
-
-            SkinnedMeshRenderer skinned = renderer as SkinnedMeshRenderer;
-            Mesh sourceMesh = null;
-            if (skinned != null)
-            {
-                sourceMesh = skinned.sharedMesh;
-            }
-            else
-            {
-                MeshRenderer meshRenderer = renderer as MeshRenderer;
-                if (meshRenderer != null)
-                {
-                    MeshFilter filter;
-                    if (!chamsMeshFilterCache.TryGetValue(meshRenderer, out filter) || filter == null)
-                    {
-                        filter = meshRenderer.GetComponent<MeshFilter>();
-                        if (chamsMeshFilterCache.Count > 2048)
-                            chamsMeshFilterCache.Clear();
-                        chamsMeshFilterCache[meshRenderer] = filter;
-                    }
-                    if (filter != null)
-                        sourceMesh = filter.sharedMesh;
-                }
-            }
-
-            if (sourceMesh == null || sourceMesh.vertexCount <= 0 || sourceMesh.subMeshCount <= 0)
-                return false;
-
-            // Unreadable static meshes are not rejected here: their renderer bounds
-            // are collected by the group fallback in Record*ChamsCommands. Readable
-            // meshes and SkinnedMeshRenderer.BakeMesh still use exact triangle edges.
-
-            if (!caches.TryGetValue(renderer, out cache) || cache == null || cache.SourceMesh != sourceMesh)
-            {
-                if (cache != null)
-                    DestroyChamsOutlineMeshCache(cache);
-
-                cache = CreateChamsOutlineMeshCache(renderer, skinned, sourceMesh);
-                if (cache == null)
-                {
-                    caches.Remove(renderer);
-                    return false;
-                }
-                caches[renderer] = cache;
-            }
-
-            if (cache.SkinnedRenderer != null)
-                return cache.BakedMesh != null;
-
-            if (cache.SourceMesh.isReadable)
-                return true;
-
-            // Read the GPU vertex/index buffers once for imported meshes with Read/Write
-            // disabled. This preserves the real silhouette without changing import settings.
-            if (!cache.StaticGpuReadbackAttempted)
-            {
-                cache.StaticGpuReadbackAttempted = true;
-                cache.StaticGpuReadbackSucceeded = TryCreateReadableChamsMeshCopy(cache);
-            }
-
-            return cache.StaticGpuReadbackSucceeded && cache.BakedMesh != null;
-        }
-
-        private static ChamsOutlineMeshCache CreateChamsOutlineMeshCache(
-            Renderer renderer,
-            SkinnedMeshRenderer skinned,
-            Mesh sourceMesh)
-        {
-            if (renderer == null || sourceMesh == null)
-                return null;
-
-            ChamsOutlineMeshCache cache = new ChamsOutlineMeshCache
-            {
-                Renderer = renderer,
-                SkinnedRenderer = skinned,
-                SourceMesh = sourceMesh,
-                RibbonMesh = new Mesh
-                {
-                    name = "Insightware Thin Outline Silhouette",
-                    hideFlags = HideFlags.HideAndDontSave,
-                    indexFormat = IndexFormat.UInt32
-                }
-            };
-            cache.RibbonMesh.MarkDynamic();
-
-            if (skinned != null || !sourceMesh.isReadable)
-            {
-                cache.BakedMesh = new Mesh
-                {
-                    name = skinned != null
-                        ? "Insightware Thin Outline Bake"
-                        : "Insightware Thin Outline GPU Readback",
-                    hideFlags = HideFlags.HideAndDontSave,
-                    indexFormat = sourceMesh.indexFormat
-                };
-                cache.BakedMesh.MarkDynamic();
-            }
-
-            return cache;
-        }
-
-        private static Type GetChamsVertexReadbackType(int stride, int positionOffset)
-        {
-            if (stride <= 0 || positionOffset < 0 || positionOffset + 12 > stride)
-                return null;
-
-            long key = ((long)stride << 32) | (uint)positionOffset;
-            Type cached;
-            if (chamsVertexReadbackTypes.TryGetValue(key, out cached))
-                return cached;
-
-            try
-            {
-                if (chamsVertexReadbackModule == null)
-                {
-                    AssemblyName assemblyName = new AssemblyName("Insightware.MeshReadbackTypes");
-                    AssemblyBuilder assembly = AppDomain.CurrentDomain.DefineDynamicAssembly(
-                        assemblyName, AssemblyBuilderAccess.Run);
-                    chamsVertexReadbackModule = assembly.DefineDynamicModule("MeshReadback");
-                }
-
-                TypeBuilder builder = chamsVertexReadbackModule.DefineType(
-                    "IWVertexStride" + stride + "Offset" + positionOffset,
-                    TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.ExplicitLayout,
-                    typeof(ValueType),
-                    PackingSize.Size4,
-                    stride);
-
-                FieldBuilder position = builder.DefineField(
-                    "Position", typeof(Vector3), FieldAttributes.Public);
-                position.SetOffset(positionOffset);
-                cached = builder.CreateType();
-                chamsVertexReadbackTypes[key] = cached;
-                return cached;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static bool TryCreateReadableChamsMeshCopy(ChamsOutlineMeshCache cache)
-        {
-            if (cache == null || cache.SourceMesh == null || cache.BakedMesh == null)
-                return false;
-
-            Mesh source = cache.SourceMesh;
-            if (source.isReadable)
-                return true;
-
-            GraphicsBuffer vertexBuffer = null;
-            GraphicsBuffer indexBuffer = null;
-            try
-            {
-                if (!source.HasVertexAttribute(VertexAttribute.Position) ||
-                    source.indexFormat != IndexFormat.UInt16 && source.indexFormat != IndexFormat.UInt32)
-                    return false;
-
-                int stream = source.GetVertexAttributeStream(VertexAttribute.Position);
-                int offset = source.GetVertexAttributeOffset(VertexAttribute.Position);
-                int stride = stream >= 0 ? source.GetVertexBufferStride(stream) : 0;
-                VertexAttributeFormat format = source.GetVertexAttributeFormat(VertexAttribute.Position);
-                int dimension = source.GetVertexAttributeDimension(VertexAttribute.Position);
-                int vertexCount = source.vertexCount;
-
-                // Unity character and REPO prop meshes use Float32 position data.
-                // Unsupported packed formats fall back to their renderer bounds below.
-                if (stream < 0 || offset < 0 || stride <= 0 || dimension < 3 ||
-                    format != VertexAttributeFormat.Float32 || vertexCount <= 0 || vertexCount > 250000)
-                    return false;
-
-                Type elementType = GetChamsVertexReadbackType(stride, offset);
-                if (elementType == null || Marshal.SizeOf(elementType) != stride)
-                    return false;
-
-                vertexBuffer = source.GetVertexBuffer(stream);
-                if (vertexBuffer == null || !vertexBuffer.IsValid() || vertexBuffer.count < vertexCount)
-                    return false;
-
-                Array rawVertices = Array.CreateInstance(elementType, vertexCount);
-                vertexBuffer.GetData(rawVertices);
-
-                cache.VertexScratch.Clear();
-                cache.VertexScratch.Capacity = Math.Max(cache.VertexScratch.Capacity, vertexCount);
-                GCHandle pin = GCHandle.Alloc(rawVertices, GCHandleType.Pinned);
-                try
-                {
-                    IntPtr baseAddress = pin.AddrOfPinnedObject();
-                    for (int i = 0; i < vertexCount; i++)
-                    {
-                        IntPtr positionAddress = IntPtr.Add(baseAddress, i * stride + offset);
-                        cache.VertexScratch.Add(Marshal.PtrToStructure<Vector3>(positionAddress));
-                    }
-                }
-                finally
-                {
-                    if (pin.IsAllocated)
-                        pin.Free();
-                }
-
-                indexBuffer = source.GetIndexBuffer();
-                if (indexBuffer == null || !indexBuffer.IsValid() ||
-                    indexBuffer.stride != 2 && indexBuffer.stride != 4)
-                    return false;
-
-                cache.BakedMesh.Clear(false);
-                cache.BakedMesh.indexFormat = source.indexFormat;
-                cache.BakedMesh.SetVertices(cache.VertexScratch);
-                cache.BakedMesh.subMeshCount = source.subMeshCount;
-
-                if (indexBuffer.stride == 2)
-                {
-                    ushort[] rawIndices = new ushort[indexBuffer.count];
-                    indexBuffer.GetData(rawIndices);
-                    for (int sub = 0; sub < source.subMeshCount; sub++)
-                    {
-                        SubMeshDescriptor descriptor = source.GetSubMesh(sub);
-                        cache.TriangleScratch.Clear();
-                        if (descriptor.topology == MeshTopology.Triangles &&
-                            descriptor.indexStart >= 0 && descriptor.indexCount >= 3 &&
-                            descriptor.indexStart + descriptor.indexCount <= rawIndices.Length)
-                        {
-                            for (int i = 0; i < descriptor.indexCount; i++)
-                            {
-                                int index = rawIndices[descriptor.indexStart + i] + descriptor.baseVertex;
-                                if (index < 0 || index >= vertexCount)
-                                    return false;
-                                cache.TriangleScratch.Add(index);
-                            }
-                            cache.BakedMesh.SetIndices(
-                                cache.TriangleScratch, MeshTopology.Triangles, sub, false);
-                        }
-                        else
-                        {
-                            cache.BakedMesh.SetIndices(new int[0], MeshTopology.Triangles, sub, false);
-                        }
-                    }
-                }
-                else
-                {
-                    uint[] rawIndices = new uint[indexBuffer.count];
-                    indexBuffer.GetData(rawIndices);
-                    for (int sub = 0; sub < source.subMeshCount; sub++)
-                    {
-                        SubMeshDescriptor descriptor = source.GetSubMesh(sub);
-                        cache.TriangleScratch.Clear();
-                        if (descriptor.topology == MeshTopology.Triangles &&
-                            descriptor.indexStart >= 0 && descriptor.indexCount >= 3 &&
-                            descriptor.indexStart + descriptor.indexCount <= rawIndices.Length)
-                        {
-                            for (int i = 0; i < descriptor.indexCount; i++)
-                            {
-                                long indexLong = (long)rawIndices[descriptor.indexStart + i] + descriptor.baseVertex;
-                                if (indexLong < 0 || indexLong >= vertexCount)
-                                    return false;
-                                cache.TriangleScratch.Add((int)indexLong);
-                            }
-                            cache.BakedMesh.SetIndices(
-                                cache.TriangleScratch, MeshTopology.Triangles, sub, false);
-                        }
-                        else
-                        {
-                            cache.BakedMesh.SetIndices(new int[0], MeshTopology.Triangles, sub, false);
-                        }
+                                       ChamsGroupInFrustum(center, target.Radius, distanceSqr);
+                        groupFar = groupVisible && IsBeyondMapLimit(center, target.Radius);
                     }
                 }
 
-                cache.BakedMesh.bounds = source.bounds;
-                return cache.BakedMesh.vertexCount == vertexCount && cache.BakedMesh.subMeshCount > 0;
-            }
-            catch
-            {
-                try { cache.BakedMesh.Clear(false); }
-                catch { }
-                return false;
-            }
-            finally
-            {
-                if (vertexBuffer != null)
-                {
-                    try { vertexBuffer.Release(); }
-                    catch { }
-                }
-                if (indexBuffer != null)
-                {
-                    try { indexBuffer.Release(); }
-                    catch { }
-                }
-            }
-        }
-
-        private static void AddChamsOutlineEdge(
-            ChamsOutlineMeshCache cache,
-            int a,
-            int b,
-            bool frontFacing)
-        {
-            if (a == b)
-                return;
-            if (a > b)
-            {
-                int swap = a;
-                a = b;
-                b = swap;
-            }
-
-            ulong key = ((ulong)(uint)a << 32) | (uint)b;
-            ChamsOutlineEdgeInfo edge;
-            if (!cache.Edges.TryGetValue(key, out edge))
-            {
-                edge.A = a;
-                edge.B = b;
-                edge.FaceCount = 0;
-                edge.HasFront = false;
-                edge.HasBack = false;
-            }
-
-            edge.FaceCount++;
-            if (frontFacing)
-                edge.HasFront = true;
-            else
-                edge.HasBack = true;
-            cache.Edges[key] = edge;
-        }
-
-        private static float ChamsWorldUnitsPerPixel(Camera camera, float depth)
-        {
-            float pixelHeight = Mathf.Max(1f, camera.pixelHeight);
-            if (camera.orthographic)
-                return (camera.orthographicSize * 2f) / pixelHeight;
-
-            float tanHalfFov = Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad);
-            return (Mathf.Max(camera.nearClipPlane, depth) * 2f * tanHalfFov) / pixelHeight;
-        }
-
-        private static void AddChamsOutlineRibbonSegment(
-            ChamsOutlineMeshCache cache,
-            Camera camera,
-            Vector3 a,
-            Vector3 b)
-        {
-            Vector3 screenA = camera.WorldToScreenPoint(a);
-            Vector3 screenB = camera.WorldToScreenPoint(b);
-            if (screenA.z <= camera.nearClipPlane || screenB.z <= camera.nearClipPlane)
-                return;
-
-            Vector2 delta = new Vector2(screenB.x - screenA.x, screenB.y - screenA.y);
-            float length = delta.magnitude;
-            if (length < 0.35f)
-                return;
-
-            Vector2 perpendicular = new Vector2(-delta.y / length, delta.x / length);
-            float halfWidth = ChamsThinOutlinePixelWidth * 0.5f;
-            Vector3 cameraRight = camera.transform.right;
-            Vector3 cameraUp = camera.transform.up;
-            Vector3 cameraForward = camera.transform.forward;
-
-            Vector3 offsetA =
-                cameraRight * (perpendicular.x * halfWidth * ChamsWorldUnitsPerPixel(camera, screenA.z)) +
-                cameraUp * (perpendicular.y * halfWidth * ChamsWorldUnitsPerPixel(camera, screenA.z));
-            Vector3 offsetB =
-                cameraRight * (perpendicular.x * halfWidth * ChamsWorldUnitsPerPixel(camera, screenB.z)) +
-                cameraUp * (perpendicular.y * halfWidth * ChamsWorldUnitsPerPixel(camera, screenB.z));
-
-            // Extend both ends by half a pixel. Adjacent contour segments then overlap
-            // at corners instead of leaving tiny gaps or looking like dotted strokes.
-            Vector3 tangentA =
-                (cameraRight * (delta.x / length) + cameraUp * (delta.y / length)) *
-                (halfWidth * ChamsWorldUnitsPerPixel(camera, screenA.z));
-            Vector3 tangentB =
-                (cameraRight * (delta.x / length) + cameraUp * (delta.y / length)) *
-                (halfWidth * ChamsWorldUnitsPerPixel(camera, screenB.z));
-
-            // A tiny camera-facing bias avoids z-fighting on visible silhouette edges.
-            a -= tangentA + cameraForward * ChamsThinOutlineSurfaceBias;
-            b += tangentB - cameraForward * ChamsThinOutlineSurfaceBias;
-
-            int first = cache.RibbonVertices.Count;
-            cache.RibbonVertices.Add(a + offsetA);
-            cache.RibbonVertices.Add(b + offsetB);
-            cache.RibbonVertices.Add(b - offsetB);
-            cache.RibbonVertices.Add(a - offsetA);
-
-            cache.RibbonTriangles.Add(first);
-            cache.RibbonTriangles.Add(first + 1);
-            cache.RibbonTriangles.Add(first + 2);
-            cache.RibbonTriangles.Add(first);
-            cache.RibbonTriangles.Add(first + 2);
-            cache.RibbonTriangles.Add(first + 3);
-        }
-
-        private static bool BuildChamsSilhouetteRibbon(
-            ChamsOutlineMeshCache cache,
-            Renderer renderer,
-            Camera camera)
-        {
-            if (cache == null || renderer == null || camera == null || cache.RibbonMesh == null)
-                return false;
-
-            // Rebuild at 30 Hz rather than every render frame. The camera-facing
-            // ribbon is re-used between updates, keeping the feature lightweight.
-            if (cache.LastBuildTime >= 0f &&
-                Time.unscaledTime - cache.LastBuildTime < (1f / 30f) &&
-                cache.RibbonMesh.vertexCount > 0)
-                return true;
-
-            if (cache.SkinnedRenderer != null)
-            {
-                try { cache.SkinnedRenderer.BakeMesh(cache.BakedMesh); }
-                catch { return false; }
-            }
-
-            Mesh mesh = cache.SkinnedRenderer != null || cache.StaticGpuReadbackSucceeded
-                ? cache.BakedMesh
-                : cache.SourceMesh;
-            if (mesh == null || !mesh.isReadable || mesh.vertexCount <= 0 || mesh.subMeshCount <= 0)
-                return false;
-
-            cache.VertexScratch.Clear();
-            cache.TriangleScratch.Clear();
-            cache.CanonicalVertexIds.Clear();
-            cache.CanonicalPositions.Clear();
-            cache.WeldedPositions.Clear();
-            cache.Edges.Clear();
-            cache.RibbonVertices.Clear();
-            cache.RibbonTriangles.Clear();
-
-            try { mesh.GetVertices(cache.VertexScratch); }
-            catch { return false; }
-            if (cache.VertexScratch.Count != mesh.vertexCount)
-                return false;
-
-            // Weld exact duplicate positions. Game meshes often split vertices at UV
-            // seams; treating those as one geometric point prevents false inner lines.
-            for (int i = 0; i < cache.VertexScratch.Count; i++)
-            {
-                Vector3 position = cache.VertexScratch[i];
-                int canonical;
-                if (!cache.WeldedPositions.TryGetValue(position, out canonical))
-                {
-                    canonical = cache.CanonicalPositions.Count;
-                    cache.WeldedPositions.Add(position, canonical);
-                    cache.CanonicalPositions.Add(position);
-                }
-                cache.CanonicalVertexIds.Add(canonical);
-            }
-
-            Matrix4x4 localToWorld = renderer.localToWorldMatrix;
-            Vector3 cameraPosition = camera.transform.position;
-            for (int sub = 0; sub < mesh.subMeshCount; sub++)
-            {
-                if (mesh.GetTopology(sub) != MeshTopology.Triangles)
+                if (!groupVisible)
                     continue;
 
-                cache.TriangleScratch.Clear();
-                try { mesh.GetTriangles(cache.TriangleScratch, sub); }
-                catch { return false; }
-
-                for (int tri = 0; tri + 2 < cache.TriangleScratch.Count; tri += 3)
-                {
-                    int ia = cache.TriangleScratch[tri];
-                    int ib = cache.TriangleScratch[tri + 1];
-                    int ic = cache.TriangleScratch[tri + 2];
-                    if (ia < 0 || ib < 0 || ic < 0 ||
-                        ia >= cache.VertexScratch.Count || ib >= cache.VertexScratch.Count ||
-                        ic >= cache.VertexScratch.Count)
-                        continue;
-
-                    Vector3 a = localToWorld.MultiplyPoint3x4(cache.VertexScratch[ia]);
-                    Vector3 b = localToWorld.MultiplyPoint3x4(cache.VertexScratch[ib]);
-                    Vector3 c = localToWorld.MultiplyPoint3x4(cache.VertexScratch[ic]);
-                    Vector3 normal = Vector3.Cross(b - a, c - a);
-                    if (normal.sqrMagnitude < 0.00000001f)
-                        continue;
-
-                    bool frontFacing = Vector3.Dot(normal, cameraPosition - (a + b + c) / 3f) > 0.000001f;
-                    AddChamsOutlineEdge(cache, cache.CanonicalVertexIds[ia], cache.CanonicalVertexIds[ib], frontFacing);
-                    AddChamsOutlineEdge(cache, cache.CanonicalVertexIds[ib], cache.CanonicalVertexIds[ic], frontFacing);
-                    AddChamsOutlineEdge(cache, cache.CanonicalVertexIds[ic], cache.CanonicalVertexIds[ia], frontFacing);
-                }
-            }
-
-            foreach (KeyValuePair<ulong, ChamsOutlineEdgeInfo> pair in cache.Edges)
-            {
-                ChamsOutlineEdgeInfo edge = pair.Value;
-                bool silhouette = edge.HasFront && edge.HasBack;
-                bool openFrontBoundary = edge.FaceCount == 1 && edge.HasFront;
-                if (!silhouette && !openFrontBoundary)
-                    continue;
-                if (edge.A < 0 || edge.B < 0 ||
-                    edge.A >= cache.CanonicalPositions.Count || edge.B >= cache.CanonicalPositions.Count)
+                Renderer renderer = target.Renderer;
+                if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
                     continue;
 
-                Vector3 a = localToWorld.MultiplyPoint3x4(cache.CanonicalPositions[edge.A]);
-                Vector3 b = localToWorld.MultiplyPoint3x4(cache.CanonicalPositions[edge.B]);
-                AddChamsOutlineRibbonSegment(cache, camera, a, b);
-            }
-
-            bool finalized = FinalizeChamsOutlineRibbon(cache);
-            cache.LastBuildTime = Time.unscaledTime;
-            return finalized;
-        }
-
-        private static int CompareChamsProjectedBoundsPoint(
-            ChamsProjectedBoundsPoint a,
-            ChamsProjectedBoundsPoint b)
-        {
-            int x = a.Screen.x.CompareTo(b.Screen.x);
-            if (x != 0) return x;
-            int y = a.Screen.y.CompareTo(b.Screen.y);
-            if (y != 0) return y;
-            return a.Screen.z.CompareTo(b.Screen.z);
-        }
-
-        private static float ChamsCross2D(
-            ChamsProjectedBoundsPoint a,
-            ChamsProjectedBoundsPoint b,
-            ChamsProjectedBoundsPoint c)
-        {
-            return (b.Screen.x - a.Screen.x) * (c.Screen.y - a.Screen.y) -
-                   (b.Screen.y - a.Screen.y) * (c.Screen.x - a.Screen.x);
-        }
-
-        private static void AddChamsOutlineBounds(Renderer renderer, List<ChamsOutlineBound> bounds)
-        {
-            if (renderer == null || bounds == null)
-                return;
-
-            try
-            {
-                // MeshRenderer local bounds preserve the renderer's rotation/scale.
-                // This is noticeably tighter than the already-expanded world AABB,
-                // and Mesh.bounds remains available when CPU vertex data is not.
-                MeshRenderer meshRenderer = renderer as MeshRenderer;
-                if (meshRenderer != null)
+                int liveSubMeshCount = GetPlayerChamsSubMeshCount(renderer);
+                int subMeshCount = Mathf.Min(target.SubMeshCount, liveSubMeshCount);
+                if (groupFar)
                 {
-                    MeshFilter filter = meshRenderer.GetComponent<MeshFilter>();
-                    Mesh sharedMesh = filter != null ? filter.sharedMesh : null;
-                    if (sharedMesh != null)
-                    {
-                        Bounds localBounds = sharedMesh.bounds;
-                        if (localBounds.extents.sqrMagnitude > 0.000001f)
-                        {
-                            bounds.Add(new ChamsOutlineBound
-                            {
-                                Bounds = localBounds,
-                                LocalToWorld = renderer.localToWorldMatrix
-                            });
-                            return;
-                        }
-                    }
+                    KeepChamsAnimated(renderer);
+                    for (int sub = 0; sub < subMeshCount; sub++)
+                        buffer.DrawRenderer(renderer, playerChamsFarMaterial, sub, 0);
+                    continue;
                 }
 
-                // Skinned renderers and other renderer types use their current world
-                // bounds, which include animation/deformation and require no mesh readback.
-                Bounds worldBounds = renderer.bounds;
-                if (worldBounds.extents.sqrMagnitude > 0.000001f)
+                for (int sub = 0; sub < subMeshCount; sub++)
                 {
-                    bounds.Add(new ChamsOutlineBound
-                    {
-                        Bounds = worldBounds,
-                        LocalToWorld = Matrix4x4.identity
-                    });
+                    buffer.DrawRenderer(renderer, playerChamsHiddenMaterial, sub, 0);
+                    if (drawVisible)
+                        buffer.DrawRenderer(renderer, playerChamsVisibleMaterial, sub, 0);
                 }
-            }
-            catch { }
-        }
-
-        private static ChamsOutlineMeshCache CreateChamsBoundsOutlineCache()
-        {
-            ChamsOutlineMeshCache cache = new ChamsOutlineMeshCache
-            {
-                RibbonMesh = new Mesh
-                {
-                    name = "Insightware Thin Outline Bounds Fallback",
-                    hideFlags = HideFlags.HideAndDontSave,
-                    indexFormat = IndexFormat.UInt32
-                }
-            };
-            cache.RibbonMesh.MarkDynamic();
-            return cache;
-        }
-
-        private static ChamsOutlineMeshCache GetChamsBoundsOutlineCache(
-            List<ChamsOutlineMeshCache> caches,
-            int groupId)
-        {
-            if (caches == null || groupId < 0 || groupId > 1024)
-                return null;
-
-            while (caches.Count <= groupId)
-                caches.Add(CreateChamsBoundsOutlineCache());
-
-            ChamsOutlineMeshCache cache = caches[groupId];
-            if (cache == null || cache.RibbonMesh == null)
-            {
-                cache = CreateChamsBoundsOutlineCache();
-                caches[groupId] = cache;
-            }
-            return cache;
-        }
-
-        private void AddProjectedChamsBoundsPoint(Vector3 world, Camera camera)
-        {
-            Vector3 screen = camera.WorldToScreenPoint(world);
-            if (screen.z <= camera.nearClipPlane + 0.001f)
-                return;
-
-            chamsOutlineProjectedScratch.Add(new ChamsProjectedBoundsPoint
-            {
-                Screen = screen,
-                World = world
-            });
-        }
-
-        private bool BuildChamsBoundsSilhouetteRibbon(
-            ChamsOutlineMeshCache cache,
-            List<ChamsOutlineBound> bounds,
-            Camera camera)
-        {
-            if (cache == null || cache.RibbonMesh == null || bounds == null ||
-                bounds.Count == 0 || camera == null)
-                return false;
-
-            cache.RibbonVertices.Clear();
-            cache.RibbonTriangles.Clear();
-            chamsOutlineProjectedScratch.Clear();
-            chamsOutlineUniqueScratch.Clear();
-            chamsOutlineHullScratch.Clear();
-
-            for (int i = 0; i < bounds.Count; i++)
-            {
-                ChamsOutlineBound bound = bounds[i];
-                Bounds b = bound.Bounds;
-                Vector3 c = b.center;
-                Vector3 e = b.extents;
-                Matrix4x4 localToWorld = bound.LocalToWorld;
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(-e.x, -e.y, -e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(e.x, -e.y, -e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(-e.x, e.y, -e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(e.x, e.y, -e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(-e.x, -e.y, e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(e.x, -e.y, e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(-e.x, e.y, e.z)), camera);
-                AddProjectedChamsBoundsPoint(localToWorld.MultiplyPoint3x4(c + new Vector3(e.x, e.y, e.z)), camera);
-            }
-
-            if (chamsOutlineProjectedScratch.Count < 2)
-            {
-                cache.RibbonMesh.Clear(false);
-                return false;
-            }
-
-            chamsOutlineProjectedScratch.Sort(CompareChamsProjectedBoundsPoint);
-
-            // Merge near-identical projected corners. The nearest point is kept so
-            // the visible pass hugs the front of the combined renderer silhouette.
-            for (int i = 0; i < chamsOutlineProjectedScratch.Count; i++)
-            {
-                ChamsProjectedBoundsPoint point = chamsOutlineProjectedScratch[i];
-                if (chamsOutlineUniqueScratch.Count > 0)
-                {
-                    int last = chamsOutlineUniqueScratch.Count - 1;
-                    ChamsProjectedBoundsPoint previous = chamsOutlineUniqueScratch[last];
-                    float dx = point.Screen.x - previous.Screen.x;
-                    float dy = point.Screen.y - previous.Screen.y;
-                    if (dx * dx + dy * dy < 0.04f)
-                        continue;
-                }
-                chamsOutlineUniqueScratch.Add(point);
-            }
-
-            int pointCount = chamsOutlineUniqueScratch.Count;
-            if (pointCount == 2)
-            {
-                AddChamsOutlineRibbonSegment(
-                    cache, camera,
-                    chamsOutlineUniqueScratch[0].World,
-                    chamsOutlineUniqueScratch[1].World);
-            }
-            else if (pointCount >= 3)
-            {
-                // Monotonic-chain convex hull in screen space. It creates one clean
-                // outer silhouette for the union of failed renderer bounds.
-                List<ChamsProjectedBoundsPoint> points = chamsOutlineUniqueScratch;
-                List<ChamsProjectedBoundsPoint> hull = chamsOutlineHullScratch;
-
-                for (int i = 0; i < pointCount; i++)
-                {
-                    ChamsProjectedBoundsPoint point = points[i];
-                    while (hull.Count >= 2 &&
-                           ChamsCross2D(hull[hull.Count - 2], hull[hull.Count - 1], point) <= 0f)
-                        hull.RemoveAt(hull.Count - 1);
-                    hull.Add(point);
-                }
-
-                int lowerCount = hull.Count;
-                for (int i = pointCount - 2; i >= 0; i--)
-                {
-                    ChamsProjectedBoundsPoint point = points[i];
-                    while (hull.Count > lowerCount &&
-                           ChamsCross2D(hull[hull.Count - 2], hull[hull.Count - 1], point) <= 0f)
-                        hull.RemoveAt(hull.Count - 1);
-                    hull.Add(point);
-                }
-
-                if (hull.Count > 1)
-                    hull.RemoveAt(hull.Count - 1);
-
-                for (int i = 0; i < hull.Count; i++)
-                {
-                    ChamsProjectedBoundsPoint a = hull[i];
-                    ChamsProjectedBoundsPoint b = hull[(i + 1) % hull.Count];
-                    AddChamsOutlineRibbonSegment(cache, camera, a.World, b.World);
-                }
-            }
-
-            return FinalizeChamsOutlineRibbon(cache);
-        }
-
-        private static bool FinalizeChamsOutlineRibbon(ChamsOutlineMeshCache cache)
-        {
-            if (cache == null || cache.RibbonMesh == null || cache.RibbonTriangles.Count == 0)
-            {
-                if (cache != null && cache.RibbonMesh != null)
-                    cache.RibbonMesh.Clear(false);
-                return false;
-            }
-
-            try
-            {
-                cache.RibbonMesh.Clear(false);
-                cache.RibbonMesh.SetVertices(cache.RibbonVertices);
-                if (cache.WhiteRibbonColors == null || cache.WhiteRibbonColors.Length != cache.RibbonVertices.Count)
-                {
-                    cache.WhiteRibbonColors = new Color32[cache.RibbonVertices.Count];
-                    for (int i = 0; i < cache.WhiteRibbonColors.Length; i++)
-                        cache.WhiteRibbonColors[i] = new Color32(255, 255, 255, 255);
-                }
-                cache.RibbonMesh.colors32 = cache.WhiteRibbonColors;
-                cache.RibbonMesh.SetTriangles(cache.RibbonTriangles, 0, false);
-                cache.RibbonMesh.RecalculateBounds();
-            }
-            catch
-            {
-                cache.RibbonMesh.Clear(false);
-                return false;
-            }
-
-            return cache.RibbonMesh.vertexCount > 0;
-        }
-
-        private void ReleaseChamsBoundsOutlineCaches(List<ChamsOutlineMeshCache> caches)
-        {
-            if (caches == null)
-                return;
-            for (int i = 0; i < caches.Count; i++)
-                DestroyChamsOutlineMeshCache(caches[i]);
-            caches.Clear();
-        }
-
-        private static void DestroyChamsOutlineMeshCache(ChamsOutlineMeshCache cache)
-        {
-            if (cache == null)
-                return;
-            if (cache.BakedMesh != null)
-            {
-                try { UnityEngine.Object.Destroy(cache.BakedMesh); }
-                catch { }
-                cache.BakedMesh = null;
-            }
-            if (cache.RibbonMesh != null)
-            {
-                try { UnityEngine.Object.Destroy(cache.RibbonMesh); }
-                catch { }
-                cache.RibbonMesh = null;
-            }
-        }
-
-        private static void ReleaseChamsOutlineMeshes(
-            Dictionary<Renderer, ChamsOutlineMeshCache> caches)
-        {
-            foreach (KeyValuePair<Renderer, ChamsOutlineMeshCache> pair in caches)
-                DestroyChamsOutlineMeshCache(pair.Value);
-            caches.Clear();
-        }
-
-        private static void PruneChamsOutlineMeshes(
-            Dictionary<Renderer, ChamsOutlineMeshCache> caches,
-            HashSet<Renderer> seen,
-            List<Renderer> stale)
-        {
-            stale.Clear();
-            foreach (KeyValuePair<Renderer, ChamsOutlineMeshCache> pair in caches)
-            {
-                if (pair.Key == null || !seen.Contains(pair.Key))
-                    stale.Add(pair.Key);
-            }
-
-            for (int i = 0; i < stale.Count; i++)
-            {
-                Renderer renderer = stale[i];
-                ChamsOutlineMeshCache cache;
-                if (caches.TryGetValue(renderer, out cache))
-                    DestroyChamsOutlineMeshCache(cache);
-                caches.Remove(renderer);
             }
         }
 
@@ -5665,43 +4743,19 @@ namespace RepoInsighware
                 catch { }
                 playerChamsVisibleMaterial = null;
             }
-            if (playerChamsOutlineHiddenMaterial != null)
+
+            if (playerChamsFarMaterial != null)
             {
-                try { UnityEngine.Object.Destroy(playerChamsOutlineHiddenMaterial); }
+                try { UnityEngine.Object.Destroy(playerChamsFarMaterial); }
                 catch { }
-                playerChamsOutlineHiddenMaterial = null;
+                playerChamsFarMaterial = null;
             }
-            if (playerChamsOutlineVisibleMaterial != null)
-            {
-                try { UnityEngine.Object.Destroy(playerChamsOutlineVisibleMaterial); }
-                catch { }
-                playerChamsOutlineVisibleMaterial = null;
-            }
-            if (playerChamsOutlineHiddenMirroredMaterial != null)
-            {
-                try { UnityEngine.Object.Destroy(playerChamsOutlineHiddenMirroredMaterial); }
-                catch { }
-                playerChamsOutlineHiddenMirroredMaterial = null;
-            }
-            if (playerChamsOutlineVisibleMirroredMaterial != null)
-            {
-                try { UnityEngine.Object.Destroy(playerChamsOutlineVisibleMirroredMaterial); }
-                catch { }
-                playerChamsOutlineVisibleMirroredMaterial = null;
-            }
-            ReleaseChamsOutlineMeshes(playerChamsOutlineMeshes);
-            ReleaseChamsBoundsOutlineCaches(playerChamsBoundsOutlineMeshes);
-            playerChamsOutlineFrame.Clear();
-            playerChamsOutlineSeen.Clear();
-            playerChamsOutlineStale.Clear();
 
             chamsAppliedColors.Clear();
             playerChamsTargets.Clear();
             playerChamsRendererSet.Clear();
-            playerChamsRendererScratch.Clear();
             playerChamsLodTargets.Clear();
             playerChamsLodSeen.Clear();
-            playerChamsLodScratch.Clear();
             playerChamsLodStale.Clear();
             playerChamsRendererTimer = 0f;
             playerChamsCachedPlayerCount = -1;
@@ -5750,52 +4804,33 @@ namespace RepoInsighware
         private Material monsterChamsVisibleMaterial;
         private Material itemChamsHiddenMaterial;
         private Material itemChamsVisibleMaterial;
+        private Material monsterChamsFarMaterial;       // no depth test: past the map distance
+        private Material itemChamsFarMaterial;
         private readonly List<WorldChamsRenderTarget> worldChamsTargets =
             new List<WorldChamsRenderTarget>(256);
-        private readonly List<Renderer> worldChamsRendererScratch = new List<Renderer>(64);
         private readonly HashSet<Renderer> worldChamsRendererSet = new HashSet<Renderer>();
-        private readonly List<LODGroup> worldChamsLodScratch = new List<LODGroup>(32);
         private readonly HashSet<LODGroup> worldChamsLodSeen = new HashSet<LODGroup>();
         private readonly Dictionary<LODGroup, WorldChamsLodTarget> worldChamsLodTargets =
             new Dictionary<LODGroup, WorldChamsLodTarget>();
         private readonly List<LODGroup> worldChamsLodStale = new List<LODGroup>(16);
         private float worldChamsRefreshTimer;
         private float worldChamsRetryTimer;
-        private float worldOutlineDiagnosticTimer;
         private bool worldChamsLastMonsterEnabled;
-        private bool worldChamsLastMonsterOutlineEnabled;
         private bool worldChamsLastItemEnabled;
-        private Material monsterChamsOutlineHiddenMaterial;
-        private Material monsterChamsOutlineVisibleMaterial;
-        private Material monsterChamsOutlineHiddenMirroredMaterial;
-        private Material monsterChamsOutlineVisibleMirroredMaterial;
-        private readonly Dictionary<Renderer, ChamsOutlineMeshCache> worldChamsOutlineMeshes =
-            new Dictionary<Renderer, ChamsOutlineMeshCache>(128);
-        private readonly HashSet<Renderer> worldChamsOutlineSeen = new HashSet<Renderer>();
-        private readonly List<Renderer> worldChamsOutlineStale = new List<Renderer>(32);
-        private readonly List<ChamsOutlineMeshCache> worldChamsOutlineFrame =
-            new List<ChamsOutlineMeshCache>(128);
-        private readonly List<ChamsOutlineMeshCache> worldChamsBoundsOutlineMeshes =
-            new List<ChamsOutlineMeshCache>(32);
+
         private bool worldChamsShaderMissingReported;
         private bool worldChamsRuntimeErrorReported;
 
         private void UpdateWorldChams()
         {
-            if ((!monsterChams && !monsterChamsThinOutline && !itemChams) ||
-                authorization == null || !authorization.IsAuthorized)
+            if ((!monsterChams && !itemChams) ||
+                authorization == null || !authorization.IsAuthorized ||
+                !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(Sentinel_Cicada_Cerbe.SccFeatureGroup.Visuals))
             {
                 if (worldChamsCommandBuffer != null || worldChamsTargets.Count > 0 ||
-                    worldChamsLodTargets.Count > 0 || worldChamsOutlineMeshes.Count > 0)
+                    worldChamsLodTargets.Count > 0)
                     CleanupWorldChams();
                 return;
-            }
-
-            if (!monsterChamsThinOutline &&
-                (worldChamsOutlineMeshes.Count > 0 || worldChamsBoundsOutlineMeshes.Count > 0))
-            {
-                ReleaseChamsOutlineMeshes(worldChamsOutlineMeshes);
-                ReleaseChamsBoundsOutlineCaches(worldChamsBoundsOutlineMeshes);
             }
 
             if (worldChamsRetryTimer > 0f)
@@ -5828,13 +4863,11 @@ namespace RepoInsighware
                 worldChamsRefreshTimer -= Time.unscaledDeltaTime;
                 if (worldChamsRefreshTimer <= 0f ||
                     worldChamsLastMonsterEnabled != monsterChams ||
-                    worldChamsLastMonsterOutlineEnabled != monsterChamsThinOutline ||
                     worldChamsLastItemEnabled != itemChams)
                 {
                     worldChamsRefreshTimer = WorldChamsRefreshInterval;
                     RebuildWorldChamsTargets();
                     worldChamsLastMonsterEnabled = monsterChams;
-                    worldChamsLastMonsterOutlineEnabled = monsterChamsThinOutline;
                     worldChamsLastItemEnabled = itemChams;
                 }
 
@@ -5868,10 +4901,9 @@ namespace RepoInsighware
             if (worldChamsCommandBuffer == null)
                 worldChamsCommandBuffer = new CommandBuffer { name = "Insightware World Chams" };
 
-            bool needsMonsterOutline = monsterChamsThinOutline;
             if (monsterChamsHiddenMaterial != null && monsterChamsVisibleMaterial != null &&
                 itemChamsHiddenMaterial != null && itemChamsVisibleMaterial != null &&
-                (!needsMonsterOutline || (monsterChamsOutlineHiddenMaterial != null && monsterChamsOutlineVisibleMaterial != null)))
+                monsterChamsFarMaterial != null && itemChamsFarMaterial != null)
                 return true;
 
             Shader shader = Shader.Find("Hidden/Internal-Colored");
@@ -5914,24 +4946,14 @@ namespace RepoInsighware
                     itemChamsVisibleMaterial.name = "Insightware Item Chams (Visible)";
             }
 
-            if (needsMonsterOutline && monsterChamsOutlineHiddenMaterial == null)
-                monsterChamsOutlineHiddenMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.Greater, 0f, 3003, "Insightware Monster Thin Outline (Hidden)", CullMode.Off);
-
-            if (needsMonsterOutline && monsterChamsOutlineVisibleMaterial == null)
-                monsterChamsOutlineVisibleMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.LessEqual, 0f, 3004, "Insightware Monster Thin Outline (Visible)", CullMode.Off);
-            if (needsMonsterOutline && monsterChamsOutlineHiddenMirroredMaterial == null)
-                monsterChamsOutlineHiddenMirroredMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.Greater, 0f, 3003, "Insightware Monster Thin Outline Mirrored (Hidden)", CullMode.Off);
-            if (needsMonsterOutline && monsterChamsOutlineVisibleMirroredMaterial == null)
-                monsterChamsOutlineVisibleMirroredMaterial = CreateChamsOutlineMaterial(
-                    shader, CompareFunction.LessEqual, 0f, 3004, "Insightware Monster Thin Outline Mirrored (Visible)", CullMode.Off);
+            if (monsterChamsFarMaterial == null)
+                monsterChamsFarMaterial = CreatePlayerChamsMaterial(shader, CompareFunction.Always, 0f, 3001);
+            if (itemChamsFarMaterial == null)
+                itemChamsFarMaterial = CreatePlayerChamsMaterial(shader, CompareFunction.Always, 0f, 3001);
 
             return monsterChamsHiddenMaterial != null && monsterChamsVisibleMaterial != null &&
                    itemChamsHiddenMaterial != null && itemChamsVisibleMaterial != null &&
-                   (!needsMonsterOutline || (monsterChamsOutlineHiddenMaterial != null && monsterChamsOutlineVisibleMaterial != null &&
-                    monsterChamsOutlineHiddenMirroredMaterial != null && monsterChamsOutlineVisibleMirroredMaterial != null));
+                   monsterChamsFarMaterial != null && itemChamsFarMaterial != null;
         }
 
         private void ApplyWorldChamsColors()
@@ -5942,6 +4964,7 @@ namespace RepoInsighware
             Color color = monsterChamsHiddenColor;
             color.a = monsterAlpha;
             ApplyChamsColor(monsterChamsHiddenMaterial, color);
+            ApplyChamsColor(monsterChamsFarMaterial, color);
 
             color = monsterChamsVisibleColor;
             color.a = monsterAlpha;
@@ -5950,17 +4973,11 @@ namespace RepoInsighware
             color = itemChamsHiddenColor;
             color.a = itemAlpha;
             ApplyChamsColor(itemChamsHiddenMaterial, color);
+            ApplyChamsColor(itemChamsFarMaterial, color);
 
             color = itemChamsVisibleColor;
             color.a = itemAlpha;
             ApplyChamsColor(itemChamsVisibleMaterial, color);
-
-            Color monsterOutlineHidden = MakeThinOutlineColor(monsterChamsHiddenColor, ChamsThinOutlineHiddenAlpha);
-            Color monsterOutlineVisible = MakeThinOutlineColor(monsterChamsVisibleColor, ChamsThinOutlineVisibleAlpha);
-            ApplyChamsColor(monsterChamsOutlineHiddenMaterial, monsterOutlineHidden);
-            ApplyChamsColor(monsterChamsOutlineVisibleMaterial, monsterOutlineVisible);
-            ApplyChamsColor(monsterChamsOutlineHiddenMirroredMaterial, monsterOutlineHidden);
-            ApplyChamsColor(monsterChamsOutlineVisibleMirroredMaterial, monsterOutlineVisible);
         }
 
         private void AttachWorldChamsToCamera(Camera camera)
@@ -6002,7 +5019,7 @@ namespace RepoInsighware
             float monsterRangeSqr = monsterRange * monsterRange;
             float itemRangeSqr = itemRange * itemRange;
 
-            if (monsterChams || monsterChamsThinOutline)
+            if (monsterChams)
             {
                 EnemyDirector director = EnemyDirector.instance;
                 if (director != null && director.enemiesSpawned != null)
@@ -6080,41 +5097,6 @@ namespace RepoInsighware
                     RestoreWorldChamsLodForce(target);
                 worldChamsLodTargets.Remove(stale);
             }
-
-            worldChamsOutlineSeen.Clear();
-            for (int i = 0; i < worldChamsTargets.Count; i++)
-            {
-                WorldChamsRenderTarget target = worldChamsTargets[i];
-                if (target.Kind == WorldChamsKind.Monster && target.Renderer != null)
-                    worldChamsOutlineSeen.Add(target.Renderer);
-            }
-            PruneChamsOutlineMeshes(worldChamsOutlineMeshes, worldChamsOutlineSeen, worldChamsOutlineStale);
-        }
-
-        // Kept for compatibility; the rebuild path no longer needs a separate geometry probe.
-        private bool HasWorldChamsGeometry(Transform root)
-        {
-            if (root == null)
-                return false;
-
-            worldChamsRendererScratch.Clear();
-            try
-            {
-                root.GetComponentsInChildren(true, worldChamsRendererScratch);
-                for (int i = 0; i < worldChamsRendererScratch.Count; i++)
-                {
-                    Renderer renderer = worldChamsRendererScratch[i];
-                    if (renderer != null && GetPlayerChamsSubMeshCount(renderer) > 0)
-                    {
-                        worldChamsRendererScratch.Clear();
-                        return true;
-                    }
-                }
-            }
-            catch { }
-
-            worldChamsRendererScratch.Clear();
-            return false;
         }
 
         // Returns true when the subtree contains any drawable geometry.
@@ -6123,18 +5105,16 @@ namespace RepoInsighware
             if (root == null)
                 return false;
 
-            worldChamsRendererScratch.Clear();
-            try { root.GetComponentsInChildren(true, worldChamsRendererScratch); }
-            catch { worldChamsRendererScratch.Clear(); return false; }
-
+            RootRenderers collected = GetRootRenderers(root);
+            Renderer[] renderers = collected.Renderers;
             Transform effectiveRoot = distanceRoot != null ? distanceRoot : root;
             int groupId = worldChamsGroupCounter++;
             int firstIndex = worldChamsTargets.Count;
             bool foundGeometry = false;
 
-            for (int i = 0; i < worldChamsRendererScratch.Count; i++)
+            for (int i = 0; i < renderers.Length; i++)
             {
-                Renderer renderer = worldChamsRendererScratch[i];
+                Renderer renderer = renderers[i];
                 if (renderer == null)
                     continue;
 
@@ -6164,13 +5144,18 @@ namespace RepoInsighware
             int endIndex = worldChamsTargets.Count;
             if (endIndex > firstIndex)
             {
-                Vector3 center = effectiveRoot.position;
-                float reach = 0f;
-                for (int j = firstIndex; j < endIndex; j++)
+                // Loot does not change its shape, so its size is measured only once.
+                float reach = kind == WorldChamsKind.Item ? collected.Reach : 0f;
+                if (reach <= 0f)
                 {
-                    Bounds b = worldChamsTargets[j].Renderer.bounds;
-                    float r = (b.center - center).magnitude + b.extents.magnitude;
-                    if (r > reach) reach = r;
+                    Vector3 center = effectiveRoot.position;
+                    for (int j = firstIndex; j < endIndex; j++)
+                    {
+                        Bounds b = worldChamsTargets[j].Renderer.bounds;
+                        float r = (b.center - center).magnitude + b.extents.magnitude;
+                        if (r > reach) reach = r;
+                    }
+                    collected.Reach = reach;
                 }
 
                 float radius = FinishChamsGroupRadius(reach);
@@ -6182,23 +5167,15 @@ namespace RepoInsighware
                 }
             }
 
-            worldChamsRendererScratch.Clear();
-            CollectWorldChamsLodGroups(root, effectiveRoot, kind);
+            CollectWorldChamsLodGroups(collected.LodGroups, effectiveRoot, kind);
             return foundGeometry;
         }
 
-        private void CollectWorldChamsLodGroups(Transform root, Transform distanceRoot, WorldChamsKind kind)
+        private void CollectWorldChamsLodGroups(LODGroup[] groups, Transform distanceRoot, WorldChamsKind kind)
         {
-            if (root == null)
-                return;
-
-            worldChamsLodScratch.Clear();
-            try { root.GetComponentsInChildren(true, worldChamsLodScratch); }
-            catch { worldChamsLodScratch.Clear(); return; }
-
-            for (int i = 0; i < worldChamsLodScratch.Count; i++)
+            for (int i = 0; i < groups.Length; i++)
             {
-                LODGroup group = worldChamsLodScratch[i];
+                LODGroup group = groups[i];
                 if (group == null || !worldChamsLodSeen.Add(group))
                     continue;
 
@@ -6278,7 +5255,6 @@ namespace RepoInsighware
                     });
                 }
             }
-            worldChamsLodScratch.Clear();
         }
 
         private void UpdateWorldChamsLodFallback(Camera camera)
@@ -6286,7 +5262,7 @@ namespace RepoInsighware
             if (camera == null || worldChamsLodTargets.Count == 0)
                 return;
 
-            Vector3 cameraPosition = camera.transform.position;
+            Vector3 cameraPosition = renderCameraPosition;
             float releaseDistanceSqr = WorldChamsLodReleaseDistance * WorldChamsLodReleaseDistance;
             foreach (WorldChamsLodTarget target in worldChamsLodTargets.Values)
             {
@@ -6301,7 +5277,7 @@ namespace RepoInsighware
                 }
 
                 bool enabled = target.Kind == WorldChamsKind.Monster
-                    ? (monsterChams || monsterChamsThinOutline)
+                    ? monsterChams
                     : itemChams;
                 Transform distanceRoot = target.DistanceRoot;
                 if (!enabled || !group.enabled || !group.gameObject.activeInHierarchy ||
@@ -6375,20 +5351,20 @@ namespace RepoInsighware
                 return;
 
             buffer.Clear();
-            Vector3 cameraPosition = camera.transform.position;
             EnsureChamsFrustum(camera);
+            Vector3 cameraPosition = camBasisPos;
 
             float monsterMax = Mathf.Clamp(monsterChamsMaxDistance, 100f, 3000f);
             float itemMax = Mathf.Clamp(itemChamsMaxDistance, 100f, 3000f);
             float monsterMaxSqr = monsterMax * monsterMax;
             float itemMaxSqr = itemMax * itemMax;
 
-            // Pass 1: existing fill Chams (monsters and valuables). The fill
-            // renderer/material path is unchanged; it is simply skipped when off.
             int lastGroup = -1;
             bool groupVisible = false;
+            bool groupFar = false;
             Material hiddenMaterial = null;
             Material visibleMaterial = null;
+            Material farMaterial = null;
             bool drawVisible = false;
             bool drawFill = false;
             int count = worldChamsTargets.Count;
@@ -6404,19 +5380,21 @@ namespace RepoInsighware
                     Transform distanceRoot = target.DistanceRoot;
                     drawFill = isMonster ? monsterChams : itemChams;
                     bool categoryActive = isMonster
-                        ? (monsterChams || monsterChamsThinOutline)
+                        ? monsterChams
                         : itemChams;
 
                     if (categoryActive && distanceRoot != null && distanceRoot.gameObject.activeInHierarchy)
                     {
                         hiddenMaterial = isMonster ? monsterChamsHiddenMaterial : itemChamsHiddenMaterial;
                         visibleMaterial = isMonster ? monsterChamsVisibleMaterial : itemChamsVisibleMaterial;
+                        farMaterial = isMonster ? monsterChamsFarMaterial : itemChamsFarMaterial;
                         drawVisible = isMonster ? monsterChamsShowVisible : itemChamsShowVisible;
 
                         Vector3 center = distanceRoot.position;
                         float distanceSqr = (center - cameraPosition).sqrMagnitude;
                         groupVisible = distanceSqr <= (isMonster ? monsterMaxSqr : itemMaxSqr) &&
                                        ChamsGroupInFrustum(center, target.Radius, distanceSqr);
+                        groupFar = groupVisible && IsBeyondMapLimit(center, target.Radius);
                     }
                 }
 
@@ -6428,128 +5406,20 @@ namespace RepoInsighware
                     continue;
 
                 int subMeshCount = Mathf.Min(target.SubMeshCount, GetPlayerChamsSubMeshCount(renderer));
+                if (groupFar && farMaterial != null)
+                {
+                    KeepChamsAnimated(renderer);
+                    for (int sub = 0; sub < subMeshCount; sub++)
+                        buffer.DrawRenderer(renderer, farMaterial, sub, 0);
+                    continue;
+                }
+
                 for (int sub = 0; sub < subMeshCount; sub++)
                 {
                     buffer.DrawRenderer(renderer, hiddenMaterial, sub, 0);
                     if (drawVisible)
                         buffer.DrawRenderer(renderer, visibleMaterial, sub, 0);
                 }
-            }
-
-            // Pass 2: true monster silhouette ribbons. The hidden material uses
-            // Greater depth, so only contour segments behind walls are drawn there;
-            // the visible material uses LEqual. No filled hull is submitted.
-            if (!monsterChamsThinOutline || monsterChamsOutlineHiddenMaterial == null ||
-                monsterChamsOutlineVisibleMaterial == null)
-                return;
-
-            int outlinePrepared = 0;
-            int outlinePrepareFailed = 0;
-            int outlineBoundsGroups = 0;
-            int outlineSubmitted = 0;
-            int outlineSegments = 0;
-            int outlineBoundsSegments = 0;
-            List<ChamsOutlineMeshCache> outlineFrame = worldChamsOutlineFrame;
-            outlineFrame.Clear();
-
-            int groupStart = 0;
-            while (groupStart < count)
-            {
-                int groupId = worldChamsTargets[groupStart].Group;
-                int groupEnd = groupStart + 1;
-                while (groupEnd < count && worldChamsTargets[groupEnd].Group == groupId)
-                    groupEnd++;
-                bool outlineGroupVisible = false;
-                WorldChamsRenderTarget groupTarget = worldChamsTargets[groupStart];
-                if (groupTarget.Kind == WorldChamsKind.Monster)
-                {
-                    Transform distanceRoot = groupTarget.DistanceRoot;
-                    if (distanceRoot != null && distanceRoot.gameObject.activeInHierarchy)
-                    {
-                        Vector3 center = distanceRoot.position;
-                        float distanceSqr = (center - cameraPosition).sqrMagnitude;
-
-                        outlineGroupVisible = distanceSqr <= monsterMaxSqr &&
-                                              ChamsGroupInFrustum(center, groupTarget.Radius, distanceSqr);
-                    }
-
-
-                    if (outlineGroupVisible)
-                    {
-                        chamsOutlineBoundsScratch.Clear();
-                        for (int i = groupStart; i < groupEnd; i++)
-                        {
-                            WorldChamsRenderTarget target = worldChamsTargets[i];
-                            if (target.Kind != WorldChamsKind.Monster)
-                                continue;
-
-                            Renderer renderer = target.Renderer;
-                            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
-                                continue;
-
-                            ChamsOutlineMeshCache cache;
-                            if (TryPrepareChamsOutlineMesh(worldChamsOutlineMeshes, renderer, out cache) &&
-                                BuildChamsSilhouetteRibbon(cache, renderer, camera))
-                            {
-                                outlinePrepared++;
-                                outlineSegments += cache.RibbonTriangles.Count / 6;
-                                outlineFrame.Add(cache);
-                            }
-                            else
-                            {
-                                outlinePrepareFailed++;
-                                AddChamsOutlineBounds(renderer, chamsOutlineBoundsScratch);
-                            }
-                        }
-
-                        if (chamsOutlineBoundsScratch.Count > 0)
-                        {
-                            ChamsOutlineMeshCache boundsCache = GetChamsBoundsOutlineCache(
-                                worldChamsBoundsOutlineMeshes, groupId);
-                            if (BuildChamsBoundsSilhouetteRibbon(boundsCache, chamsOutlineBoundsScratch, camera))
-                            {
-                                outlineBoundsGroups++;
-                                int segments = boundsCache.RibbonTriangles.Count / 6;
-                                outlineBoundsSegments += segments;
-                                outlineSegments += segments;
-                                outlineFrame.Add(boundsCache);
-                            }
-                        }
-                    }
-                }
-
-                groupStart = groupEnd;
-            }
-
-            // Hidden pass first, visible pass second to preserve depth ordering when
-            // several outlines overlap on screen.
-            for (int i = 0; i < outlineFrame.Count; i++)
-            {
-                Mesh ribbon = outlineFrame[i].RibbonMesh;
-                if (ribbon == null || ribbon.vertexCount == 0)
-                    continue;
-                buffer.DrawMesh(ribbon, Matrix4x4.identity, monsterChamsOutlineHiddenMaterial, 0, 0);
-                outlineSubmitted++;
-            }
-            for (int i = 0; i < outlineFrame.Count; i++)
-            {
-                Mesh ribbon = outlineFrame[i].RibbonMesh;
-                if (ribbon == null || ribbon.vertexCount == 0)
-                    continue;
-                buffer.DrawMesh(ribbon, Matrix4x4.identity, monsterChamsOutlineVisibleMaterial, 0, 0);
-                outlineSubmitted++;
-            }
-
-            if (Time.unscaledTime >= worldOutlineDiagnosticTimer)
-            {
-                worldOutlineDiagnosticTimer = Time.unscaledTime + 3f;
-                UnityEngine.Debug.Log("[ThinOutline] Monsters: targets=" + count +
-                    ", prepared=" + outlinePrepared + ", prepareFailed=" + outlinePrepareFailed +
-                    ", silhouetteSegments=" + outlineSegments + ", drawCommands=" + outlineSubmitted +
-                    ", boundsFallbackGroups=" + outlineBoundsGroups +
-                    ", boundsFallbackSegments=" + outlineBoundsSegments +
-                    ", range=" + Mathf.Clamp(monsterChamsMaxDistance, 100f, 3000f).ToString("0") + "m" +
-                    ", mode=visible+through-walls-silhouette");
             }
         }
 
@@ -6589,48 +5459,28 @@ namespace RepoInsighware
                 catch { }
                 itemChamsVisibleMaterial = null;
             }
-            if (monsterChamsOutlineHiddenMaterial != null)
+            if (monsterChamsFarMaterial != null)
             {
-                try { UnityEngine.Object.Destroy(monsterChamsOutlineHiddenMaterial); }
+                try { UnityEngine.Object.Destroy(monsterChamsFarMaterial); }
                 catch { }
-                monsterChamsOutlineHiddenMaterial = null;
+                monsterChamsFarMaterial = null;
             }
-            if (monsterChamsOutlineVisibleMaterial != null)
+            if (itemChamsFarMaterial != null)
             {
-                try { UnityEngine.Object.Destroy(monsterChamsOutlineVisibleMaterial); }
+                try { UnityEngine.Object.Destroy(itemChamsFarMaterial); }
                 catch { }
-                monsterChamsOutlineVisibleMaterial = null;
+                itemChamsFarMaterial = null;
             }
-            if (monsterChamsOutlineHiddenMirroredMaterial != null)
-            {
-                try { UnityEngine.Object.Destroy(monsterChamsOutlineHiddenMirroredMaterial); }
-                catch { }
-                monsterChamsOutlineHiddenMirroredMaterial = null;
-            }
-            if (monsterChamsOutlineVisibleMirroredMaterial != null)
-            {
-                try { UnityEngine.Object.Destroy(monsterChamsOutlineVisibleMirroredMaterial); }
-                catch { }
-                monsterChamsOutlineVisibleMirroredMaterial = null;
-            }
-            ReleaseChamsOutlineMeshes(worldChamsOutlineMeshes);
-            ReleaseChamsBoundsOutlineCaches(worldChamsBoundsOutlineMeshes);
-            worldChamsOutlineFrame.Clear();
-            worldChamsOutlineSeen.Clear();
-            worldChamsOutlineStale.Clear();
 
             chamsAppliedColors.Clear();
             worldChamsTargets.Clear();
-            worldChamsRendererScratch.Clear();
             worldChamsRendererSet.Clear();
-            worldChamsLodScratch.Clear();
             worldChamsLodSeen.Clear();
             worldChamsLodTargets.Clear();
             worldChamsLodStale.Clear();
             worldChamsRefreshTimer = 0f;
             worldChamsRetryTimer = 0f;
             worldChamsLastMonsterEnabled = false;
-            worldChamsLastMonsterOutlineEnabled = false;
             worldChamsLastItemEnabled = false;
             worldChamsShaderMissingReported = false;
             worldChamsRuntimeErrorReported = false;
@@ -6651,142 +5501,187 @@ namespace RepoInsighware
         private static readonly Color playerBoxDeadEdge =
             new Color(0.56f, 0.61f, 0.66f, 0.09f);
 
-        // Renderer lists are re-resolved twice a second per player; the bounds
-        // themselves are read live every frame so the box tracks animation and
-        // movement instead of lagging behind the character.
-        private readonly Dictionary<int, Renderer[]> playerEspRendererCache =
-            new Dictionary<int, Renderer[]>(8);
-        private readonly Dictionary<int, float> playerEspRendererRefreshAt =
-            new Dictionary<int, float>(8);
-        private const float PlayerEspRendererRefreshInterval = 0.5f;
-
-        private Renderer[] GetPlayerEspRenderers(PlayerAvatar player)
+        // The box describes the size of the character, not its pose: following the live bounds
+        // made it pulse with every step, arm swing and head turn. The size is measured a few
+        // times per second, ignores small changes and is eased to the new value; the position
+        // follows the body every frame.
+        private sealed class PlayerEspShape
         {
-            int key = player.GetInstanceID();
-            float now = Time.unscaledTime;
-            float refreshAt;
-            Renderer[] renderers;
+            public float Half = 0.4f;
+            public float Bottom;
+            public float Top = 1.8f;
+            public float TargetHalf = 0.4f;
+            public float TargetBottom;
+            public float TargetTop = 1.8f;
+            public float NextMeasure;
+            public bool Measured;
+            public int SeenFrame = -100;
 
-            if (playerEspRendererRefreshAt.TryGetValue(key, out refreshAt) &&
-                now < refreshAt &&
-                playerEspRendererCache.TryGetValue(key, out renderers))
-                return renderers;
-
-            if (playerEspRendererCache.Count > 16)
-            {
-                // Drops renderers of players who left the lobby.
-                playerEspRendererCache.Clear();
-                playerEspRendererRefreshAt.Clear();
-            }
-
-            try
-            {
-                renderers = player.GetComponentsInChildren<Renderer>(true);
-            }
-            catch
-            {
-                renderers = null;
-            }
-
-            if (renderers == null)
-                return null;
-
-            playerEspRendererCache[key] = renderers;
-            playerEspRendererRefreshAt[key] = now + PlayerEspRendererRefreshInterval;
-            return renderers;
+            // Shown size in whole pixels.
+            public float Width;
+            public float Height;
         }
 
-        private bool TryGetPlayerEspBounds(PlayerAvatar player, out Bounds bounds)
+        private readonly Dictionary<int, PlayerEspShape> playerEspShapes = new Dictionary<int, PlayerEspShape>(16);
+
+        private const float PlayerEspMeasureInterval = 0.2f;
+        private const float PlayerEspShapeDeadZone = 0.12f;     // metres
+        private const float PlayerEspWidthDeadZone = 0.2f;      // turning changes it slightly
+        private const float PlayerEspShapeRate = 9f;
+
+        // The rendered body. The visuals can live outside the PlayerAvatar hierarchy, and the
+        // game moves them more smoothly than the avatar itself.
+        private static Transform GetPlayerEspBody(PlayerAvatar player)
         {
-            bounds = default(Bounds);
+            Transform avatar = ResolvePlayerTransform(player);
+            PlayerAvatarVisuals visuals = player.playerAvatarVisuals;
+            if (visuals == null || !visuals.gameObject.activeInHierarchy)
+                return avatar;
 
-            Renderer[] renderers = GetPlayerEspRenderers(player);
-            if (renderers == null)
-                return false;
+            // Parked visuals (loading, revive) say nothing about where the player is.
+            Transform body = visuals.transform;
+            return avatar == null || (body.position - avatar.position).sqrMagnitude < 9f ? body : avatar;
+        }
 
+        private PlayerEspShape GetPlayerEspShape(PlayerAvatar player, Transform body, Vector3 position)
+        {
+            int id = player.GetInstanceID();
+            PlayerEspShape shape;
+            if (!playerEspShapes.TryGetValue(id, out shape))
+            {
+                if (playerEspShapes.Count > 64)
+                    playerEspShapes.Clear();
+                shape = new PlayerEspShape();
+                playerEspShapes[id] = shape;
+            }
+
+            float now = Time.unscaledTime;
+            if (now >= shape.NextMeasure)
+            {
+                shape.NextMeasure = now + PlayerEspMeasureInterval;
+                MeasurePlayerEspShape(body, position, shape);
+            }
+
+            // Seen for the first time (or again after a break): no easing from an old size.
+            int frame = Time.frameCount;
+            if (frame - shape.SeenFrame > 2)
+            {
+                shape.Half = shape.TargetHalf;
+                shape.Bottom = shape.TargetBottom;
+                shape.Top = shape.TargetTop;
+                shape.Width = 0f;
+                shape.Height = 0f;
+            }
+            else
+            {
+                shape.Half = EspEase(shape.Half, shape.TargetHalf, PlayerEspShapeRate);
+                shape.Bottom = EspEase(shape.Bottom, shape.TargetBottom, PlayerEspShapeRate);
+                shape.Top = EspEase(shape.Top, shape.TargetTop, PlayerEspShapeRate);
+            }
+            shape.SeenFrame = frame;
+            return shape;
+        }
+
+        private void MeasurePlayerEspShape(Transform body, Vector3 position, PlayerEspShape shape)
+        {
+            Renderer[] renderers = GetRootRenderers(body).Renderers;
+            Bounds bounds = default(Bounds);
             bool has = false;
+
             for (int i = 0; i < renderers.Length; i++)
             {
                 Renderer renderer = renderers[i];
-                if (renderer == null || !renderer.enabled ||
-                    !renderer.gameObject.activeInHierarchy)
+
+                // Particles, trails, beams and shadow proxies do not describe the character.
+                if (!(renderer is SkinnedMeshRenderer) && !(renderer is MeshRenderer))
+                    continue;
+                if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy ||
+                    renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
                     continue;
 
-                // Particles, trails and beams would blow the silhouette up; only
-                // mesh-like renderers describe the character.
-                if (renderer is ParticleSystemRenderer ||
-                    renderer is TrailRenderer ||
-                    renderer is LineRenderer)
-                    continue;
+                Bounds part = renderer.bounds;
+                if ((part.center - position).sqrMagnitude > 9f)
+                    continue;       // held tool effects, parked parts
 
-                if (!has)
-                {
-                    bounds = renderer.bounds;
-                    has = true;
-                }
+                if (has)
+                    bounds.Encapsulate(part);
                 else
-                {
-                    bounds.Encapsulate(renderer.bounds);
-                }
+                    bounds = part;
+                has = true;
             }
 
-            return has;
+            float half = 0.4f, bottom = 0f, top = 1.8f;
+            if (has)
+            {
+                // The average of both sides depends little on where the character is facing.
+                half = Mathf.Clamp((bounds.extents.x + bounds.extents.z) * 0.5f, 0.25f, 0.9f);
+                bottom = Mathf.Clamp(bounds.min.y - position.y, -1.2f, 0.5f);
+                top = Mathf.Clamp(bounds.max.y - position.y, bottom + 0.4f, 2.6f);
+            }
+            else if (shape.Measured)
+            {
+                return;
+            }
+
+            if (!shape.Measured || Mathf.Abs(half - shape.TargetHalf) > PlayerEspWidthDeadZone)
+                shape.TargetHalf = half;
+            if (!shape.Measured || Mathf.Abs(bottom - shape.TargetBottom) > PlayerEspShapeDeadZone)
+                shape.TargetBottom = bottom;
+            if (!shape.Measured || Mathf.Abs(top - shape.TargetTop) > PlayerEspShapeDeadZone)
+                shape.TargetTop = top;
+            shape.Measured = true;
         }
 
-        // Projects the eight bounds corners and takes the screen-space extremes,
-        // which stays correct under any FOV or camera angle.
+        // Projects the box corners and takes the screen-space extremes, which stays correct
+        // under any FOV or camera angle. The size and the centre are kept in whole pixels
+        // separately, so a moving box slides as one piece instead of breathing.
         private bool TryGetPlayerEspBoxRect(
             Camera cam,
             PlayerAvatar player,
-            Transform anchor,
+            PlayerEspShape shape,
+            Vector3 position,
             out Rect rect)
         {
             rect = default(Rect);
 
-            Bounds bounds;
-            if (!TryGetPlayerEspBounds(player, out bounds))
-            {
-                // Fallback silhouette when the avatar exposes no mesh renderer:
-                // a neutral, capsule-sized estimate anchored at the feet.
-                Vector3 center = anchor.position + Vector3.up * 0.9f;
-                bounds = new Bounds(center, new Vector3(0.8f, 1.8f, 0.8f));
-            }
-
-            Vector3 min = bounds.min;
-            Vector3 max = bounds.max;
-
             float xMin = float.MaxValue, xMax = float.MinValue;
             float yMin = float.MaxValue, yMax = float.MinValue;
-            bool any = false;
 
             for (int i = 0; i < 8; i++)
             {
-                Vector3 corner = new Vector3(
-                    (i & 1) == 0 ? min.x : max.x,
-                    (i & 2) == 0 ? min.y : max.y,
-                    (i & 4) == 0 ? min.z : max.z);
+                Vector3 corner = position + new Vector3(
+                    (i & 1) == 0 ? -shape.Half : shape.Half,
+                    (i & 2) == 0 ? shape.Bottom : shape.Top,
+                    (i & 4) == 0 ? -shape.Half : shape.Half);
 
+                // A corner behind the camera would turn the box inside out.
                 Vector3 viewport = EspWorldToViewport(cam, corner);
-                if (viewport.z <= 0f)
-                    continue;
+                if (viewport.z <= 0.05f)
+                    return false;
 
-                float sx = viewport.x * Screen.width;
-                float sy = (1f - viewport.y) * Screen.height;
-
-                if (sx < xMin) xMin = sx;
-                if (sx > xMax) xMax = sx;
-                if (sy < yMin) yMin = sy;
-                if (sy > yMax) yMax = sy;
-                any = true;
+                Vector2 screen = EspViewportToScreen(viewport);
+                if (screen.x < xMin) xMin = screen.x;
+                if (screen.x > xMax) xMax = screen.x;
+                if (screen.y < yMin) yMin = screen.y;
+                if (screen.y > yMax) yMax = screen.y;
             }
 
-            if (!any)
+            if (xMax < 0f || yMax < 0f || xMin > Screen.width || yMin > Screen.height)
                 return false;
 
-            rect = Rect.MinMaxRect(xMin, yMin, xMax, yMax);
+            shape.Width = SnapPixel(xMax - xMin, shape.Width);
+            shape.Height = SnapPixel(yMax - yMin, shape.Height);
 
             // Ignore degenerate projections (corner-on view, extreme angles).
-            return rect.width >= 4f && rect.height >= 4f;
+            if (shape.Width < 4f || shape.Height < 4f)
+                return false;
+
+            int meters;
+            Vector2 topLeft = SnapEsp(player.GetInstanceID(), EspKindPlayerBox,
+                new Vector2((xMin + xMax - shape.Width) * 0.5f, (yMin + yMax - shape.Height) * 0.5f),
+                0f, out meters);
+            rect = new Rect(topLeft.x, topLeft.y, shape.Width, shape.Height);
+            return true;
         }
 
         // A single 1px stroke. The colour keeps the caller's GUI.color alpha so
@@ -6795,11 +5690,9 @@ namespace RepoInsighware
         {
             Color previous = GUI.color;
             GUI.color = new Color(color.r, color.g, color.b, color.a * previous.a);
-            GUI.DrawTexture(
-                new Rect(x, y, width, height),
-                Texture2D.whiteTexture,
-                ScaleMode.StretchToFill,
-                true);
+            int parts = EspMask.Split(new Rect(x, y, width, height));
+            for (int i = 0; i < parts; i++)
+                GUI.DrawTexture(EspMask.Part(i), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
             GUI.color = previous;
         }
 
@@ -6871,9 +5764,8 @@ namespace RepoInsighware
 
             bool drawLabel = espPlayerShowName || espPlayerShowDistance;
             bool drawBox = espPlayerShowBox;
-            GUIStyle labelStyle = espLabelStyle != null ? espLabelStyle : GUI.skin.label;
-
             Color previousColor = GUI.color;
+            SyncEspFontSize(EspLabelFontSize);
 
             for (int i = 0; i < playerEntries.Count; i++)
             {
@@ -6881,22 +5773,20 @@ namespace RepoInsighware
                 if (player == null || player == local || !player.gameObject.activeInHierarchy)
                     continue;
 
-                Transform anchor = player.playerTransform != null
-                    ? player.playerTransform
-                    : player.transform;
-
-                if (anchor == null)
+                Transform body = GetPlayerEspBody(player);
+                if (body == null)
                     continue;
 
+                int id = player.GetInstanceID();
                 bool isDead = IsPlayerDeadSet(player);
+                Vector3 position = FollowEsp(id, body.position);
+                PlayerEspShape shape = GetPlayerEspShape(player, body, position);
 
                 // The box is optional and independent from the two label lines.
-                bool hasBox = false;
                 Rect boxRect = default(Rect);
-                if (drawBox)
-                    hasBox = TryGetPlayerEspBoxRect(cam, player, anchor, out boxRect);
+                bool hasBox = drawBox && TryGetPlayerEspBoxRect(cam, player, shape, position, out boxRect);
 
-                Vector3 world = anchor.position + Vector3.up * 1.75f;
+                Vector3 world = position + Vector3.up * shape.Top;
                 Vector3 viewport = EspWorldToViewport(cam, world);
 
                 if (!hasBox &&
@@ -6904,8 +5794,15 @@ namespace RepoInsighware
                      viewport.y < 0f || viewport.y > 1f))
                     continue;
 
-                float distance = Vector3.Distance(playerPosition, world);
-                string label = drawLabel ? GetPlayerEspLabel(player, distance) : null;
+                float distance = Vector3.Distance(playerPosition, position);
+                int meters;
+                Vector2 labelPos = SnapEsp(id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
+
+                // With a box the label rides just above it; otherwise it stays over the head.
+                if (hasBox)
+                    labelPos = new Vector2(Mathf.Floor(boxRect.center.x), boxRect.yMin - 2f);
+
+                string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
 
                 if (string.IsNullOrEmpty(label) && !hasBox)
                     continue;
@@ -6926,15 +5823,7 @@ namespace RepoInsighware
                 if (string.IsNullOrEmpty(label))
                     continue;
 
-                // With a box the label rides just above it; otherwise it keeps
-                // the classic head anchor.
-                Vector2 labelPos = hasBox
-                    ? new Vector2(boxRect.center.x, boxRect.yMin - 2f)
-                    : new Vector2(
-                        viewport.x * Screen.width,
-                        (1f - viewport.y) * Screen.height);
-
-                DrawEspTextAtScreen(labelPos, label, labelColor, labelStyle);
+                ESPStyle.DrawStyled(labelPos, label, labelColor);
             }
 
             GUI.color = previousColor;
@@ -7011,7 +5900,7 @@ namespace RepoInsighware
 
                 float distance = Vector3.Distance(playerPosition, world);
 
-                DrawEspWorldIcon(EspWorldIcons.Collector, viewport, distance);
+                DrawEspWorldIcon(EspWorldIcons.Collector, viewport, distance, point.GetInstanceID());
             }
         }
 
@@ -7037,7 +5926,7 @@ namespace RepoInsighware
                 ? Vector3.Distance(localPlayer.transform.position, world)
                 : 0f;
 
-            DrawEspWorldIcon(EspWorldIcons.Truck, viewport, distance);
+            DrawEspWorldIcon(EspWorldIcons.Truck, viewport, distance, truck.GetInstanceID());
         }
 
         private void DrawCosmeticBoxEspOverlay()
@@ -7063,32 +5952,34 @@ namespace RepoInsighware
                 if (obj == null)
                     continue;
 
-                Vector3 viewport = EspWorldToViewport(cam, obj.transform.position + Vector3.up * 0.8f);
+                int id = obj.GetInstanceID();
+                Vector3 position = FollowEsp(id, obj.transform.position);
+                Vector3 viewport = EspWorldToViewport(cam, position + Vector3.up * 0.8f);
                 if (viewport.z <= 0f)
                     continue;
 
-                float distance = Vector3.Distance(origin, obj.transform.position);
-                DrawEspWorldIcon(EspWorldIcons.Cosmetic, viewport, distance);
+                DrawEspWorldIcon(EspWorldIcons.Cosmetic, viewport, Vector3.Distance(origin, position), id);
             }
         }
 
         // Draws a world-marker icon centred on its anchor with a distance badge below.
         // The icon stays compact (38px close, 22px far) to avoid competing with gameplay.
-        private static void DrawEspWorldIcon(Texture2D icon, Vector3 viewport, float distance)
+        // Returns the pixel the icon is centred on.
+        private Vector2 DrawEspWorldIcon(Texture2D icon, Vector3 viewport, float distance, int id)
         {
+            int meters;
+            Vector2 screenPos = SnapEsp(id, EspKindIcon, EspViewportToScreen(viewport), distance, out meters);
             if (icon == null)
-                return;
+                return screenPos;
 
-            float size = Mathf.Clamp(38f - distance * 0.12f, 22f, 38f);
-            Vector2 screenPos = new Vector2(
-                viewport.x * Screen.width,
-                (1f - viewport.y) * Screen.height
-            );
+            // Even sizes keep both edges of the icon on whole pixels.
+            float size = Mathf.Round(Mathf.Clamp(38f - meters * 0.12f, 22f, 38f) * 0.5f) * 2f;
 
             Color previousGuiColor = GUI.color;
             GUI.color = ApplyEspDistanceFade(Color.white, distance);
-            EspWorldIcons.DrawMarker(icon, screenPos, size, distance);
+            EspWorldIcons.DrawMarker(icon, screenPos, size, meters);
             GUI.color = previousGuiColor;
+            return screenPos;
         }
 
         // ESPStyle renders every ESP label; this applies the size of the label kind being
@@ -7098,47 +5989,6 @@ namespace RepoInsighware
         {
             if (size > 0 && ESPStyle.FontSize != size)
                 ESPStyle.SetFontSize(size);
-        }
-
-        private void DrawEspTextAtViewport(
-            Vector3 viewport,
-            string text,
-            Color color,
-            GUIStyle style)
-        {
-            if (string.IsNullOrEmpty(text))
-                return;
-
-            color = ApplyEspDistanceFade(color, viewport.z);
-
-            DrawEspTextAtScreen(
-                new Vector2(
-                    viewport.x * Screen.width,
-                    (1f - viewport.y) * Screen.height
-                ),
-                text,
-                color,
-                style
-            );
-        }
-
-        // Screen-space variant used by overlays that already resolved a pixel
-        // position (e.g. the player box rides on top of its bracket rectangle).
-        private void DrawEspTextAtScreen(
-            Vector2 screenPos,
-            string text,
-            Color color,
-            GUIStyle style)
-        {
-            if (string.IsNullOrEmpty(text))
-                return;
-
-            SyncEspFontSize(style != null ? style.fontSize : 0);
-            ESPStyle.DrawStyled(
-                screenPos,
-                text,
-                color
-            );
         }
 
         // ============================================================
@@ -7342,7 +6192,7 @@ namespace RepoInsighware
             if (!EspShouldDraw())
                 return;
 
-            Camera cam = GetCachedMainCamera();
+            Camera cam = GetEspCamera();
             if (cam == null || !cam.isActiveAndEnabled || espLabelStyle == null)
                 return;
 
@@ -7358,6 +6208,7 @@ namespace RepoInsighware
                 : cam.transform.position;
 
             Color previousColor = GUI.color;
+            SyncEspFontSize(EspLabelFontSize);
 
             for (int i = 0; i < director.enemiesSpawned.Count; i++)
             {
@@ -7370,8 +6221,9 @@ namespace RepoInsighware
                 if (enemy == null || enemy.CenterTransform == null)
                     continue;
 
+                int id = parent.GetInstanceID();
                 Vector3 anchorWorld =
-                    enemy.CenterTransform.position + Vector3.up * EspLabelHeightOffset;
+                    FollowEsp(id, enemy.CenterTransform.position) + Vector3.up * EspLabelHeightOffset;
 
                 float distance = Vector3.Distance(playerPosition, anchorWorld);
                 if (distance > espMaxDistance)
@@ -7388,17 +6240,12 @@ namespace RepoInsighware
                 if (!espShowName && !espShowDistance)
                     continue;
 
-                string label = GetMonsterEspLabel(parent.GetInstanceID(), name, distance);
+                int meters;
+                Vector2 screenPos = SnapEsp(id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
 
-                Vector2 screenPos = new Vector2(
-                    viewport.x * Screen.width,
-                    (1f - viewport.y) * Screen.height
-                );
-
-                SyncEspFontSize(EspLabelFontSize);
                 ESPStyle.DrawStyled(
                     screenPos,
-                    label,
+                    GetMonsterEspLabel(id, name, meters),
                     // Muted rose rather than a saturated red: readable at a
                     // glance without burning the eyes during long sessions.
                     ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance)
@@ -7542,16 +6389,15 @@ namespace RepoInsighware
         // ============================================================
 
         // ---- Item ESP caches ---------------------------------------------------------
-        // RefreshItemEspTargets runs twice a second over every physics object in the level
-        // and used to call GetComponent / GetComponentsInChildren several times per object.
-        // The components of each root are now looked up once (cache purged every 20 s).
+        // RefreshItemEspTargets runs twice a second, but it only walks the list of known
+        // objects (SceneObjects.cs) and picks those in range. The components of each object
+        // are looked up once, its labels and measurements live as long as the object does.
         private sealed class ItemEspRootCache
         {
             public PhysGrabObject Phys;
             public ValuableObject Valuable;
             public ItemAttributes Attributes;
             public Rigidbody Body;
-            public Renderer[] Renderers;
         }
 
         private sealed class ItemLabelCache
@@ -7562,20 +6408,38 @@ namespace RepoInsighware
             public string Text;
             public float RawValue;
             public float ValueReadAt;
-            public float OffsetY;
-            public float OffsetValidUntil;
-            // Visualizer ground ring: base offset below the live centre and the
-            // world-space ring radius, refreshed alongside the label offset.
-            public float BaseOffsetY;
-            public float RingRadiusWorld = 0.55f;
-            public bool BaseValid;
+
+            // Centre of the object in the current frame.
+            public int CenterFrame = -1;
+            public Vector3 Center;
+            public readonly EspFollowState Follow = new EspFollowState();
+
+            // Measured from the renderers only when the object was turned, or once a second.
+            public float NextMeasure;
+            public bool Measured;
+            public Quaternion MeasuredRotation;
+            public float OffsetTarget = 0.35f;              // label height above the centre
+            public Vector3 RingOffsetTarget = new Vector3(0f, -0.25f, 0f);
+            public float RingRadiusTarget = 0.55f;
+
+            // What is shown: eased towards the measured values.
+            public float OffsetY = 0.35f;
+            public Vector3 RingOffset = new Vector3(0f, -0.25f, 0f);
+            public float RingRadius = 0.55f;
         }
+
+        private const float ItemEspMeasureInterval = 0.25f;
+        private const float ItemEspRemeasureInterval = 1f;
+        private const float ItemEspTurnedAngle = 4f;
+        private const float ItemEspEaseRate = 12f;
+        private const float ItemEspPruneInterval = 10f;
 
         private readonly Dictionary<int, ItemEspRootCache> itemEspRootCache =
             new Dictionary<int, ItemEspRootCache>(128);
         private readonly Dictionary<ItemEspTarget, ItemLabelCache> itemLabelCache =
             new Dictionary<ItemEspTarget, ItemLabelCache>(64);
-        private float itemEspRootCachePurge;
+        private float itemEspNextPrune;
+        private readonly List<int> itemEspDeadRoots = new List<int>();
         private readonly Dictionary<int, ItemEspTarget> itemEspTargetPool =
             new Dictionary<int, ItemEspTarget>(128);
         private static readonly Comparison<ItemEspTarget> itemEspDistanceComparison =
@@ -7587,41 +6451,46 @@ namespace RepoInsighware
         // within ItemEspMergeRadius of each other (loot piles in a cart or in the
         // extraction receiver), their labels collapse into a single label that
         // shows how many items are in the pile and their summed value.
+        //
+        // The piles are kept between refreshes. A pile accepts items within MergeRadius and
+        // lets them go only past LeaveRadius, so nothing flips while standing on the edge.
         private const int ItemEspMergeThreshold = 3;
         private const float ItemEspMergeRadius = 1.5f;
+        private const float ItemEspLeaveRadius = 2f;
 
         private sealed class ItemEspCluster
         {
             public readonly List<ItemEspTarget> Members = new List<ItemEspTarget>(16);
+            public int Id;
             public Vector3 Center;
+            public bool Merged;
+            public float Distance;
+
+            // When items join or leave, the label glides to the new centre.
+            public Vector3 Shown;
+            public Vector3 Shift;
+            public int ShownFrame = -100;
+            public int ShownCount;
+
             public string CachedText;
             public int CachedFlags = -1;
             public int CachedCount;
             public int CachedValue;
             public int CachedDistance;
-
-            public void Reset()
-            {
-                Members.Clear();
-                Center = Vector3.zero;
-                CachedText = null;
-                CachedFlags = -1;
-                CachedCount = 0;
-                CachedValue = 0;
-                CachedDistance = 0;
-            }
         }
 
-        private readonly List<ItemEspCluster> itemEspClusters = new List<ItemEspCluster>(16);
-        private int itemEspClusterCount;
+        private readonly List<ItemEspCluster> itemEspClusters = new List<ItemEspCluster>(32);
+        private static readonly Comparison<ItemEspCluster> itemEspClusterComparison =
+            (a, b) => a.Distance.CompareTo(b.Distance);
+        private int itemEspClusterNextId;
+        private int itemEspRefreshStamp;
+        private bool itemEspRegroup;
 
         private static ItemEspRootCache BuildItemEspRootCache(GameObject root)
         {
             ItemEspRootCache cache = new ItemEspRootCache();
 
             cache.Phys = root.GetComponent<PhysGrabObject>();
-            if (cache.Phys == null)
-                cache.Phys = root.GetComponentInChildren<PhysGrabObject>(true);
 
             cache.Valuable = root.GetComponent<ValuableObject>();
             if (cache.Valuable == null)
@@ -7631,13 +6500,42 @@ namespace RepoInsighware
             if (cache.Attributes == null)
                 cache.Attributes = root.GetComponentInChildren<ItemAttributes>(true);
 
-            cache.Renderers = root.GetComponentsInChildren<Renderer>(true);
-
             cache.Body = root.GetComponent<Rigidbody>();
             if (cache.Body == null)
                 cache.Body = root.GetComponentInChildren<Rigidbody>(true);
 
             return cache;
+        }
+
+        private void ClearItemEspCaches()
+        {
+            itemEspTargets.Clear();
+            itemEspClusters.Clear();
+            itemEspRootCache.Clear();
+            itemEspTargetPool.Clear();
+            itemLabelCache.Clear();
+        }
+
+        // Forgets objects that no longer exist.
+        private void PruneItemEspCaches()
+        {
+            itemEspDeadRoots.Clear();
+            foreach (KeyValuePair<int, ItemEspRootCache> pair in itemEspRootCache)
+                if (pair.Value.Phys == null)
+                    itemEspDeadRoots.Add(pair.Key);
+
+            for (int i = 0; i < itemEspDeadRoots.Count; i++)
+            {
+                int id = itemEspDeadRoots[i];
+                itemEspRootCache.Remove(id);
+
+                ItemEspTarget target;
+                if (itemEspTargetPool.TryGetValue(id, out target))
+                {
+                    itemEspTargetPool.Remove(id);
+                    itemLabelCache.Remove(target);
+                }
+            }
         }
 
         private ItemLabelCache GetItemLabelCache(ItemEspTarget target)
@@ -7655,39 +6553,31 @@ namespace RepoInsighware
         private void RefreshItemEspTargets()
         {
             itemEspTargets.Clear();
+            itemEspRefreshStamp++;
+            itemEspRegroup = true;
 
-            float cacheNow = Time.unscaledTime;
-            if (cacheNow >= itemEspRootCachePurge)
+            float now = Time.unscaledTime;
+            if (now >= itemEspNextPrune)
             {
-                itemEspRootCachePurge = cacheNow + 20f;
-                itemEspRootCache.Clear();
-                // Bounds the pools; label strings are rebuilt lazily afterwards.
-                itemEspTargetPool.Clear();
-                itemLabelCache.Clear();
+                itemEspNextPrune = now + ItemEspPruneInterval;
+                PruneItemEspCaches();
             }
 
-            GameObject[] taggedItems;
-            try
-            {
-                taggedItems = GameObject.FindGameObjectsWithTag("Phys Grab Object");
-            }
-            catch
-            {
-                return;
-            }
-
-            if (taggedItems == null || taggedItems.Length == 0)
-                return;
+            List<PhysGrabObject> objects = sceneGrabObjects.Get();
 
             PlayerAvatar avatar = PlayerAvatar.instance;
             Vector3 playerPosition = avatar != null
                 ? avatar.transform.position
                 : (Camera.main != null ? Camera.main.transform.position : Vector3.zero);
 
-            for (int i = 0; i < taggedItems.Length; i++)
+            for (int i = 0; i < objects.Count; i++)
             {
-                GameObject root = taggedItems[i];
-                if (root == null || !root.activeInHierarchy)
+                PhysGrabObject phys = objects[i];
+                if (phys == null)
+                    continue;
+
+                GameObject root = phys.gameObject;
+                if (!root.activeInHierarchy)
                     continue;
 
                 int rootId = root.GetInstanceID();
@@ -7698,8 +6588,7 @@ namespace RepoInsighware
                     itemEspRootCache[rootId] = rootCache;
                 }
 
-                PhysGrabObject phys = rootCache.Phys;
-                if (phys != null && phys.grabbed)
+                if (phys.grabbed)
                     continue;
 
                 ValuableObject valuable = rootCache.Valuable;
@@ -7730,31 +6619,31 @@ namespace RepoInsighware
                 if (distance > maxTargetDistance)
                     continue;
 
-                Renderer[] renderers = rootCache.Renderers;
                 Rigidbody body = rootCache.Body;
-
-                Transform anchor = body != null
-                    ? body.transform
-                    : (phys != null ? phys.transform : root.transform);
+                Transform anchor = body != null ? body.transform : root.transform;
 
                 // Targets are pooled per root: no new object, no reflection-based name lookup
                 // and no discarded label cache on every 0.5 s refresh.
                 ItemEspTarget target;
-                if (!itemEspTargetPool.TryGetValue(rootId, out target) || target == null)
+                if (!itemEspTargetPool.TryGetValue(rootId, out target))
                 {
-                    target = new ItemEspTarget();
-                    target.Name = GetItemDisplayName(root, attributes);
+                    target = new ItemEspTarget { NameFinalAt = now + 3f };
                     itemEspTargetPool[rootId] = target;
                 }
+
+                // The game fills in the name of a new item a moment after creating it.
+                if (target.Name == null || now < target.NameFinalAt)
+                    target.Name = GetItemDisplayName(root, attributes);
 
                 target.Root = root;
                 target.Anchor = anchor;
                 target.Body = body;
-                target.Renderers = renderers;
+                target.Renderers = GetRootRenderers(root.transform).Renderers;
                 target.Valuable = valuable;
                 target.Attributes = attributes;
                 target.Value = GetItemDisplayValue(valuable, attributes);
                 target.Distance = distance;
+                target.Stamp = itemEspRefreshStamp;
 
                 itemEspTargets.Add(target);
             }
@@ -7767,7 +6656,7 @@ namespace RepoInsighware
             if (!EspShouldDraw())
                 return;
 
-            Camera cam = GetCachedMainCamera();
+            Camera cam = GetEspCamera();
             if (cam == null || !cam.isActiveAndEnabled || espItemLabelStyle == null)
                 return;
 
@@ -7776,133 +6665,271 @@ namespace RepoInsighware
                 ? avatar.transform.position
                 : cam.transform.position;
 
-            // Group nearby items first. Piles of loot (items dropped into a cart
-            // or into the extraction receiver) collapse into one merged label.
-            float now = Time.unscaledTime;
-            float mergeRadiusSq = ItemEspMergeRadius * ItemEspMergeRadius;
-            itemEspClusterCount = 0;
-
-            for (int i = 0; i < itemEspTargets.Count; i++)
+            if (itemEspRegroup)
             {
-                ItemEspTarget target = itemEspTargets[i];
-                if (target == null || target.Root == null || !target.Root.activeInHierarchy)
-                    continue;
-
-                Vector3 world = GetItemLabelWorldPosition(target);
-                float distance = Vector3.Distance(playerPosition, world);
-                if (distance > espItemMaxDistance)
-                    continue;
-
-                ItemEspCluster cluster = null;
-                for (int c = 0; c < itemEspClusterCount; c++)
-                {
-                    ItemEspCluster candidate = itemEspClusters[c];
-                    if ((candidate.Center - world).sqrMagnitude <= mergeRadiusSq)
-                    {
-                        cluster = candidate;
-                        break;
-                    }
-                }
-
-                if (cluster == null)
-                {
-                    while (itemEspClusters.Count <= itemEspClusterCount)
-                        itemEspClusters.Add(new ItemEspCluster());
-
-                    cluster = itemEspClusters[itemEspClusterCount++];
-                    cluster.Reset();
-                    cluster.Center = world;
-                }
-                else
-                {
-                    // Running average keeps the merged label centred on the pile.
-                    cluster.Center = Vector3.Lerp(
-                        cluster.Center, world, 1f / (cluster.Members.Count + 1));
-                }
-
-                cluster.Members.Add(target);
+                itemEspRegroup = false;
+                RegroupItemEsp(playerPosition);
             }
 
             int drawn = 0;
             Color previous = GUI.color;
             SyncEspFontSize(espItemFontSize);
 
-            for (int c = 0; c < itemEspClusterCount; c++)
+            for (int c = 0; c < itemEspClusters.Count && drawn < espItemMaxLabels; c++)
             {
-                if (drawn >= espItemMaxLabels)
-                    break;
-
                 ItemEspCluster cluster = itemEspClusters[c];
 
-                if (cluster.Members.Count > ItemEspMergeThreshold)
+                if (cluster.Merged)
                 {
                     // One label for the whole pile.
-                    Vector3 center = cluster.Center;
-                    float distance = Vector3.Distance(playerPosition, center);
-
-                    Vector3 viewport = EspWorldToViewport(cam, center);
-                    if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
-                        viewport.y < 0.01f || viewport.y > 0.99f)
+                    Vector3 center;
+                    if (!TryGetClusterLabelPosition(cluster, out center))
                         continue;
 
-                    string mergedLabel = BuildMergedItemLabel(cluster, distance, now);
-                    if (string.IsNullOrEmpty(mergedLabel))
+                    int meters;
+                    Vector2 screenPos;
+                    if (!TryPlaceItemLabel(cam, playerPosition, center, cluster.Id, EspKindItemPile,
+                            out screenPos, out meters))
                         continue;
 
-                    Vector2 screenPos = new Vector2(
-                        viewport.x * Screen.width,
-                        (1f - viewport.y) * Screen.height
-                    );
-
-                    ESPStyle.DrawStyled(
-                        screenPos,
-                        mergedLabel,
-                        ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance)
-                    );
-
-                    drawn++;
+                    if (DrawItemLabel(screenPos, BuildMergedItemLabel(cluster, meters, Time.unscaledTime), meters))
+                        drawn++;
                     continue;
                 }
 
                 // Small groups and single items keep one label per item.
                 List<ItemEspTarget> members = cluster.Members;
-                for (int m = 0; m < members.Count; m++)
+                for (int m = 0; m < members.Count && drawn < espItemMaxLabels; m++)
                 {
-                    if (drawn >= espItemMaxLabels)
-                        break;
-
                     ItemEspTarget target = members[m];
-                    if (target == null || target.Root == null || !target.Root.activeInHierarchy)
+                    if (target.Root == null || !target.Root.activeInHierarchy)
                         continue;
 
-                    Vector3 world = GetItemLabelWorldPosition(target);
-                    float distance = Vector3.Distance(playerPosition, world);
-
-                    Vector3 viewport = EspWorldToViewport(cam, world);
-                    if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
-                        viewport.y < 0.01f || viewport.y > 0.99f)
+                    int meters;
+                    Vector2 screenPos;
+                    if (!TryPlaceItemLabel(cam, playerPosition, GetItemLabelWorldPosition(target),
+                            target.Root.GetInstanceID(), EspKindItem, out screenPos, out meters))
                         continue;
 
-                    string label = BuildItemLabel(target, distance);
-                    if (string.IsNullOrEmpty(label))
-                        continue;
-
-                    Vector2 screenPos = new Vector2(
-                        viewport.x * Screen.width,
-                        (1f - viewport.y) * Screen.height
-                    );
-
-                    ESPStyle.DrawStyled(
-                        screenPos,
-                        label,
-                        ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance)
-                    );
-
-                    drawn++;
+                    if (DrawItemLabel(screenPos, BuildItemLabel(target, meters), meters))
+                        drawn++;
                 }
             }
 
             GUI.color = previous;
+        }
+
+        private bool TryPlaceItemLabel(
+            Camera cam, Vector3 playerPosition, Vector3 world, int id, int kind,
+            out Vector2 screenPos, out int meters)
+        {
+            screenPos = default(Vector2);
+            meters = 0;
+
+            float distance = Vector3.Distance(playerPosition, world);
+            if (distance > espItemMaxDistance)
+                return false;
+
+            Vector3 viewport = EspWorldToViewport(cam, world);
+            if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
+                viewport.y < 0.01f || viewport.y > 0.99f)
+                return false;
+
+            screenPos = SnapEsp(id, kind, EspViewportToScreen(viewport), distance, out meters);
+            return true;
+        }
+
+        private static bool DrawItemLabel(Vector2 screenPos, string label, float distance)
+        {
+            if (string.IsNullOrEmpty(label))
+                return false;
+
+            ESPStyle.DrawStyled(
+                screenPos,
+                label,
+                ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance));
+            return true;
+        }
+
+        // Puts every item of the last refresh into a pile (or a pile of its own).
+        private void RegroupItemEsp(Vector3 playerPosition)
+        {
+            float mergeSqr = ItemEspMergeRadius * ItemEspMergeRadius;
+            float leaveSqr = ItemEspLeaveRadius * ItemEspLeaveRadius;
+
+            // 1) drop what is gone, then what has moved away from its pile. The centre is taken
+            //    from the current positions, so a pile that travels in a cart stays together.
+            for (int c = 0; c < itemEspClusters.Count; c++)
+            {
+                ItemEspCluster cluster = itemEspClusters[c];
+                List<ItemEspTarget> members = cluster.Members;
+                for (int m = members.Count - 1; m >= 0; m--)
+                {
+                    if (!IsItemEspListed(members[m]))
+                    {
+                        members[m].Cluster = null;
+                        members.RemoveAt(m);
+                    }
+                }
+
+                UpdateClusterCenter(cluster);
+                for (int m = members.Count - 1; m >= 0 && members.Count > 1; m--)
+                {
+                    if ((GetItemLabelWorldPosition(members[m]) - cluster.Center).sqrMagnitude > leaveSqr)
+                    {
+                        members[m].Cluster = null;
+                        members.RemoveAt(m);
+                    }
+                }
+                UpdateClusterCenter(cluster);
+            }
+
+            // 2) loose items join the biggest pile in reach.
+            for (int i = 0; i < itemEspTargets.Count; i++)
+            {
+                ItemEspTarget target = itemEspTargets[i];
+                if (!IsItemEspListed(target) || (target.Cluster != null && target.Cluster.Merged))
+                    continue;
+
+                Vector3 position = GetItemLabelWorldPosition(target);
+                ItemEspCluster current = target.Cluster;
+                ItemEspCluster best = current;
+                for (int c = 0; c < itemEspClusters.Count; c++)
+                {
+                    ItemEspCluster candidate = itemEspClusters[c];
+                    if (candidate == current || candidate.Members.Count == 0 ||
+                        (candidate.Center - position).sqrMagnitude > mergeSqr)
+                        continue;
+
+                    if (best == null || candidate.Members.Count > best.Members.Count ||
+                        (candidate.Members.Count == best.Members.Count && candidate.Id < best.Id))
+                        best = candidate;
+                }
+
+                if (best == null)
+                {
+                    best = new ItemEspCluster { Id = ++itemEspClusterNextId };
+                    itemEspClusters.Add(best);
+                }
+                if (best == current)
+                    continue;
+
+                if (current != null)
+                {
+                    current.Members.Remove(target);
+                    UpdateClusterCenter(current);
+                }
+                best.Members.Add(target);
+                target.Cluster = best;
+                UpdateClusterCenter(best);
+            }
+
+            // 3) nearest first: the label limit cuts off the farthest ones.
+            for (int c = itemEspClusters.Count - 1; c >= 0; c--)
+            {
+                ItemEspCluster cluster = itemEspClusters[c];
+                int count = cluster.Members.Count;
+                if (count == 0)
+                {
+                    itemEspClusters.RemoveAt(c);
+                    continue;
+                }
+
+                cluster.Merged = count > ItemEspMergeThreshold ||
+                                 (cluster.Merged && count == ItemEspMergeThreshold);
+                cluster.Distance = Vector3.Distance(playerPosition, cluster.Center);
+            }
+            itemEspClusters.Sort(itemEspClusterComparison);
+        }
+
+        // The refresh also lists valuables that are needed for the ground rings only.
+        private bool IsItemEspListed(ItemEspTarget target)
+        {
+            return target.Stamp == itemEspRefreshStamp && target.Root != null &&
+                   (target.Valuable == null || espItemShowValuables);
+        }
+
+        private void UpdateClusterCenter(ItemEspCluster cluster)
+        {
+            Vector3 sum = Vector3.zero;
+            int count = cluster.Members.Count;
+            for (int m = 0; m < count; m++)
+                sum += GetItemLabelWorldPosition(cluster.Members[m]);
+            if (count > 0)
+                cluster.Center = sum / count;
+        }
+
+        private bool TryGetClusterLabelPosition(ItemEspCluster cluster, out Vector3 position)
+        {
+            Vector3 sum = Vector3.zero;
+            int count = 0;
+            for (int m = 0; m < cluster.Members.Count; m++)
+            {
+                ItemEspTarget member = cluster.Members[m];
+                if (member.Root == null || !member.Root.activeInHierarchy)
+                    continue;
+
+                sum += GetItemLabelWorldPosition(member);
+                count++;
+            }
+
+            position = default(Vector3);
+            if (count == 0)
+                return false;
+
+            Vector3 center = sum / count;
+            int frame = Time.frameCount;
+            if (frame - cluster.ShownFrame > 2)
+                cluster.Shift = Vector3.zero;
+            else if (count != cluster.ShownCount)
+                cluster.Shift = cluster.Shown - center;
+            else
+                cluster.Shift *= Mathf.Exp(-ItemEspEaseRate * Time.unscaledDeltaTime);
+
+            cluster.Shown = center + cluster.Shift;
+            cluster.ShownFrame = frame;
+            cluster.ShownCount = count;
+            position = cluster.Shown;
+            return true;
+        }
+
+        // Centre of mass of the object as it is drawn. Rigidbody.worldCenterOfMass moves in
+        // physics steps; the transform is what the camera shows.
+        private Vector3 GetItemLiveCenter(ItemEspTarget target, ItemLabelCache cache)
+        {
+            int frame = Time.frameCount;
+            if (cache.CenterFrame == frame)
+                return cache.Center;
+
+            Transform anchor = target.Anchor != null ? target.Anchor : target.Root.transform;
+            Quaternion rotation = anchor.rotation;
+            Vector3 center = anchor.position;
+            if (target.Body != null)
+                center += rotation * target.Body.centerOfMass;
+
+            bool continued = cache.CenterFrame >= frame - 2;
+            cache.Center = FollowEsp(cache.Follow, center);
+            cache.CenterFrame = frame;
+
+            float now = Time.unscaledTime;
+            if (now >= cache.NextMeasure &&
+                (!cache.Measured || now >= cache.NextMeasure + ItemEspRemeasureInterval ||
+                 Quaternion.Angle(rotation, cache.MeasuredRotation) > ItemEspTurnedAngle))
+            {
+                cache.NextMeasure = now + ItemEspMeasureInterval;
+                cache.MeasuredRotation = rotation;
+                MeasureItem(target, center, cache);
+                if (!cache.Measured)
+                    continued = false;
+                cache.Measured = true;
+            }
+
+            float rate = continued ? ItemEspEaseRate : 1000f;
+            cache.OffsetY = EspEase(cache.OffsetY, cache.OffsetTarget, rate);
+            cache.RingRadius = EspEase(cache.RingRadius, cache.RingRadiusTarget, rate);
+            cache.RingOffset = Vector3.Lerp(cache.RingOffset, cache.RingOffsetTarget,
+                1f - Mathf.Exp(-rate * Time.unscaledDeltaTime));
+            return cache.Center;
         }
 
         private Vector3 GetItemLabelWorldPosition(ItemEspTarget target)
@@ -7910,29 +6937,39 @@ namespace RepoInsighware
             if (target == null || target.Root == null)
                 return Vector3.zero;
 
-            Vector3 livePosition;
-            if (target.Body != null)
-                livePosition = target.Body.worldCenterOfMass;
-            else if (target.Anchor != null)
-                livePosition = target.Anchor.position;
-            else
-                livePosition = target.Root.transform.position;
-
-            // The label follows the object every frame; only the (renderer bounds based)
-            // label height is refreshed a few times per second.
             ItemLabelCache cache = GetItemLabelCache(target);
-            float now = Time.unscaledTime;
-            if (now >= cache.OffsetValidUntil)
-            {
-                cache.OffsetY = ComputeItemLabelOffset(target, livePosition, cache);
-                cache.OffsetValidUntil = now + 0.25f;
-            }
-
-            return livePosition + Vector3.up * cache.OffsetY;
+            Vector3 center = GetItemLiveCenter(target, cache);
+            center.y += cache.OffsetY;
+            return center;
         }
 
-        private static float ComputeItemLabelOffset(
-            ItemEspTarget target, Vector3 livePosition, ItemLabelCache cache)
+        // Label height and ground ring of one object, relative to its centre.
+        private static void MeasureItem(ItemEspTarget target, Vector3 center, ItemLabelCache cache)
+        {
+            cache.OffsetTarget = ComputeItemLabelOffset(target, center);
+
+            Bounds bounds;
+            if (TryGetValuableRingBounds(target, center, out bounds))
+            {
+                // The ring sits on the object's actual support height (floor, shelf, tabletop)
+                // and hugs the object itself.
+                cache.RingRadiusTarget = Mathf.Clamp(
+                    Mathf.Max(bounds.size.x, bounds.size.z) * 0.56f + 0.06f,
+                    0.28f, 2.4f);
+                cache.RingOffsetTarget = new Vector3(
+                    bounds.center.x - center.x,
+                    Mathf.Max(bounds.min.y + 0.03f - center.y, -2.5f),
+                    bounds.center.z - center.z);
+            }
+            else
+            {
+                // No trustworthy renderer bounds: just under the centre.
+                cache.RingRadiusTarget = 0.55f;
+                cache.RingOffsetTarget = new Vector3(0f, -0.25f, 0f);
+            }
+        }
+
+        private static float ComputeItemLabelOffset(ItemEspTarget target, Vector3 livePosition)
         {
             float verticalOffset = 0.35f;
             Bounds bounds = default(Bounds);
@@ -7964,18 +7001,6 @@ namespace RepoInsighware
                 float topDelta = bounds.max.y - livePosition.y;
                 if (topDelta > 0.10f && topDelta < 10f)
                     verticalOffset = Mathf.Max(0.20f, topDelta + 0.05f);
-
-                if (cache != null)
-                {
-                    cache.BaseOffsetY = bounds.min.y - livePosition.y;
-                    cache.RingRadiusWorld = Mathf.Clamp(
-                        Mathf.Max(bounds.size.x, bounds.size.z) * 0.58f, 0.25f, 2.5f);
-                    cache.BaseValid = true;
-                }
-            }
-            else if (cache != null)
-            {
-                cache.BaseValid = false;
             }
 
             return verticalOffset;
@@ -8393,6 +7418,31 @@ namespace RepoInsighware
             if (icon == null)
                 return;
 
+            float half = Mathf.Max(size, BadgeWidth) * 0.5f + 1f;
+            int parts = EspMask.Split(Rect.MinMaxRect(
+                center.x - half, center.y - size * 0.5f - 1f,
+                center.x + half, center.y + size * 0.5f + BadgeHeight + 2f));
+            for (int i = 0; i < parts; i++)
+            {
+                EspMask.Enter(i);
+                DrawMarkerParts(icon, center, size, distance);
+                EspMask.Leave();
+            }
+        }
+
+        private static string[] badgeTexts = new string[256];
+
+        private static string BadgeText(int meters)
+        {
+            if (meters < 0 || meters >= 4096)
+                return meters + "m";
+            if (meters >= badgeTexts.Length)
+                Array.Resize(ref badgeTexts, 4096);
+            return badgeTexts[meters] ?? (badgeTexts[meters] = meters + "m");
+        }
+
+        private static void DrawMarkerParts(Texture2D icon, Vector2 center, float size, float distance)
+        {
             Draw(icon, center, size, 0.86f);
 
             if (!ShowDistanceBadge)
@@ -8423,7 +7473,7 @@ namespace RepoInsighware
                 badgeStyle.normal.textColor = new Color(0.86f, 0.90f, 0.93f, 0.92f);
             }
 
-            GUI.Label(badge, Mathf.RoundToInt(distance) + "m", badgeStyle);
+            GUI.Label(badge, BadgeText(Mathf.RoundToInt(distance)), badgeStyle);
         }
 
         // Draws an icon centred on a screen-space (GUI coordinates) point.

@@ -233,6 +233,7 @@ namespace RepoInsighware
 
         private struct VisualLabel
         {
+            public int Id;
             public Vector3 Anchor;
             public string Top;
             public string Bottom;
@@ -260,6 +261,16 @@ namespace RepoInsighware
         private int visualLabelCount;
         private readonly Rect[] visualDrawnLabelRects = new Rect[VisualMaxLabels];
         private int visualDrawnLabelRectCount;
+
+        // How far a tag is moved up to stay clear of another one.
+        private struct VisualLabelLift
+        {
+            public float Pixels;
+            public bool Raised;
+            public int Frame;
+        }
+
+        private readonly Dictionary<int, VisualLabelLift> visualLabelLifts = new Dictionary<int, VisualLabelLift>(32);
 
         // --- projected path buffers (slot = enemy draw index) ---
         private readonly Vector3[] visualPathWorld = new Vector3[VisualMaxEnemies * VisualPathPts];
@@ -443,16 +454,17 @@ namespace RepoInsighware
         private void VisualPrepareFrame(Camera cam)
         {
             Matrix4x4 proj = cam.projectionMatrix;
-            Rect pr = cam.pixelRect;
 
             visualFrameCam = cam;
             visualVP = proj * cam.worldToCameraMatrix;
             visualCamPos = cam.transform.position;
-            visualPixX = pr.x;
-            visualPixY = pr.y;
-            visualPixW = pr.width;
-            visualPixH = pr.height;
-            visualProjScaleY = proj.m11 * pr.height * 0.5f;
+            // The lines are drawn over the finished picture, so they need screen pixels. The
+            // camera's own pixelRect belongs to the texture it renders into, whose size differs.
+            visualPixX = 0f;
+            visualPixY = 0f;
+            visualPixW = Screen.width;
+            visualPixH = Screen.height;
+            visualProjScaleY = proj.m11 * visualPixH * 0.5f;
             visualFrameTime = Time.unscaledTime;
             visualFrameDt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
 
@@ -531,6 +543,7 @@ namespace RepoInsighware
 
                 float life = 1f - age / VisualNoiseLifetime;
                 VisualQueueLabel(
+                    -1 - i,
                     visualNoiseBuffer[i].Position + Vector3.up * 0.5f,
                     "NOISE", visualNoiseBuffer[i].Text,
                     VisualNoiseColor, VisualSmooth(life));
@@ -802,6 +815,7 @@ namespace RepoInsighware
 
                     // Pin the ETA chip above the destination pillar.
                     VisualQueueLabel(
+                        key,
                         cache.DisplayDestination + Vector3.up * (VisualPillarHeight + 0.1f),
                         cache.Heading ? cache.NameYou : cache.Name,
                         cache.EtaText, color, alpha * cache.DestinationAlpha);
@@ -1864,12 +1878,8 @@ namespace RepoInsighware
                 Vector2 n0 = visualPathNrm[i0] * w0;
                 Vector2 n1 = visualPathNrm[i1] * w1;
 
-                GL.Color(VisualWithAlpha(col, a0));
-                GL.Vertex3(s0.x + n0.x, s0.y + n0.y, 0f);
-                GL.Vertex3(s0.x - n0.x, s0.y - n0.y, 0f);
-                GL.Color(VisualWithAlpha(col, a1));
-                GL.Vertex3(s1.x - n1.x, s1.y - n1.y, 0f);
-                GL.Vertex3(s1.x + n1.x, s1.y + n1.y, 0f);
+                VisualQuad(s0 + n0, s0 - n0, VisualWithAlpha(col, a0),
+                    s1 - n1, s1 + n1, VisualWithAlpha(col, a1));
             }
         }
 
@@ -1943,12 +1953,13 @@ namespace RepoInsighware
         // TAGS  (IMGUI chips drawn after the GL pass)
         // ============================================================
 
-        private void VisualQueueLabel(Vector3 anchor, string top, string bottom, Color accent, float alpha)
+        private void VisualQueueLabel(int id, Vector3 anchor, string top, string bottom, Color accent, float alpha)
         {
             if (visualLabelCount >= VisualMaxLabels)
                 return;
 
             VisualLabel l;
+            l.Id = id;
             l.Anchor = anchor;
             l.Top = top;
             l.Bottom = bottom;
@@ -1964,64 +1975,99 @@ namespace RepoInsighware
 
             VisualEnsureChipResources();
 
-            // Compact labels stay at their projected world position. If a monster is
-            // outside the screen or another label occupies the same space, skip it
-            // instead of clamping/sliding the chip to an unrelated screen location.
+            // Compact labels stay at their projected world position and slide off the screen
+            // with it. Where two of them meet, the later one glides above the earlier one.
             const float w = 88f;
             const float h = 26f;
             const float anchorGap = 3f;
-            Camera cam = visualFrameCam;
             Color previous = GUI.color;
             visualDrawnLabelRectCount = 0;
 
             for (int i = 0; i < visualLabelCount; i++)
             {
                 VisualLabel l = visualLabels[i];
-                Vector3 sp = cam.WorldToScreenPoint(l.Anchor);
-                if (sp.z <= VisualNear)
+                Vector2 sp;
+                float depth;
+                if (!VisualToScreen(l.Anchor, out sp, out depth) || depth <= VisualNear)
                     continue;
 
-                float x = sp.x - w * 0.5f;
-                float y = Screen.height - sp.y - h - anchorGap;
-                Rect r = new Rect(x, y, w, h);
-
-                // Do not edge-clamp: that would make the card stop following the monster.
-                if (r.x < 2f || r.y < 2f || r.xMax > Screen.width - 2f || r.yMax > Screen.height - 2f)
+                int meters;
+                Vector2 pin = SnapEsp(l.Id, EspKindWorldTag,
+                    new Vector2(sp.x, Screen.height - sp.y), depth, out meters);
+                Rect r = new Rect(pin.x - w * 0.5f, pin.y - h - anchorGap, w, h);
+                if (r.xMax < 0f || r.yMax < 0f || r.x > Screen.width || r.y > Screen.height)
                     continue;
 
-                bool overlaps = false;
-                for (int j = 0; j < visualDrawnLabelRectCount; j++)
+                r.y -= VisualLiftLabel(l.Id, r);
+
+                int parts = EspMask.Split(r);
+                for (int part = 0; part < parts; part++)
                 {
-                    if (r.Overlaps(visualDrawnLabelRects[j]))
-                    {
-                        overlaps = true;
-                        break;
-                    }
+                    EspMask.Enter(part);
+                    VisualDrawChip(r, l);
+                    EspMask.Leave();
                 }
-                if (overlaps)
-                    continue;
-
-                visualDrawnLabelRects[visualDrawnLabelRectCount++] = r;
-
-                // Chip body.
-                GUI.color = new Color(1f, 1f, 1f, 0.95f * l.Alpha);
-                GUI.DrawTexture(r, visualChipBackground, ScaleMode.StretchToFill, true);
-
-                // Accent bar.
-                GUI.color = new Color(l.Accent.r, l.Accent.g, l.Accent.b, 0.95f * l.Alpha);
-                GUI.DrawTexture(new Rect(r.x + 4f, r.y + 5f, 2f, h - 10f),
-                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
-
-                GUI.color = Color.white;
-                visualChipTopStyle.normal.textColor = new Color(0.74f, 0.80f, 0.90f, 0.92f * l.Alpha);
-                GUI.Label(new Rect(r.x + 10f, r.y + 1f, w - 13f, 11f), l.Top, visualChipTopStyle);
-
-                Color bottom = Color.Lerp(l.Accent, Color.white, 0.35f);
-                visualChipBottomStyle.normal.textColor = new Color(bottom.r, bottom.g, bottom.b, l.Alpha);
-                GUI.Label(new Rect(r.x + 10f, r.y + 12f, w - 13f, 13f), l.Bottom, visualChipBottomStyle);
             }
 
             GUI.color = previous;
+        }
+
+        private float VisualLiftLabel(int id, Rect r)
+        {
+            const float gap = 2f;
+            const float keep = 8f;      // stay raised until the tags are clearly apart
+
+            VisualLabelLift lift;
+            if (!visualLabelLifts.TryGetValue(id, out lift) && visualLabelLifts.Count > 256)
+                visualLabelLifts.Clear();
+
+            bool continued = Time.frameCount - lift.Frame <= 2;
+            float margin = continued && lift.Raised ? keep : 0f;
+
+            Rect place = r;
+            bool moved = true;
+            for (int pass = 0; moved && pass < 4; pass++)
+            {
+                moved = false;
+                for (int j = 0; j < visualDrawnLabelRectCount; j++)
+                {
+                    Rect other = visualDrawnLabelRects[j];
+                    if (place.xMin < other.xMax + margin && place.xMax > other.xMin - margin &&
+                        place.yMin < other.yMax + margin && place.yMax > other.yMin)
+                    {
+                        place.y = other.yMin - gap - place.height;
+                        moved = true;
+                    }
+                }
+            }
+            visualDrawnLabelRects[visualDrawnLabelRectCount++] = place;
+
+            float target = r.y - place.y;
+            lift.Pixels = continued ? EspEase(lift.Pixels, target, 14f) : target;
+            lift.Raised = target > 0f;
+            lift.Frame = Time.frameCount;
+            visualLabelLifts[id] = lift;
+            return Mathf.Round(lift.Pixels);
+        }
+
+        private void VisualDrawChip(Rect r, VisualLabel l)
+        {
+            // Chip body.
+            GUI.color = new Color(1f, 1f, 1f, 0.95f * l.Alpha);
+            GUI.DrawTexture(r, visualChipBackground, ScaleMode.StretchToFill, true);
+
+            // Accent bar.
+            GUI.color = new Color(l.Accent.r, l.Accent.g, l.Accent.b, 0.95f * l.Alpha);
+            GUI.DrawTexture(new Rect(r.x + 4f, r.y + 5f, 2f, r.height - 10f),
+                Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+            GUI.color = Color.white;
+            visualChipTopStyle.normal.textColor = new Color(0.74f, 0.80f, 0.90f, 0.92f * l.Alpha);
+            GUI.Label(new Rect(r.x + 10f, r.y + 1f, r.width - 13f, 11f), l.Top, visualChipTopStyle);
+
+            Color bottom = Color.Lerp(l.Accent, Color.white, 0.35f);
+            visualChipBottomStyle.normal.textColor = new Color(bottom.r, bottom.g, bottom.b, l.Alpha);
+            GUI.Label(new Rect(r.x + 10f, r.y + 12f, r.width - 13f, 13f), l.Bottom, visualChipBottomStyle);
         }
 
         private static void VisualEnsureChipResources()
@@ -2321,16 +2367,35 @@ namespace RepoInsighware
             Vector2 na = n * wa;
             Vector2 nb = n * wb;
 
-            GL.Color(ca);
-            GL.Vertex3(a.x + na.x, a.y + na.y, 0f);
-            GL.Vertex3(a.x - na.x, a.y - na.y, 0f);
-            GL.Color(cb);
-            GL.Vertex3(b.x - nb.x, b.y - nb.y, 0f);
-            GL.Vertex3(b.x + nb.x, b.y + nb.y, 0f);
+            VisualQuad(a + na, a - na, ca, b - nb, b + nb, cb);
+        }
+
+        // Every quad and triangle of the world visuals passes through these two, so the area
+        // of an open menu is cut out in one place.
+        private static void VisualQuad(Vector2 a, Vector2 b, Color cab, Vector2 c, Vector2 d, Color ccd)
+        {
+            if (EspMask.Active)
+            {
+                EspMask.Quad(a, cab, b, cab, c, ccd, d, ccd);
+                return;
+            }
+
+            GL.Color(cab);
+            GL.Vertex3(a.x, a.y, 0f);
+            GL.Vertex3(b.x, b.y, 0f);
+            GL.Color(ccd);
+            GL.Vertex3(c.x, c.y, 0f);
+            GL.Vertex3(d.x, d.y, 0f);
         }
 
         private static void VisualTri(Vector2 a, Color ca, Vector2 b, Color cb, Vector2 c, Color cc)
         {
+            if (EspMask.Active)
+            {
+                EspMask.Tri(a, ca, b, cb, c, cc);
+                return;
+            }
+
             GL.Color(ca);
             GL.Vertex3(a.x, a.y, 0f);
             GL.Color(cb);
@@ -2425,11 +2490,9 @@ namespace RepoInsighware
 
         private static void VisualDiamond(Vector2 s, float r, Color c)
         {
-            GL.Color(c);
-            GL.Vertex3(s.x, s.y + r, 0f);
-            GL.Vertex3(s.x + r, s.y, 0f);
-            GL.Vertex3(s.x, s.y - r, 0f);
-            GL.Vertex3(s.x - r, s.y, 0f);
+            VisualQuad(
+                new Vector2(s.x, s.y + r), new Vector2(s.x + r, s.y), c,
+                new Vector2(s.x, s.y - r), new Vector2(s.x - r, s.y), c);
         }
 
         // ============================================================

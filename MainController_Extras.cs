@@ -902,18 +902,7 @@ namespace RepoInsighware
                             }
                         case "island_pos": islandPlace.Load(v); break;
                         case "plaque_pos": plaquePlace.Load(v); break;
-                        case "favorites":
-                            {
-                                favOrder.Clear();
-                                string[] keys = v.Split(',');
-                                for (int j = 0; j < keys.Length; j++)
-                                {
-                                    string key = keys[j].Trim();
-                                    if (key.Length > 0 && FindFavByKey(key) != null && !favOrder.Contains(key))
-                                        favOrder.Add(key);
-                                }
-                                break;
-                            }
+                        case "favorites": LoadFavorites(v); break;
                     }
                 }
             }
@@ -922,7 +911,25 @@ namespace RepoInsighware
                 Debug.LogWarning("[Insightware] UI config load failed: " + ex.Message);
             }
 
-            // Keep the three hotkeys consistent (no duplicates, menu key must exist).
+            NormalizeBinds();
+        }
+
+        // Comma-separated keys, as written by SaveUiCfg.
+        private void LoadFavorites(string value)
+        {
+            favOrder.Clear();
+            string[] keys = value.Split(',');
+            for (int i = 0; i < keys.Length; i++)
+            {
+                string key = keys[i].Trim();
+                if (key.Length > 0 && FindFavByKey(key) != null && !favOrder.Contains(key))
+                    favOrder.Add(key);
+            }
+        }
+
+        // Keeps the loaded hotkeys consistent (no duplicates, menu key must exist).
+        private void NormalizeBinds()
+        {
             if (bindMenuKey == KeyCode.None) bindMenuKey = KeyCode.Insert;
             if (bindNoclipKey != KeyCode.None && bindNoclipKey == bindMenuKey) bindNoclipKey = KeyCode.F2;
             if (bindTumbleKey != KeyCode.None && (bindTumbleKey == bindMenuKey || bindTumbleKey == bindNoclipKey)) bindTumbleKey = KeyCode.G;

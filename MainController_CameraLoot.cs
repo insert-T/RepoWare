@@ -99,8 +99,6 @@ namespace RepoInsighware
         // ============================================================
 
         private bool espDeadHeads;
-        private PlayerDeathHead[] deadHeadCache = new PlayerDeathHead[0];
-        private float deadHeadCacheExpire;
         private GUIStyle deadHeadNameStyle;
 
         // Draws a skull marker, distance and owner name over every dead player's head.
@@ -112,13 +110,6 @@ namespace RepoInsighware
             Camera cam = GetEspCamera();
             if (cam == null || !cam.isActiveAndEnabled)
                 return;
-
-            // Heads are searched once per second; their positions are read live.
-            if (Time.unscaledTime >= deadHeadCacheExpire)
-            {
-                deadHeadCacheExpire = Time.unscaledTime + 1f;
-                deadHeadCache = UnityEngine.Object.FindObjectsOfType<PlayerDeathHead>();
-            }
 
             if (deadHeadNameStyle == null)
             {
@@ -134,27 +125,34 @@ namespace RepoInsighware
 
             Vector3 origin = localPlayer != null ? localPlayer.transform.position : cam.transform.position;
 
-            for (int i = 0; i < deadHeadCache.Length; i++)
+            List<PlayerDeathHead> heads = sceneDeathHeads.Get();
+            for (int i = 0; i < heads.Count; i++)
             {
-                PlayerDeathHead head = deadHeadCache[i];
+                PlayerDeathHead head = heads[i];
                 // "triggered" is set only while the owner is dead and the head is in the level.
-                if (head == null || !ReadGame(head, "triggered", false))
+                if (head == null || !head.gameObject.activeInHierarchy ||
+                    !ReadGame(head, "triggered", false))
                     continue;
 
                 PhysGrabObject body = ReadGame<PhysGrabObject>(head, "physGrabObject");
-                Vector3 world = body != null ? body.transform.position : head.transform.position;
+                Vector3 world = FollowEsp(head.GetInstanceID(),
+                    body != null ? body.transform.position : head.transform.position);
 
                 Vector3 viewport = EspWorldToViewport(cam, world + Vector3.up * 0.5f);
                 if (viewport.z <= 0f)
                     continue;
 
-                float distance = Vector3.Distance(origin, world);
-                DrawEspWorldIcon(EspWorldIcons.Skull, viewport, distance);
+                Vector2 screenPos = DrawEspWorldIcon(
+                    EspWorldIcons.Skull, viewport, Vector3.Distance(origin, world), head.GetInstanceID());
 
                 string name = ReadGame(ReadGame<PlayerAvatar>(head, "playerAvatar"), "playerName", "Player");
-                float x = viewport.x * Screen.width;
-                float y = (1f - viewport.y) * Screen.height;
-                GUI.Label(new Rect(x - 100f, y - 42f, 200f, 20f), name, deadHeadNameStyle);
+                Rect nameRect = new Rect(screenPos.x - 100f, screenPos.y - 42f, 200f, 20f);
+                for (int part = 0, count = EspMask.Split(nameRect); part < count; part++)
+                {
+                    EspMask.Enter(part);
+                    GUI.Label(nameRect, name, deadHeadNameStyle);
+                    EspMask.Leave();
+                }
             }
         }
 
@@ -297,13 +295,31 @@ namespace RepoInsighware
             Transform t = main.transform;
             Vector3 position;
             Quaternion rotation;
+            if (!TryGetCameraOffsetPose(t, out position, out rotation))
+                return;
+
+            cameraOffsetTarget = t;
+            cameraSavedPosition = t.localPosition;
+            cameraSavedRotation = t.localRotation;
+            t.SetPositionAndRotation(position, rotation);
+            cameraOffsetApplied = true;
+        }
+
+        // Where the picture is taken from while a camera mode is active; false = the game's
+        // own camera pose. The transform must be in its original place.
+        private bool TryGetCameraOffsetPose(Transform t, out Vector3 position, out Quaternion rotation)
+        {
+            position = t.position;
+            rotation = t.rotation;
 
             if (freeCameraEnabled && freeCameraStarted)
             {
                 position = freeCameraPosition;
                 rotation = Quaternion.Euler(freeCameraPitch, freeCameraYaw, 0f);
+                return true;
             }
-            else if (thirdPersonEnabled && localPlayer != null && !ReadGame(localPlayer, "deadSet", false))
+
+            if (thirdPersonEnabled && localPlayer != null && !ReadGame(localPlayer, "deadSet", false))
             {
                 // Pull the camera back, but stop in front of walls.
                 Vector3 back = -t.forward * thirdPersonDistance + Vector3.up * 0.25f;
@@ -313,19 +329,11 @@ namespace RepoInsighware
                         SemiFunc.LayerMaskGetVisionObstruct(), QueryTriggerInteraction.Ignore))
                     length = hit.distance;
 
-                position = t.position + direction * length;
-                rotation = t.rotation;
-            }
-            else
-            {
-                return;
+                position += direction * length;
+                return true;
             }
 
-            cameraOffsetTarget = t;
-            cameraSavedPosition = t.localPosition;
-            cameraSavedRotation = t.localRotation;
-            t.SetPositionAndRotation(position, rotation);
-            cameraOffsetApplied = true;
+            return false;
         }
 
         // Puts the game camera back exactly where the game left it.
@@ -428,10 +436,17 @@ namespace RepoInsighware
             lootLevelValue = (long)level;
 
             lootCartValue = 0;
-            PhysGrabCart[] carts = UnityEngine.Object.FindObjectsOfType<PhysGrabCart>();
-            lootCartCount = carts.Length;
-            foreach (PhysGrabCart cart in carts)
+            lootCartCount = 0;
+            List<PhysGrabCart> carts = sceneCarts.Get();
+            for (int i = 0; i < carts.Count; i++)
+            {
+                PhysGrabCart cart = carts[i];
+                if (cart == null || !cart.gameObject.activeInHierarchy)
+                    continue;
+
+                lootCartCount++;
                 lootCartValue += ReadGame(cart, "haulCurrent", 0);
+            }
         }
 
         // Reports the active extraction point, its goal and the value already inside it.

@@ -353,7 +353,7 @@ namespace RepoInsighware
         // because the game resets respawn timers at the end of a level.
         public bool ShouldBlockEnemyRespawn(EnemyParent parent)
         {
-            return RuntimeLicenseAuthorized && enemyNoRespawn && cachedHostOrSolo &&
+            return RuntimeGroupAuthorized(Sentinel_Cicada_Cerbe.SccFeatureGroup.Combat) && enemyNoRespawn && cachedHostOrSolo &&
                    parent != null && !IsEnemyPendingSpawn(parent);
         }
 

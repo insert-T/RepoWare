@@ -1178,18 +1178,23 @@ namespace RepoInsighware
             if (Event.current == null || Event.current.type != EventType.Repaint)
                 return;
 
+            // The lines cross the whole screen, but not the open menu.
+            OpenEspMask();
+            DrawOverlayGuide(new Rect(Mathf.Round(Screen.width * 0.5f), 0f, 1f, Screen.height), overlayGuideX);
+            DrawOverlayGuide(new Rect(0f, Mathf.Round(Screen.height * 0.5f), Screen.width, 1f), overlayGuideY);
+            EspMask.Close();
+        }
+
+        private static void DrawOverlayGuide(Rect line, float visible)
+        {
+            if (visible <= 0.01f)
+                return;
+
             Color previous = GUI.color;
             Color accent = UIThemeStyleRender.Accent;
-            if (overlayGuideX > 0.01f)
-            {
-                GUI.color = new Color(accent.r, accent.g, accent.b, 0.45f * overlayGuideX);
-                GUI.DrawTexture(new Rect(Mathf.Round(Screen.width * 0.5f), 0f, 1f, Screen.height), Texture2D.whiteTexture);
-            }
-            if (overlayGuideY > 0.01f)
-            {
-                GUI.color = new Color(accent.r, accent.g, accent.b, 0.45f * overlayGuideY);
-                GUI.DrawTexture(new Rect(0f, Mathf.Round(Screen.height * 0.5f), Screen.width, 1f), Texture2D.whiteTexture);
-            }
+            GUI.color = new Color(accent.r, accent.g, accent.b, 0.45f * visible);
+            for (int i = 0, parts = EspMask.Split(line); i < parts; i++)
+                GUI.DrawTexture(EspMask.Part(i), Texture2D.whiteTexture);
             GUI.color = previous;
         }
 

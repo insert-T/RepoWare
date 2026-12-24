@@ -319,6 +319,15 @@ namespace RepoInsighware
         {
             EnsureNameSpoofRuntimeHooks();
 
+            // A config can turn the name on before there is a player: wait for one.
+            if (configWaitName)
+            {
+                if (nameSpoofKeep && localPlayer == null)
+                    return;
+                configWaitName = false;
+                nameSpoofKeepPrev = false;
+            }
+
             if (nameSpoofKeep != nameSpoofKeepPrev)
             {
                 nameSpoofKeepPrev = nameSpoofKeep;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -7,10 +7,12 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using Insightware.Styles;
 using S = Sentinel_Cicada_Cerbe.SCC;
 using C = Sentinel_Cicada_Cerbe.SccCheckpointState;
+using G = Sentinel_Cicada_Cerbe.SccFeatureGroup;
 
 namespace Insightware
 {
@@ -31,6 +33,9 @@ namespace Insightware
     ///       FLAGS R = revoked, - = normal
     ///   BINDINGS repo (public, the only repo the embedded token can write)
     ///       b/BID.txt : IWB1|HWID_HASH|ACTIVATED_UNIX   (one file per key)
+    ///       scc_bans.dat : SCC admin ban list, signed with this same RSA key (PAN1/daw4e)
+    ///           IWBANS|2|SEQ|UPDATED_UNIX ; B|MATCH|LIC|MASK|REASON|CREATED|BANID ; #SIG|base64
+    ///           SCC denies the MASK feature groups (0 = all) for matched devices/licenses.
     ///
     /// Why this is safer than a shared licenses.txt:
     ///   * Creating a binding file is atomic: the first device wins, a second
@@ -56,6 +61,7 @@ namespace Insightware
         private const string BINDINGS_REPO = "Insightware-Bindings";
         private const string BRANCH = "main";
         private const string REGISTRY_PATH = "registry.dat";
+        private const string BANS_PATH = "scc_bans.dat";
         private const string BINDINGS_DIR = "b";
 
         // Paste both values from PAN1 > Setup > "Client constants".
@@ -65,7 +71,7 @@ namespace Insightware
         // Optional. Packed (IWENC1) FINE-GRAINED token with Contents read/write on
         // Insightware-Bindings ONLY. Empty = manual activation: the player sends
         // the HWID shown in the window and you bind it in PAN1.
-        private static readonly string BLOB = "IWENC1:AfCwgkKhnTJNib/WkjeqszTrSzK6v+SZPraeDyLUvGD1irL1zOoD6qsBFPTs+S+3rqm4IBVQP9Ev01pbOSXHk0n1uMqXaMzA+Wv1A9ZwO5mU3JkRc2am4FiTiztveGALEPl70oc0nh22hMkT5lS2tCxK4B4s8M5IPYRoxGVDBTjSdb6ZBtIjkdrVVNF9a0jYMw==";
+        private static readonly string BLOB = "IWENC1:AXXNmoKBpg9USEp5TO0u/RzxoXaMGFWw9/LkOAo3AvUXT8rDeQSnTrRmIMnGN3Lv7idVFbyWzUNarnO6bHHdkKlXHC/yaoa9ntw7k4Lb4OSbBAMkz4YpvDNw482bNvQaDfOnUAQuUaBBlwLN+/jetrwtLCkjEyK3MAGAyk3TUGN5z8bpgj3gLEFm0ZYzlUV8FQ==";
 
         private const string CREDENTIAL_SEED_A = "Insightware";
         private const string CREDENTIAL_SEED_B = "LicenseRuntime";
@@ -77,8 +83,11 @@ namespace Insightware
 
         private const int PBKDF2_ITERATIONS = 120000;
         private const int REQUEST_TIMEOUT_MS = 15000;
-        private const float RECHECK_SECONDS = 30f;          // revocation poll
+        private const float RECHECK_SECONDS = 180f;         // revocation poll (with jitter)
         private const long OFFLINE_GRACE_SECONDS = 72L * 3600L;
+        // Returning users whose license was verified within this window open instantly
+        // (provisional CP08 grant) while the online verdict runs in the background.
+        private const long FAST_LOCAL_MAX_AGE_SECONDS = 24L * 3600L;
         private const long CLOCK_TOLERANCE_SECONDS = 600L;
         private const long PERSIST_INTERVAL_SECONDS = 3600L;
         private const long MAX_UNIX = 253402300799L;
@@ -92,7 +101,18 @@ namespace Insightware
         // ------------------------------------------------------------
         // PUBLIC STATE
         // ------------------------------------------------------------
-        public bool IsAuthorized { get; private set; }
+        private bool _authorized;
+
+        // A license verdict alone is not enough: SCC must also have latched a grant
+        // (CP07 with the full CP03-CP06 chain, or CP08 offline grace) and no signed
+        // admin ban may deny the Core group. The host re-checks SCC per feature group
+        // at its logic tick, UI switch and patch helpers, so patching this getter
+        // alone no longer unlocks the menu features.
+        public bool IsAuthorized
+        {
+            get { return _authorized && S.GroupAllowed(G.Core); }
+            private set { _authorized = value; }
+        }
         public string LicenseKey { get; private set; } = "";
         /// <summary>Unix seconds (UTC). 0 = lifetime.</summary>
         public long LicenseExpiresAtUtc { get; private set; }
@@ -110,6 +130,7 @@ namespace Insightware
 
         private bool initialized, checking, showWindow;
         private bool sccScheduleStarted;
+        private bool _banFreshPass;
         private volatile bool cryptoReady;
         private string licenseInput = "", statusMessage = "";
         private bool statusError;
@@ -176,6 +197,7 @@ namespace Insightware
 
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
             ServicePointManager.Expect100Continue = false;
+            try { ServicePointManager.DefaultConnectionLimit = 8; } catch { }
 
             // Unity APIs (SystemInfo) must be touched on the main thread.
             if (string.IsNullOrEmpty(hwid))
@@ -187,6 +209,25 @@ namespace Insightware
             // Start the local SCC session context. SCC stores only derived references.
             try { S.B("InsightwareSN", hwid); }
             catch (Exception ex) { Debug.LogWarning("[SCC] Session initialization failed: " + ex.Message); }
+
+            // The SCC ban list (scc_bans.dat) is signed with the same PAN1 key as registry.dat.
+            try
+            {
+                if (PublicKeyConfigured())
+                    S.SetTrustedKey(REGISTRY_PUBLIC_MODULUS, REGISTRY_PUBLIC_EXPONENT);
+            }
+            catch { }
+
+            // Report context for SCC assessments (main thread: SystemInfo/Application).
+            try
+            {
+                S.Info("os", SystemInfo.operatingSystem);
+                S.Info("unity", Application.unityVersion);
+                S.Info("model", SystemInfo.deviceModel);
+                S.Info("cpu", SystemInfo.processorType);
+                S.Info("ram", SystemInfo.systemMemorySize + "MB");
+            }
+            catch { }
 
             // PBKDF2 is expensive: derive local-storage keys off the game thread.
             ThreadPool.QueueUserWorkItem(delegate
@@ -210,12 +251,16 @@ namespace Insightware
             {
                 ShowWindow("Enter your license key (lifetime or timed).", false);
                 StartCoroutine(RecheckLoop());
+                StartCoroutine(BanPollLoop());
                 StartSccSchedule();
                 yield break;
             }
 
             checking = true;
             SetStatus("Checking saved license...", false);
+            // Fast path: a recently verified local license opens now (provisional CP08);
+            // the online verdict below still runs and revokes the session if it fails.
+            bool provisional = TryProvisionalGrant(saved);
             Outcome o = null;
             yield return StartCoroutine(RunVerify(saved, delegate (Outcome r) { o = r; }));
             checking = false;
@@ -223,15 +268,21 @@ namespace Insightware
             if (o.Verdict == Verdict.Valid) Accept(saved, o);
             else if (o.Verdict == Verdict.Invalid)
             {
+                try { S.NoteInvalidAttempt(); } catch { }
                 ClearStored();
                 ShowWindow(o.Message, true);
             }
-            else if (!TryOfflineGrace(saved, o.Message))
+            else if (!provisional && !TryOfflineGrace(saved, o.Message))
+            {
+                ShowWindow("Could not verify the license online. " + Short(o.Message), true);
+            }
+            else if (provisional && !InsideGrace())
             {
                 ShowWindow("Could not verify the license online. " + Short(o.Message), true);
             }
 
             StartCoroutine(RecheckLoop());
+            StartCoroutine(BanPollLoop());
             StartSccSchedule();
         }
 
@@ -272,10 +323,9 @@ namespace Insightware
 
         private IEnumerator RecheckLoop()
         {
-            WaitForSecondsRealtime wait = new WaitForSecondsRealtime(RECHECK_SECONDS);
             while (true)
             {
-                yield return wait;
+                yield return new WaitForSecondsRealtime(RECHECK_SECONDS * (0.8f + UnityEngine.Random.value * 0.5f));
                 if (!IsAuthorized || checking || string.IsNullOrEmpty(LicenseKey)) continue;
 
                 checking = true;
@@ -288,6 +338,7 @@ namespace Insightware
 
                 if (o.Verdict == Verdict.Invalid)
                 {
+                    try { S.NoteInvalidAttempt(); } catch { }
                     Debug.LogWarning("[Insightware/Auth] License rejected: " + o.Message);
                     ClearStored();
                     ShowWindow(o.Message, true);
@@ -302,6 +353,9 @@ namespace Insightware
 
         private void Update()
         {
+            // SCC Para 1/2 signal: this client currently claims to be authorized.
+            try { S.Heartbeat(IsAuthorized); } catch { }
+
             if (IsAuthorized && Input.GetKeyDown(KeyCode.F9))
             {
                 showWindow = !showWindow;
@@ -348,8 +402,8 @@ namespace Insightware
         {
             SetAnchor(o.ServerNow);
             IsOfflineSession = false;
+            S.P("CP07", C.Passed); // latch the SCC grant before the flag goes live
             IsAuthorized = true;
-            S.P("CP07", C.Passed);
             LicenseKey = key;
             LicenseExpiresAtUtc = Math.Max(0L, o.ExpiresAt);
             showWindow = false;
@@ -388,6 +442,29 @@ namespace Insightware
             return pLastVerified > 0L && now - pLastVerified <= OFFLINE_GRACE_SECONDS;
         }
 
+        // Instant start for returning users: same checks as the offline grace, but only
+        // for licenses verified within FAST_LOCAL_MAX_AGE_SECONDS. The background online
+        // verdict in Boot remains authoritative and revokes (ClearStored+ShowWindow).
+        private bool TryProvisionalGrant(string key)
+        {
+            long now = Math.Max(LocalUnix(), pLastSeen);
+            bool clockOk = LocalUnix() + CLOCK_TOLERANCE_SECONDS >= pLastSeen;
+            bool notExpired = !(pExpiry > 0L && pExpiry <= now);
+            bool fresh = pLastVerified > 0L &&
+                         now - pLastVerified <= FAST_LOCAL_MAX_AGE_SECONDS &&
+                         pLastVerified <= now + CLOCK_TOLERANCE_SECONDS;
+            if (!clockOk || !notExpired || !fresh) return false;
+
+            SetAnchor(now);
+            IsOfflineSession = true;
+            S.P("CP08", C.Passed);
+            LicenseKey = key;
+            LicenseExpiresAtUtc = Math.Max(0L, pExpiry);
+            IsAuthorized = true;
+            showWindow = false;
+            return true;
+        }
+
         private bool TryOfflineGrace(string key, string reason)
         {
             long now = Math.Max(LocalUnix(), pLastSeen);
@@ -398,8 +475,8 @@ namespace Insightware
 
             SetAnchor(now);
             IsOfflineSession = true;
+            S.P("CP08", C.Passed); // latch the SCC grant before the flag goes live
             IsAuthorized = true;
-            S.P("CP08", C.Passed);
             LicenseKey = key;
             LicenseExpiresAtUtc = Math.Max(0L, pExpiry);
             showWindow = false;
@@ -424,6 +501,7 @@ namespace Insightware
 
         private void ShowWindow(string message, bool isError)
         {
+            try { S.Revoke(); } catch { }
             IsAuthorized = false;
             LicenseKey = "";
             LicenseExpiresAtUtc = 0L;
@@ -445,6 +523,7 @@ namespace Insightware
             PlayerPrefs.Save();
             pKey = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L;
             // pLastSeen is kept in memory so the rollback guard survives a re-login.
+            try { S.Revoke(); S.K(""); } catch { }
             IsAuthorized = false;
             LicenseKey = "";
             LicenseExpiresAtUtc = 0L;
@@ -551,23 +630,50 @@ namespace Insightware
             string token = GetGitHubCredential();
             long serverNow = 0L;
 
-            // ---- 1. signed registry record ---------------------------------
+            // ---- 1+2. signed registry record + HWID binding, fetched in parallel ----
+            // Both are derivable from the key upfront, so each pass requests them
+            // concurrently instead of sequentially. Pass order is 1 (fresh API) then
+            // 0 (raw CDN): the API copy is authoritative when it parses, so a stale
+            // raw copy can never resurrect a deleted key. The registry API call goes
+            // WITHOUT the client token on purpose: the repo is public and the client
+            // token is scoped to the bindings repo only (sending it can yield 404).
+            // Raw remains the fallback when the API is unreachable/rate-limited.
+            // Binding creation still happens only after the registry record is
+            // known-good, further below.
             Record rec = null;
             bool parsedOnce = false;
             bool registrySignatureVerified = false;
             bool registryParseRejected = false;
             string lastError = "Registry unavailable.";
             long seq = 0L;
+            Http[] bindFetches = new Http[2];
+            int[] passes = { 1, 0 };
 
-            for (int pass = 0; pass < 2 && rec == null; pass++)
+            for (int pi = 0; pi < passes.Length && rec == null; pi++)
             {
-                Http h = FetchRegistry(pass == 1, token);
-                if (h.ServerUnix > 0L) serverNow = h.ServerUnix;
-                if (!string.IsNullOrEmpty(h.Error) || h.Status != 200) { lastError = h.Error ?? ("HTTP " + h.Status); continue; }
+                int pass = passes[pi];
+                Http regHttp = null;
+                Http bindHttp = null;
+                Task<Http> regTask = Task.Run(delegate { return FetchRegistry(pass == 1, null); });
+                Task<Http> bindTask = Task.Run(delegate { return FetchBinding(bid, pass == 1, token); });
+                try { regHttp = regTask.Result; }
+                catch (Exception ex) { regHttp = new Http(); regHttp.Error = ex.Message; }
+                try { bindHttp = bindTask.Result; }
+                catch (Exception ex) { bindHttp = new Http(); bindHttp.Error = ex.Message; }
+                bindFetches[pass] = bindHttp;
+
+                if (regHttp != null && regHttp.ServerUnix > 0L) serverNow = regHttp.ServerUnix;
+                if (bindHttp != null && bindHttp.ServerUnix > serverNow) serverNow = bindHttp.ServerUnix;
+
+                if (regHttp == null || !string.IsNullOrEmpty(regHttp.Error) || regHttp.Status != 200)
+                {
+                    lastError = regHttp == null ? "Registry unavailable." : (regHttp.Error ?? ("HTTP " + regHttp.Status));
+                    continue;
+                }
 
                 Dictionary<string, Record> map;
                 string perr;
-                if (!TryReadRegistry(h.Text, out seq, out map, out perr))
+                if (!TryReadRegistry(regHttp.Text, out seq, out map, out perr))
                 {
                     registryParseRejected = true;
                     S.P("CP03", C.Failed);
@@ -581,9 +687,10 @@ namespace Insightware
                 if (seq < knownSeq) { lastError = "Registry is older than the last one seen (stale cache)."; continue; }
 
                 parsedOnce = true;
-                map.TryGetValue(id, out rec); // not found on pass 0 => retry through the fresh API
+                map.TryGetValue(id, out rec);
                 if (rec != null)
                     S.P("CP04", C.Passed);
+                if (pass == 1) break; // fresh API parsed: authoritative even when rec == null (key deleted)
             }
 
             if (rec == null)
@@ -612,12 +719,14 @@ namespace Insightware
                 return;
             }
 
-            // ---- 2. HWID binding -------------------------------------------
+            // ---- 2. HWID binding (reuse the parallel fetch where possible) ----
             Binding bind = null;
             bool netFail = false;
-            for (int pass = 0; pass < 2 && bind == null; pass++)
+            for (int pi = 0; pi < passes.Length && bind == null; pi++)
             {
-                Http h = FetchBinding(bid, pass == 1, token);
+                int pass = passes[pi];
+                Http h = bindFetches[pass];
+                if (h == null) h = FetchBinding(bid, pass == 1, token);
                 if (h.ServerUnix > 0L) serverNow = h.ServerUnix;
                 if (h.Status == 404) continue;
                 if (h.Status == 200 && string.IsNullOrEmpty(h.Error))
@@ -858,6 +967,52 @@ namespace Insightware
                         "PUT", token, json, "application/vnd.github+json");
         }
 
+        // ============================================================
+        // SCC ADMIN BAN LIST (signed scc_bans.dat in the license repo)
+        // ============================================================
+        private sealed class BanFetch
+        {
+            public Http Result;
+            public volatile bool Done;
+        }
+
+        private IEnumerator BanPollLoop()
+        {
+            var wait = new WaitForSecondsRealtime(300f);
+            while (true)
+            {
+                var box = new BanFetch();
+                bool fresh = _banFreshPass;
+                _banFreshPass = !_banFreshPass;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { box.Result = FetchBans(fresh, GetGitHubCredential()); }
+                    catch { }
+                    finally { box.Done = true; }
+                });
+
+                float deadline = Time.realtimeSinceStartup + 20f;
+                while (!box.Done && Time.realtimeSinceStartup < deadline) yield return null;
+
+                if (box.Done && box.Result != null && box.Result.Status == 200)
+                {
+                    try { S.ApplyBanList(box.Result.Text); } catch { }
+                }
+
+                yield return wait;
+            }
+        }
+
+        private static Http FetchBans(bool fresh, string token)
+        {
+            if (!fresh)
+                return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/" + BRANCH + "/" +
+                            BANS_PATH + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
+
+            return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/contents/" + BANS_PATH +
+                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+        }
+
         private static string ExplainGitHub(Http h)
         {
             if (h.Status == 401) return "GitHub rejected the embedded token (401). Repack a fresh token in PAN1.";
@@ -870,6 +1025,7 @@ namespace Insightware
         {
             Http result = new Http();
             HttpWebRequest request = null;
+            bool finished = false;
             try
             {
                 request = (HttpWebRequest)WebRequest.Create(url);
@@ -878,7 +1034,7 @@ namespace Insightware
                 request.UserAgent = "Insightware-License-Client/4";
                 request.Timeout = REQUEST_TIMEOUT_MS;
                 request.ReadWriteTimeout = REQUEST_TIMEOUT_MS;
-                request.KeepAlive = false;
+                request.KeepAlive = true; // pooled/reused across verify passes and polls
                 request.AllowAutoRedirect = true;
                 request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
                 request.Headers["Cache-Control"] = "no-cache";
@@ -895,7 +1051,10 @@ namespace Insightware
                 }
 
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                {
                     ReadResponse(response, result);
+                    finished = true; // body fully read: the connection may return to the pool
+                }
             }
             catch (WebException ex)
             {
@@ -910,7 +1069,7 @@ namespace Insightware
                 else result.Error = ex.Message;
             }
             catch (Exception ex) { result.Error = ex.Message; }
-            finally { if (request != null) { try { request.Abort(); } catch { } } }
+            finally { if (request != null && !finished) { try { request.Abort(); } catch { } } }
             return result;
         }
 
@@ -1302,7 +1461,12 @@ namespace Insightware
         {
             if (checking) return;
             string key = NormalizeKey(licenseInput);
-            if (!IsValidFormat(key)) { SetStatus("Invalid license format.", true); return; }
+            if (!IsValidFormat(key))
+            {
+                try { S.NoteInvalidAttempt(); } catch { }
+                SetStatus("Invalid license format.", true);
+                return;
+            }
             StartCoroutine(SubmitRoutine(key));
         }
 
@@ -1315,6 +1479,7 @@ namespace Insightware
             checking = false;
 
             if (o.Verdict == Verdict.Valid) { Accept(key, o); yield break; }
+            if (o.Verdict == Verdict.Invalid) { try { S.NoteInvalidAttempt(); } catch { } }
             SetStatus(o.Verdict == Verdict.Network
                 ? "Could not reach GitHub: " + Short(o.Message)
                 : o.Message, true);

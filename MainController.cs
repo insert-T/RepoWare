@@ -1,6 +1,7 @@
 using HarmonyLib;
 using Photon.Pun;
 using Insightware;
+using SccGroup = Sentinel_Cicada_Cerbe.SccFeatureGroup;
 using RepoInsighware.Design;
 using System;
 using System.CodeDom.Compiler;
@@ -237,7 +238,6 @@ namespace RepoInsighware
         private bool espPlayerShowDistance = true;
         private bool espPlayerShowBox;
         private bool playerChams;
-        private bool playerChamsThinOutline;
         private int selectedPlayerIndex;
         private float playerRefreshTimer;
         private readonly List<PlayerAvatar> playerEntries = new List<PlayerAvatar>(8);
@@ -255,7 +255,6 @@ namespace RepoInsighware
         // Independent world chams. Defaults are deliberately disabled so existing
         // users retain the same visuals and performance until they enable the features.
         private bool monsterChams;
-        private bool monsterChamsThinOutline;
         private bool monsterChamsShowVisible = true;
         private float monsterChamsOpacity = 0.72f;
         private float monsterChamsMaxDistance = 1500f;
@@ -273,6 +272,7 @@ namespace RepoInsighware
         private Camera playerChamsCamera;
         private Material playerChamsHiddenMaterial;
         private Material playerChamsVisibleMaterial;
+        private Material playerChamsFarMaterial;        // no depth test: past the map distance
 
         // ============================================================
         // VISUAL / ESP
@@ -320,8 +320,11 @@ namespace RepoInsighware
             public ValuableObject Valuable;
             public ItemAttributes Attributes;
             public string Name;
+            public float NameFinalAt;
             public float Value;
             public float Distance;
+            public int Stamp;                   // refresh that listed it last
+            public ItemEspCluster Cluster;
         }
 
         private readonly List<ItemEspTarget> itemEspTargets = new List<ItemEspTarget>(64);
@@ -896,6 +899,9 @@ namespace RepoInsighware
             Anim.SetMenuTarget(false);
             activeTab = TAB_SELF;
 
+            // Before anything saved is read: the values are still the defaults here.
+            RegisterConfigSettings();
+
             // Saved colour scheme and sidebar collapse state (SidebarRail.cs).
             UIThemeStyleRender.LoadSavedScheme();
             LoadRailPref();
@@ -944,13 +950,19 @@ namespace RepoInsighware
                 return;
             }
 
-            // Do not run menu-controlled features until the license is authorized.
-            if (authorization == null || !authorization.IsAuthorized)
+            // Do not run menu-controlled features until the license is authorized
+            // and SCC latched the Core capability (admin bans deny it separately).
+            if (authorization == null || !authorization.IsAuthorized ||
+                !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(SccGroup.Core))
             {
                 if (showMenu || menuTargetVisible)
                     SetMenuVisible(false);
 
                 CleanupSpawnPreview();
+                SceneObjectsRelease();
+                ReleaseVisionVolumes();
+                ReleaseChamsAnimated(true);
+                ResetMapView();
 
                 // Revocation must stop all active and Harmony-driven features, not just hide the menu.
                 DisableLicensedFeatures();
@@ -971,6 +983,9 @@ namespace RepoInsighware
                 sessionStatsEnabled = false;
                 return;
             }
+
+            ConfigsTick();
+            SceneObjectsTick();
 
             if (showMenu && activeTab == TAB_SPAWN)
                 UpdateSpawnPreview(dt);
@@ -1014,14 +1029,15 @@ namespace RepoInsighware
             }
             else if (itemEspTargets.Count > 0)
             {
-                itemEspTargets.Clear();
+                itemEspScanTimer = 0f;
+                ClearItemEspCaches();
             }
 
             if (espPlayers || playerChams ||
-                activeTab == TAB_OVERVIEW ||
-                activeTab == TAB_PLAYER ||
-                activeTab == TAB_ESP ||
-                activeTab == TAB_ECONOMY)
+                (showMenu && (activeTab == TAB_OVERVIEW ||
+                              activeTab == TAB_PLAYER ||
+                              activeTab == TAB_ESP ||
+                              activeTab == TAB_ECONOMY)))
             {
                 playerRefreshTimer -= Time.unscaledDeltaTime;
 
@@ -1089,6 +1105,7 @@ namespace RepoInsighware
                 playerChams ||
                 monsterChams ||
                 itemChams ||
+                mapViewOutside ||
                 flashlightIntensityEnabled ||
                 flashlightAngleEnabled ||
                 flashlightCrawl;
@@ -1154,9 +1171,7 @@ namespace RepoInsighware
             DisableWorldVisuals();
             DisableLevelGeneration();
             playerChams = false;
-            playerChamsThinOutline = false;
             monsterChams = false;
-            monsterChamsThinOutline = false;
             itemChams = false;
 
             betterVision = false;
@@ -1195,16 +1210,29 @@ namespace RepoInsighware
             if (noclipEnabled)
                 NoclipLateUpdate();
 
+            // Outside the map everything is drawn, inside it the distance is limited.
+            RefreshRenderPose();
+            UpdateMapView();
+
             // The game camera can overwrite fieldOfView during its own Update/LateUpdate.
             // Re-apply our camera settings immediately before rendering so the Overview
             // FOV control remains effective every frame.
-            if (customFov || betterVision || playerChams || playerChamsThinOutline ||
-                monsterChams || monsterChamsThinOutline || itemChams)
+            if (customFov || betterVision || playerChams ||
+                monsterChams || itemChams || mapViewOutside)
                 ApplyCameraFeatures();
 
             // Re-record chams after the game has animated characters this frame.
+            if (playerChams || monsterChams || itemChams)
+            {
+                Camera camera = GetEspCamera();
+                if (camera != null)
+                    SetCameraBasis(camera, renderCameraPosition, renderCameraRotation);
+            }
             UpdatePlayerChams();
             UpdateWorldChams();
+
+            if (Time.frameCount % 30 == 0)
+                ReleaseChamsAnimated(false);
         }
 
         // The license label changes at most once a minute, but the header asks for it on
@@ -1322,8 +1350,24 @@ namespace RepoInsighware
 
             if (current != null && current.type == EventType.Repaint)
             {
+                InvalidateCameraBasis();
+
+                // Nothing below may appear inside the menu windows.
+                OpenEspMask();
+
                 if (showWatermark)
-                    Watermarkss.DrawProfessionalWatermark(watermarkOpacity);
+                {
+                    Rect box = Watermarkss.WmBox;
+                    box.width += 2f;
+                    box.height += 3f;
+                    box.x -= 1f;
+                    for (int i = 0, parts = EspMask.Split(box); i < parts; i++)
+                    {
+                        EspMask.Enter(i);
+                        Watermarkss.DrawProfessionalWatermark(watermarkOpacity);
+                        EspMask.Leave();
+                    }
+                }
 
                 if (espMonsters)
                 {
@@ -1369,6 +1413,9 @@ namespace RepoInsighware
 
                 if (sessionStatsEnabled)
                     DrawSessionStatsPlaque();
+
+                // The ESP tab draws its previews with the same functions, inside the menu.
+                EspMask.Close();
             }
 
             HandlePlaqueDrag();
@@ -1380,23 +1427,8 @@ namespace RepoInsighware
                 return;
             }
 
-            Rect targetRect = mainWindowRect;
-            float progress = Mathf.Clamp01(
-                menuTargetVisible ? Anim.MenuProgress : menuCloseProgress
-            );
-            float ease = Anim.EaseOutCubic(progress);
-            // Entrance gets a whisper of overshoot so the window settles into
-            // place instead of decelerating flat; alpha stays on the cubic.
-            float openEase = menuTargetVisible && progress < 1f
-                ? Anim.EaseOutBack(progress, 1.25f)
-                : ease;
-
-            Rect animatedRect = targetRect;
-            // Keep the existing entrance motion; closing fades quickly in place.
-            animatedRect.x += menuTargetVisible ? Mathf.Lerp(-10f, 0f, openEase) : 0f;
-            animatedRect.y += menuTargetVisible ? Mathf.Lerp(16f, 0f, openEase) : 0f;
-
-            float alpha = menuTargetVisible ? ease : progress;
+            float alpha;
+            Rect animatedRect = GetAnimatedMenuRect(out alpha);
             Color previousGuiColor = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, menuOpacity * alpha);
 
@@ -1631,6 +1663,10 @@ namespace RepoInsighware
             espCosmeticBoxes = false;
             espDeadHeads = false;
             ReleaseCameraModes();
+            SceneObjectsRelease();
+            ReleaseVisionVolumes();
+            ReleaseChamsAnimated(true);
+            ResetMapView();
             VisualWorldRelease();
             LevelGenerationRelease();
 
@@ -2049,7 +2085,7 @@ namespace RepoInsighware
                     return GetCosmeticsContentHeight();
 
                 case TAB_SETTINGS:
-                    return 57f + SettingsInterfaceCardHeight + SettingsExtrasHeight + 10f + 28f + 39f;
+                    return GetSettingsContentHeight();
 
                 case TAB_SPAWN:
                     return 567f;
@@ -8331,6 +8367,19 @@ namespace RepoInsighware
 
         private void DrawLevelSubTabs(Rect strip)
         {
+            int selected = DrawSubTabStrip(strip, LevelSubTabLabels, levelSubTab);
+            if (selected == levelSubTab)
+                return;
+
+            levelSubTab = selected;
+            // Reset transient scroll only when it belongs to the previous
+            // sub-tab; the horizontal level scroll is shared and stays.
+            contentScroll = Vector2.zero;
+        }
+
+        // Shared by Level and Settings. Returns the selected index.
+        private int DrawSubTabStrip(Rect strip, string[] labels, int selectedIndex)
+        {
             const float gap = 6f;
             const float buttonHeight = 26f;
 
@@ -8345,10 +8394,10 @@ namespace RepoInsighware
             }
 
             float buttonY = strip.y + (strip.height - buttonHeight) * 0.5f;
-            float buttonWidth = (strip.width - gap * (LevelSubTabLabels.Length - 1))
-                                / LevelSubTabLabels.Length;
+            float buttonWidth = (strip.width - gap * (labels.Length - 1)) / labels.Length;
+            int result = selectedIndex;
 
-            for (int i = 0; i < LevelSubTabLabels.Length; i++)
+            for (int i = 0; i < labels.Length; i++)
             {
                 Rect buttonRect = new Rect(
                     strip.x + i * (buttonWidth + gap),
@@ -8357,22 +8406,16 @@ namespace RepoInsighware
                     buttonHeight
                 );
 
-                bool selected = levelSubTab == i;
+                bool selected = selectedIndex == i;
 
-                if (DrawLevelSubTabButton(buttonRect, LevelSubTabLabels[i], selected))
-                {
-                    if (levelSubTab != i)
-                    {
-                        levelSubTab = i;
-                        // Reset transient scroll only when it belongs to the previous
-                        // sub-tab; the horizontal level scroll is shared and stays.
-                        contentScroll = Vector2.zero;
-                    }
-                }
+                if (DrawLevelSubTabButton(buttonRect, labels[i], selected))
+                    result = i;
 
                 if (selected)
                     DrawAccentUnderline(new Rect(buttonRect.x, buttonRect.yMax - 1f, buttonRect.width, 2f));
             }
+
+            return result;
         }
 
         private bool DrawLevelSubTabButton(Rect rect, string label, bool selected)
@@ -9415,10 +9458,21 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Settings",
-                "Minimal Insightware interface settings."
+                settingsSubTab == SettingsSubTabConfigs
+                    ? "Save the menu settings and choose what is loaded with the game."
+                    : "Minimal Insightware interface settings."
             );
 
-            float cardTop = area.y + 57f;
+            DrawSettingsSubTabs(new Rect(
+                area.x, area.y + LevelPageHeaderHeight, area.width, LevelSubTabStripHeight));
+
+            if (settingsSubTab == SettingsSubTabConfigs)
+            {
+                DrawConfigsPage(area);
+                return;
+            }
+
+            float cardTop = area.y + SettingsPageTop;
 
             Rect card = new Rect(
                 area.x,
@@ -9834,7 +9888,8 @@ namespace RepoInsighware
 
         private void SetMenuVisible(bool visible)
         {
-            if (visible && (authorization == null || !authorization.IsAuthorized))
+            if (visible && (authorization == null || !authorization.IsAuthorized ||
+                            !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(SccGroup.Menu)))
                 return;
 
             if (visible == menuTargetVisible && (!visible || showMenu))
@@ -9957,43 +10012,52 @@ namespace RepoInsighware
 
         private bool RuntimeLicenseAuthorized => authorization != null && authorization.IsAuthorized;
 
-        public bool InvincibleEnabled => RuntimeLicenseAuthorized && invincible;
-        public bool InfiniteStaminaEnabled => RuntimeLicenseAuthorized && infiniteStamina;
-        public bool InfiniteJumpsEnabled => RuntimeLicenseAuthorized && infiniteJumps;
-        public bool AntiKnockbackEnabled => RuntimeLicenseAuthorized && antiKnockback;
-        public bool NoTumbleEnabled => RuntimeLicenseAuthorized && noTumble;
-        public bool NoFallDamageEnabled => RuntimeLicenseAuthorized && noFallDamage;
-        public float WalkSpeedMultiplier => RuntimeLicenseAuthorized ? walkSpeedMultiplier : 1f;
-        public float CrouchSpeedMultiplier => RuntimeLicenseAuthorized ? crouchSpeedMultiplier : 1f;
-        public float SprintSpeedMultiplier => RuntimeLicenseAuthorized ? sprintSpeedMultiplier : 1f;
-        public float JumpForceMultiplier => RuntimeLicenseAuthorized ? jumpForceMultiplier : 1f;
-        public float GravityMultiplier => RuntimeLicenseAuthorized ? gravityMultiplier : 1f;
-        public bool UnlimitedGrabDistanceEnabled => RuntimeLicenseAuthorized && unlimitedGrabDistance;
-        public bool UnlimitedCosmeticBoxesEnabled => RuntimeLicenseAuthorized && unlimitedCosmeticBoxes;
-        public bool HighStrengthEnabled => RuntimeLicenseAuthorized && highStrength;
-        public bool NoOverloadEnabled => RuntimeLicenseAuthorized && noOverload;
-        public bool EnemyNoHoldTimeEnabled => RuntimeLicenseAuthorized && enemyNoHoldTime;
-        public bool EnemyNoAggroEnabled => RuntimeLicenseAuthorized && enemyNoAggro;
-        public bool InfiniteDeadHeadBatteryEnabled => RuntimeLicenseAuthorized && infiniteDeadHeadBattery;
-        public bool BetterVisionEnabled => RuntimeLicenseAuthorized && betterVision;
-        public bool MaxWeaponBatteryEnabled => RuntimeLicenseAuthorized && maxWeaponBattery;
-        public bool WeaponLaserEnabled => RuntimeLicenseAuthorized && weaponLaser;
-        public bool GunRapidFireEnabled => RuntimeLicenseAuthorized && gunRapidFire;
+        // Per-group SCC capability. IsAuthorized already requires the SCC Core grant;
+        // each feature family additionally asks for its own group at the helper level,
+        // so an admin ban can deny one family and patching a single getter is not enough.
+        private bool RuntimeGroupAuthorized(SccGroup group)
+        {
+            return authorization != null && authorization.IsAuthorized &&
+                   Sentinel_Cicada_Cerbe.SCC.GroupAllowed(group);
+        }
+
+        public bool InvincibleEnabled => RuntimeGroupAuthorized(SccGroup.Player) && invincible;
+        public bool InfiniteStaminaEnabled => RuntimeGroupAuthorized(SccGroup.Player) && infiniteStamina;
+        public bool InfiniteJumpsEnabled => RuntimeGroupAuthorized(SccGroup.Player) && infiniteJumps;
+        public bool AntiKnockbackEnabled => RuntimeGroupAuthorized(SccGroup.Player) && antiKnockback;
+        public bool NoTumbleEnabled => RuntimeGroupAuthorized(SccGroup.Player) && noTumble;
+        public bool NoFallDamageEnabled => RuntimeGroupAuthorized(SccGroup.Player) && noFallDamage;
+        public float WalkSpeedMultiplier => RuntimeGroupAuthorized(SccGroup.Player) ? walkSpeedMultiplier : 1f;
+        public float CrouchSpeedMultiplier => RuntimeGroupAuthorized(SccGroup.Player) ? crouchSpeedMultiplier : 1f;
+        public float SprintSpeedMultiplier => RuntimeGroupAuthorized(SccGroup.Player) ? sprintSpeedMultiplier : 1f;
+        public float JumpForceMultiplier => RuntimeGroupAuthorized(SccGroup.Player) ? jumpForceMultiplier : 1f;
+        public float GravityMultiplier => RuntimeGroupAuthorized(SccGroup.Player) ? gravityMultiplier : 1f;
+        public bool UnlimitedGrabDistanceEnabled => RuntimeGroupAuthorized(SccGroup.Player) && unlimitedGrabDistance;
+        public bool UnlimitedCosmeticBoxesEnabled => RuntimeGroupAuthorized(SccGroup.World) && unlimitedCosmeticBoxes;
+        public bool HighStrengthEnabled => RuntimeGroupAuthorized(SccGroup.Player) && highStrength;
+        public bool NoOverloadEnabled => RuntimeGroupAuthorized(SccGroup.Player) && noOverload;
+        public bool EnemyNoHoldTimeEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && enemyNoHoldTime;
+        public bool EnemyNoAggroEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && enemyNoAggro;
+        public bool InfiniteDeadHeadBatteryEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && infiniteDeadHeadBattery;
+        public bool BetterVisionEnabled => RuntimeGroupAuthorized(SccGroup.Visuals) && betterVision;
+        public bool MaxWeaponBatteryEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && maxWeaponBattery;
+        public bool WeaponLaserEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && weaponLaser;
+        public bool GunRapidFireEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunRapidFire;
         public float GunRapidFireCooldown => Mathf.Clamp(gunRapidFireCooldown, 0.05f, 1f);
-        public bool GunExtraBulletsEnabled => RuntimeLicenseAuthorized && gunExtraBullets;
+        public bool GunExtraBulletsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunExtraBullets;
         public int GunBulletCount => Mathf.Clamp(gunBulletCount, 1, 10);
-        public bool GunSilentShotsEnabled => RuntimeLicenseAuthorized && gunSilentShots;
-        public bool GunNoMisfireEnabled => RuntimeLicenseAuthorized && gunNoMisfire;
-        public bool FlashlightCrawlEnabled => RuntimeLicenseAuthorized && flashlightCrawl;
-        public bool ValuableNoDamageEnabled => RuntimeLicenseAuthorized && valuableNoDamage;
-        public bool MapFilterEnabled => RuntimeLicenseAuthorized && mapFilterEnabled;
+        public bool GunSilentShotsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunSilentShots;
+        public bool GunNoMisfireEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoMisfire;
+        public bool FlashlightCrawlEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightCrawl;
+        public bool ValuableNoDamageEnabled => RuntimeGroupAuthorized(SccGroup.World) && valuableNoDamage;
+        public bool MapFilterEnabled => RuntimeGroupAuthorized(SccGroup.World) && mapFilterEnabled;
         public bool HostOrSoloCached => cachedHostOrSolo;
         public PlayerAvatar LocalPlayer => localPlayer;
-        public bool FreeShopEnabled => RuntimeLicenseAuthorized && freeShop;
-        public bool ShopPurchaseWithoutFundsEnabled => RuntimeLicenseAuthorized && shopBuyWithoutFunds;
-        public bool FastTokenSpendEnabled => RuntimeLicenseAuthorized && fastTokenSpend;
-        public bool DamageMultiplierEnabled => RuntimeLicenseAuthorized && damageMultiplierEnabled;
-        public float DamageMultiplierValue => RuntimeLicenseAuthorized ? damageMultiplierValue : 1f;
+        public bool FreeShopEnabled => RuntimeGroupAuthorized(SccGroup.World) && freeShop;
+        public bool ShopPurchaseWithoutFundsEnabled => RuntimeGroupAuthorized(SccGroup.World) && shopBuyWithoutFunds;
+        public bool FastTokenSpendEnabled => RuntimeGroupAuthorized(SccGroup.World) && fastTokenSpend;
+        public bool DamageMultiplierEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && damageMultiplierEnabled;
+        public float DamageMultiplierValue => RuntimeGroupAuthorized(SccGroup.Combat) ? damageMultiplierValue : 1f;
 
         public bool IsLocalPlayerController(PlayerController controller)
         {
@@ -10019,6 +10083,7 @@ namespace RepoInsighware
         public bool IsMapBanned(int index)
         {
             return
+                RuntimeGroupAuthorized(SccGroup.World) &&
                 mapFilterEnabled &&
                 bannedMapIndexes.Contains(index);
         }
