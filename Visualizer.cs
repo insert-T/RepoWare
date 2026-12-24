@@ -6,9 +6,11 @@
 // Everything here is client-side drawing only. Cart discovery and values are
 // cached (search ~0.8 s, value reads ~0.2 s); valuable rings use fresh
 // renderer bounds on Repaint, filtered to the renderers that surround the
-// object's live physics centre, so each ring hugs that object's real support
-// height (floor / shelf / tabletop / mid-air) instead of pinning every ring
-// to one fixed height.
+// object's live transform centre (the pose the camera renders), so each ring
+// hugs that object's real support height (floor / shelf / tabletop / mid-air)
+// instead of pinning every ring to one fixed height. Rings are drawn through
+// the WorldVisuals pipeline (VisualPrepareFrame + VisualSegmentW/VisualDiscFill)
+// - the same drawing the rollback's ground rings use.
 
 using HarmonyLib;
 using Insightware.Styles;
@@ -87,11 +89,14 @@ namespace RepoInsighware
             public Vector3 Center;          // last trusted world position
             public float Radius;
             public float Alpha;             // distance-based base alpha
+            public float Distance;          // last distance to the player (nearest-first cut)
         }
 
         private readonly Dictionary<int, ValuableRingFadeState> valuableRingFades =
             new Dictionary<int, ValuableRingFadeState>(32);
         private readonly List<int> valuableRingFadeKeyScratch = new List<int>(32);
+        private readonly List<KeyValuePair<int, ValuableRingFadeState>> valuableRingDrawScratch =
+            new List<KeyValuePair<int, ValuableRingFadeState>>(32);
 
         private GUIStyle visualizerHudStyle;
         private GUIStyle statsLabelStyle;
@@ -383,8 +388,21 @@ namespace RepoInsighware
 
             Rect ringCard = new Rect(area.x, y, area.width, VisualizerRingCardHeight);
             DrawCard(ringCard, "VALUABLE RINGS");
+            // Тёмно-жёлтая подпись "временно не работает"
+            Color oldColor = GUI.color;
+            GUI.color = new Color(0.7f, 0.6f, 0.1f);
+            GUI.Label(new Rect(ringCard.x + 12f, ringCard.y + 35f + 22f, ringCard.width - 24f, 20f),
+                "Temporarily not working, please wait for a fix");
+            GUI.color = oldColor;
+
+            // Тогл отключён — не реагирует на клики
+            GUI.enabled = false;
             DrawToggle(new Rect(ringCard.x + 12f, ringCard.y + 35f, ringCard.width - 24f, 20f),
                 "Ground Rings Under Valuables", ref valuableRingEnabled);
+            GUI.enabled = true;
+
+            valuableRingEnabled = false;
+
             Rect ringSliders = new Rect(ringCard.x + 12f, ringCard.y + 60f, ringCard.width - 24f, 52f);
             DrawSlider(ringSliders, 0f, "Range", ref valuableRingMaxDistance, 10f, 60f, "0m");
             DrawSlider(ringSliders, 26f, "Min Value", ref valuableRingMinValue, 0f, 5000f, "$#,##0");
@@ -644,43 +662,36 @@ namespace RepoInsighware
             return false;
         }
 
-        // Strict ring placement, measured fresh every frame.
-        // The centre comes straight from the rigidbody (no ESP smoothing and no
-        // eased offsets: both lagged behind moving/rolling valuables, and the ring
-        // ended up detached from the object). One primary renderer drives the size:
-        // the smallest enabled mesh whose bounds contain the centre of mass (or the
-        // single nearest mesh for odd shapes), so stray large or secondary
-        // renderers can no longer drag the ring across the room.
+        // Ring placement: PINNED to the item's live world point.
+        // The ring centre is exactly the point the item label is anchored to
+        // (GetItemLiveCenter) - no renderer-bounds offset of any kind. The old
+        // bounds-based shift (centre XZ + floor height Y from renderer bounds)
+        // was the last thing that could detach the ring from the object: bounds
+        // come from renderer state (LOD levels, animation/physics timing) and
+        // drifted away from the item's world point while the player moved, so
+        // the ring floated while the label stayed glued. Only the RADIUS still
+        // comes from the renderers - a scalar, it cannot make the ring wander.
         private static bool TryGetValuableRingPlacement(
-            ItemEspTarget target, out Vector3 ringCenter, out float radius)
+            ItemEspTarget target, Vector3 liveCenter, out Vector3 ringCenter, out float radius)
         {
             ringCenter = Vector3.zero;
             radius = 0.55f;
             if (target == null || target.Root == null)
                 return false;
 
-            Vector3 com;
-            if (target.Body != null)
-                com = target.Body.worldCenterOfMass;
-            else if (target.Anchor != null)
-                com = target.Anchor.position;
-            else
-                com = target.Root.transform.position;
+            // Exactly the item's world point - the same one the label uses.
+            ringCenter = liveCenter;
 
             Bounds bounds;
-            if (!TryGetPrimaryRingBounds(target, com, out bounds))
+            if (TryGetPrimaryRingBounds(target, liveCenter, out bounds))
             {
-                ringCenter = com + new Vector3(0f, -0.3f, 0f);
-                radius = 0.55f;
-                return true;
+                radius = Mathf.Clamp(
+                    Mathf.Max(bounds.size.x, bounds.size.z) * 0.56f + 0.06f, 0.30f, 1.8f);
             }
-
-            float dx = Mathf.Clamp(bounds.center.x - com.x, -0.75f, 0.75f);
-            float dz = Mathf.Clamp(bounds.center.z - com.z, -0.75f, 0.75f);
-            float y = Mathf.Clamp(bounds.min.y + 0.03f, com.y - 1.6f, com.y + 0.15f);
-            ringCenter = new Vector3(com.x + dx, y, com.z + dz);
-            radius = Mathf.Clamp(
-                Mathf.Max(bounds.size.x, bounds.size.z) * 0.56f + 0.06f, 0.30f, 1.8f);
+            else
+            {
+                radius = 0.55f;
+            }
             return true;
         }
 
@@ -760,7 +771,12 @@ namespace RepoInsighware
             return new Color(b, b, b, Mathf.Clamp01(alpha));
         }
 
-        private static void DrawValuableRingCircle(
+        // The rings draw through the shared WorldVisuals pipeline instead of a
+        // ring-local projection: VisualPrepareFrame builds the view-projection
+        // once per frame and every ring point goes through VisualSegmentW /
+        // VisualDiscFill - the same drawing the rollback's ground rings use.
+
+        private void DrawValuableRingCircle(
             Vector3 center, float radius, float alpha, float now,
             float phaseOffset, float halfMeters, int dashPeriod, int dashOn, int dashOffset)
         {
@@ -876,6 +892,10 @@ namespace RepoInsighware
 
             float now = Time.unscaledTime;
             float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
+            // Rings draw through the same per-frame pipeline as the other world
+            // visuals (paths, cones, spheres): VisualPrepareFrame builds the
+            // view-projection once and every ring point is projected with it -
+            // the drawing the rollback's ground rings use.
             if (visualFrameCam != cam || !Mathf.Approximately(visualFrameTime, now))
                 VisualPrepareFrame(cam);
 
@@ -892,11 +912,13 @@ namespace RepoInsighware
                 if (target.Value < valuableRingMinValue)
                     continue;
 
-                // Strict live placement every frame (see TryGetValuableRingPlacement):
-                // no smoothed centre, no eased offset - the ring is welded to the object.
+                // The ring hangs off the SAME live centre the item label uses
+                // (GetItemLiveCenter) - the ESP's own world point - with no eased
+                // offset, so it is welded to the object exactly like the label.
+                Vector3 liveCenter = GetItemLiveCenter(target, GetItemLabelCache(target));
                 Vector3 baseCenter;
                 float radius;
-                if (!TryGetValuableRingPlacement(target, out baseCenter, out radius))
+                if (!TryGetValuableRingPlacement(target, liveCenter, out baseCenter, out radius))
                     continue;
 
                 float distance = Vector3.Distance(origin, baseCenter);
@@ -923,6 +945,7 @@ namespace RepoInsighware
                 state.Center = baseCenter;
                 state.Radius = radius;
                 state.Alpha = Mathf.Lerp(0.25f, 0.85f, distanceFade);
+                state.Distance = distance;
             }
 
             // --- smooth appearance / disappearance -------------------------
@@ -947,13 +970,23 @@ namespace RepoInsighware
             for (int i = 0; i < valuableRingFadeKeyScratch.Count; i++)
                 valuableRingFades.Remove(valuableRingFadeKeyScratch[i]);
 
-            int ringCount = 0;
+            // Fill the draw list deterministically. The dictionary's enumeration
+            // order shifts whenever an entry is added or removed, so taking the
+            // first 24 as-is made a random subset blink around the screen when
+            // more rings were in range than the buffers hold: nearest now wins.
+            valuableRingDrawScratch.Clear();
             foreach (KeyValuePair<int, ValuableRingFadeState> pair in valuableRingFades)
+                valuableRingDrawScratch.Add(pair);
+            if (valuableRingDrawScratch.Count > valuableRingScratchCenters.Length)
+                valuableRingDrawScratch.Sort(RingFadeDistanceComparison);
+
+            int ringCount = 0;
+            for (int i = 0; i < valuableRingDrawScratch.Count; i++)
             {
                 if (ringCount >= valuableRingScratchCenters.Length)
                     break;
 
-                ValuableRingFadeState state = pair.Value;
+                ValuableRingFadeState state = valuableRingDrawScratch[i].Value;
                 if (state.Fade <= 0.004f)
                     continue;
 
@@ -1012,6 +1045,14 @@ namespace RepoInsighware
             {
                 GL.PopMatrix();
             }
+        }
+
+        // Nearest first when more rings are in range than the scratch buffers hold.
+        private static int RingFadeDistanceComparison(
+            KeyValuePair<int, ValuableRingFadeState> a,
+            KeyValuePair<int, ValuableRingFadeState> b)
+        {
+            return a.Value.Distance.CompareTo(b.Value.Distance);
         }
 
         // ============================================================

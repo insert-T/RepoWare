@@ -111,6 +111,10 @@ namespace RepoInsighware
         private LiquidGlassBlur watermarkGlassBlur;
         private Camera watermarkGlassCamera;
         private bool ownsWatermarkGlass;
+        // The Rapid Fire settings popup gets its own glass surface while open.
+        private LiquidGlassBlur rapidGlassBlur;
+        private Camera rapidGlassCamera;
+        private bool ownsRapidGlass;
         // Corner radius of the Island pill, mirrored from IslandWindow each frame
         // so the glass mask matches the panel's rounded corners.
         private float islandGlassRadius = 24f;
@@ -402,11 +406,22 @@ namespace RepoInsighware
         private bool maxWeaponBattery;
         private bool weaponLaser;
         private bool gunRapidFire;
-        private float gunRapidFireCooldown = 0.15f;
+        private float gunRapidFireCooldown = 0.05f;
+        private bool gunHoldFire;
         private bool gunExtraBullets;
         private int gunBulletCount = 3;
         private bool gunSilentShots;
         private bool gunNoMisfire;
+        private bool gunNoRecoil;
+        private bool gunNoEffects;
+
+        // Rapid Fire settings popup - opened with the animated gear next to the
+        // Rapid Fire toggle; its own GUI.Window, drawn above the menu.
+        private const int RapidFirePopupId = 4714;
+        private Rect rapidFirePopupRect = new Rect(0f, 0f, 280f, 156f);
+        private bool rapidFirePopupOpen;
+        private float rapidGearAngle;
+        private float rapidGearHover;
 
         // ============================================================
         // DAMAGE MULTIPLIER
@@ -1188,9 +1203,12 @@ namespace RepoInsighware
             maxWeaponBattery = false;
             weaponLaser = false;
             gunRapidFire = false;
+            gunHoldFire = false;
             gunExtraBullets = false;
             gunSilentShots = false;
             gunNoMisfire = false;
+            gunNoRecoil = false;
+            gunNoEffects = false;
             damageMultiplierEnabled = false;
             freeShop = false;
             shopBuyWithoutFunds = false;
@@ -1466,6 +1484,7 @@ namespace RepoInsighware
             ClampWindowToScreen();
 
             DrawEnemyPopup();
+            DrawRapidFirePopup();
             DrawIsland();
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
@@ -1539,6 +1558,7 @@ namespace RepoInsighware
             // Island + Watermark liquid-glass surfaces, each on its own instance.
             UpdateIslandGlass();
             UpdateWatermarkGlass();
+            UpdateRapidGlass();
         }
 
         // The menu, the Island and the watermark share one Camera.main lookup per frame.
@@ -1627,6 +1647,18 @@ namespace RepoInsighware
                 g.Configure(Watermarkss.WmBox, true, watermarkOpacity, 10f);
                 Watermarkss.WmGlassBlur = g;
             }
+        }
+
+        private void UpdateRapidGlass()
+        {
+            if (!rapidFirePopupOpen || !menuTargetVisible || activeTab != TAB_SELF)
+            {
+                ReleaseGlass(ref rapidGlassBlur, ref rapidGlassCamera, ref ownsRapidGlass);
+                return;
+            }
+            LiquidGlassBlur g = EnsureGlass(ref rapidGlassBlur, ref rapidGlassCamera, ref ownsRapidGlass);
+            if (g != null)
+                g.Configure(rapidFirePopupRect, true, menuOpacity);
         }
 
         private void ReleaseLiquidGlassBlur()
@@ -2325,30 +2357,23 @@ namespace RepoInsighware
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
-                rapidFireRow,
+                new Rect(
+                    rapidFireRow.x,
+                    rapidFireRow.y,
+                    rapidFireRow.width - 26f,
+                    rapidFireRow.height
+                ),
                 "Rapid Fire",
                 ref gunRapidFire
             );
             DrawHostBadge(rapidFireRow);
+            DrawRapidFireGear(rapidFireRow);
 
-            DrawSlider(
-                new Rect(
-                    weaponCard.x + 12f,
-                    weaponCard.y + 158f,
-                    weaponCard.width - 24f,
-                    22f
-                ),
-                0f,
-                "Cooldown",
-                ref gunRapidFireCooldown,
-                0.05f,
-                1f,
-                "0.00s"
-            );
+            // The fire-rate slider lives in the Rapid Fire popup (gear button).
 
             Rect extraBulletsRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 184f,
+                weaponCard.y + 160f,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2361,7 +2386,7 @@ namespace RepoInsighware
             DrawSliderInt(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 208f,
+                    weaponCard.y + 184f,
                     weaponCard.width - 24f,
                     22f
                 ),
@@ -2374,7 +2399,7 @@ namespace RepoInsighware
 
             Rect silentShotsRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 234f,
+                weaponCard.y + 210f,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2386,7 +2411,7 @@ namespace RepoInsighware
 
             Rect noMisfireRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 257f,
+                weaponCard.y + 233f,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2395,6 +2420,17 @@ namespace RepoInsighware
                 ref gunNoMisfire
             );
             DrawHostBadge(noMisfireRow);
+
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 257f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "No Recoil",
+                ref gunNoRecoil
+            );
 
             DrawCardDescription(
                 new Rect(
@@ -2408,6 +2444,185 @@ namespace RepoInsighware
 
             float statusY = secondRowY - area.y + 304f + 8f;
             DrawStatus(area, statusY);
+        }
+
+        // ============================================================
+        // RAPID FIRE GEAR + SETTINGS POPUP
+        // ============================================================
+
+        // Animated gear next to the Rapid Fire toggle, in the spirit of the
+        // Dynamic Island gear: brightens on hover and spins while the popup is
+        // open. Clicking it opens a separate settings window above the menu
+        // instead of putting the settings into the main menu.
+        private void DrawRapidFireGear(Rect row)
+        {
+            Rect gearRect = new Rect(row.xMax - 20f, row.y, 20f, 20f);
+            Event e = Event.current;
+            if (e == null)
+                return;
+
+            bool hover = gearRect.Contains(e.mousePosition);
+
+            if (e.type == EventType.Repaint)
+            {
+                float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+                rapidGearHover = Approach(rapidGearHover, hover ? 1f : 0f, 14f, dt);
+
+                if (rapidFirePopupOpen)
+                {
+                    rapidGearAngle += 140f * dt;
+                    // An eight-tooth gear is 45-degree symmetric; keep the
+                    // angle small so float precision stays fine.
+                    if (rapidGearAngle > 90000f)
+                        rapidGearAngle -= 90000f;
+                }
+                else
+                {
+                    rapidGearAngle = Approach(rapidGearAngle, 0f, 260f, dt);
+                }
+
+                Color previous = GUI.color;
+
+                FillRounded(gearRect, 6f, new Color(
+                    1f, 1f, 1f,
+                    0.10f * rapidGearHover + (rapidFirePopupOpen ? 0.08f : 0f)));
+
+                float turn = rapidGearAngle + rapidGearHover * 20f;
+                const float size = 15f;
+                Color tint = Color.Lerp(
+                    UIThemeStyleRender.TextMuted,
+                    Color.white,
+                    Mathf.Max(rapidGearHover, rapidFirePopupOpen ? 1f : 0f));
+                GUI.color = tint;
+                GUI.DrawTexture(
+                    new Rect(
+                        gearRect.center.x - size * 0.5f,
+                        gearRect.center.y - size * 0.5f,
+                        size,
+                        size),
+                    IslandGearTexture(turn),
+                    ScaleMode.StretchToFill,
+                    true);
+                GUI.color = previous;
+            }
+
+            if (e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                e.Use();
+                ToggleRapidFirePopup(gearRect);
+            }
+        }
+
+        private void ToggleRapidFirePopup(Rect gearRect)
+        {
+            rapidFirePopupOpen = !rapidFirePopupOpen;
+            if (!rapidFirePopupOpen)
+                return;
+
+            // Drop the popup just under the gear, clamped to the screen.
+            Vector2 screen = GUIUtility.GUIToScreenPoint(gearRect.center);
+            rapidFirePopupRect.x = Mathf.Clamp(
+                screen.x - rapidFirePopupRect.width * 0.5f,
+                8f,
+                Mathf.Max(8f, Screen.width - rapidFirePopupRect.width - 8f));
+            rapidFirePopupRect.y = Mathf.Clamp(
+                screen.y + 18f,
+                8f,
+                Mathf.Max(8f, Screen.height - rapidFirePopupRect.height - 8f));
+        }
+
+        private void DrawRapidFirePopup()
+        {
+            if (!rapidFirePopupOpen || !menuTargetVisible ||
+                activeTab != TAB_SELF || !stylesInitialized)
+                return;
+
+            rapidFirePopupRect = GUI.Window(
+                RapidFirePopupId,
+                rapidFirePopupRect,
+                RapidFirePopupWindow,
+                GUIContent.none,
+                modernWindowStyle);
+            GUI.BringWindowToFront(RapidFirePopupId);
+        }
+
+        private void RapidFirePopupWindow(int id)
+        {
+            float width = rapidFirePopupRect.width;
+            float height = rapidFirePopupRect.height;
+            Color previous = GUI.color;
+            float inheritedAlpha = Mathf.Clamp01(previous.a);
+
+            // Same order as the main menu window: the liquid-glass crop of the
+            // blurred backdrop first, then the themed surface with its specular
+            // edge and keyline, then every control on top.
+            if (rapidGlassBlur != null)
+                rapidGlassBlur.DrawWindow(new Rect(0f, 0f, width, height), inheritedAlpha);
+
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(menuOpacity / 0.96f) * inheritedAlpha);
+            DrawRoundedSurface(new Rect(0f, 0f, width, height), windowBackground);
+
+            GUI.color = new Color(1f, 1f, 1f, 0.12f * inheritedAlpha);
+            GUI.DrawTexture(
+                new Rect(16f, 1f, Mathf.Max(0f, width - 32f), 1f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+            GUI.color = new Color(1f, 1f, 1f, 0.035f * inheritedAlpha);
+            GUI.DrawTexture(
+                new Rect(1f, 12f, 1f, Mathf.Max(0f, height - 24f)),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+
+            GUI.color = Color.white;
+            GUI.Label(new Rect(14f, 10f, width - 54f, 22f), "Rapid Fire", brandStyle);
+
+            if (DrawActionButton(new Rect(width - 36f, 9f, 24f, 24f), "×", UIThemeStyleRender.Accent))
+                rapidFirePopupOpen = false;
+
+            DrawToggle(
+                new Rect(14f, 42f, width - 28f, 20f),
+                "Hold to Fire",
+                ref gunHoldFire
+            );
+
+            GUI.color = Color.white;
+            GUI.Label(
+                new Rect(14f, 66f, width - 28f, 16f),
+                "Hold the shoot key to fire non-stop.",
+                bodyStyle
+            );
+
+            // Fire rate: stored in seconds, shown in milliseconds (1-100 ms).
+            float sliderY = 90f;
+            GUI.Label(new Rect(14f, sliderY, 104f, 22f), "Fire rate", bodyStyle);
+
+            float next = GUI.HorizontalSlider(
+                new Rect(122f, sliderY + 6f, width - 196f, 12f),
+                gunRapidFireCooldown,
+                0.001f,
+                0.1f,
+                modernSliderStyle,
+                modernSliderThumbStyle);
+            gunRapidFireCooldown =
+                Mathf.Round(Mathf.Clamp(next, 0.001f, 0.1f) * 1000f) / 1000f;
+
+            if (IsRepaintEvent())
+            {
+                DrawSliderValueChip(
+                    new Rect(width - 68f, sliderY + 1f, 56f, 20f),
+                    Mathf.Round(gunRapidFireCooldown * 1000f) + " ms");
+            }
+
+            DrawToggle(
+                new Rect(14f, 118f, width - 28f, 20f),
+                "No Gun Effects",
+                ref gunNoEffects
+            );
+
+            GUI.color = previous;
+            GUI.DragWindow(new Rect(0f, 0f, width - 42f, 34f));
         }
 
         // ============================================================
@@ -2566,7 +2781,7 @@ namespace RepoInsighware
                 GUI.color = previous;
             }
 
-            // Selection caption.
+            // Selection captio
             string caption = selectedEntry != null
                 ? "Selected: " + selectedEntry.Name +
                   (selectedEntry.HealAmount > 0.5f
@@ -9103,6 +9318,7 @@ namespace RepoInsighware
 
             if (value &&
                 (label == "Rapid Fire" ||
+                 label == "Hold to Fire" ||
                  label == "Extra Bullets" ||
                  label == "Silent Shots" ||
                  label == "No Misfire"))
@@ -10043,11 +10259,14 @@ namespace RepoInsighware
         public bool MaxWeaponBatteryEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && maxWeaponBattery;
         public bool WeaponLaserEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && weaponLaser;
         public bool GunRapidFireEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunRapidFire;
-        public float GunRapidFireCooldown => Mathf.Clamp(gunRapidFireCooldown, 0.05f, 1f);
+        public float GunRapidFireCooldown => Mathf.Clamp(gunRapidFireCooldown, 0.001f, 0.1f);
+        public bool GunHoldFireEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunHoldFire && gunRapidFire && !menuTargetVisible;
         public bool GunExtraBulletsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunExtraBullets;
         public int GunBulletCount => Mathf.Clamp(gunBulletCount, 1, 10);
         public bool GunSilentShotsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunSilentShots;
         public bool GunNoMisfireEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoMisfire;
+        public bool GunNoRecoilEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoRecoil;
+        public bool GunNoEffectsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoEffects;
         public bool FlashlightCrawlEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightCrawl;
         public bool ValuableNoDamageEnabled => RuntimeGroupAuthorized(SccGroup.World) && valuableNoDamage;
         public bool MapFilterEnabled => RuntimeGroupAuthorized(SccGroup.World) && mapFilterEnabled;

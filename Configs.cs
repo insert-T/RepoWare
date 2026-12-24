@@ -111,11 +111,14 @@ namespace RepoInsighware
             ConfigBool(weapons, "MaxBattery", () => ref maxWeaponBattery);
             ConfigBool(weapons, "LaserSight", () => ref weaponLaser);
             ConfigBool(weapons, "RapidFire", () => ref gunRapidFire);
-            ConfigFloat(weapons, "RapidFireCooldown", () => ref gunRapidFireCooldown, 0.05f, 1f);
+            ConfigBool(weapons, "HoldToFire", () => ref gunHoldFire);
+            ConfigFloat(weapons, "RapidFireCooldown", () => ref gunRapidFireCooldown, 0.001f, 0.1f);
             ConfigBool(weapons, "ExtraBullets", () => ref gunExtraBullets);
             ConfigInt(weapons, "BulletCount", () => ref gunBulletCount, 1, 10);
             ConfigBool(weapons, "SilentShots", () => ref gunSilentShots);
             ConfigBool(weapons, "NoMisfire", () => ref gunNoMisfire);
+            ConfigBool(weapons, "NoRecoil", () => ref gunNoRecoil);
+            ConfigBool(weapons, "NoGunEffects", () => ref gunNoEffects);
             ConfigBool(weapons, "DamageMultiplier", () => ref damageMultiplierEnabled);
             ConfigFloat(weapons, "DamageMultiplierValue", () => ref damageMultiplierValue, 0.5f, 10f);
 

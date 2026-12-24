@@ -451,12 +451,35 @@ namespace RepoInsighware
         // FRAME PREPARATION  (data gathering + projection, no drawing)
         // ============================================================
 
-        private void VisualPrepareFrame(Camera cam)
+        // Rebuilds the projection from the camera TRANSFORM, never from the engine's
+        // render-time matrices. projectionMatrix/worldToCameraMatrix are snapshots taken
+        // when the camera last rendered: the frame is first prepared during the Layout
+        // GUI pass, before this frame's render, so those matrices still hold last
+        // frame's pose. Everything projected through them then lags the rendered
+        // picture by one frame and swims while the camera turns - the value rings
+        // were the most visible victims, being thin lines around small objects.
+        // The labels never drifted because EspWorldToViewport already reads the
+        // live transform every Repaint; worldToLocalMatrix + fov/aspect are plain
+        // transform data and always describe the frame being drawn.
+        private void VisualRefreshProjection(Camera cam)
         {
-            Matrix4x4 proj = cam.projectionMatrix;
+            Matrix4x4 proj;
+            if (cam.orthographic)
+            {
+                proj = cam.projectionMatrix;
+            }
+            else
+            {
+                float aspect = cam.aspect;
+                if (!(aspect > 0f) || float.IsNaN(aspect) || float.IsInfinity(aspect))
+                    aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 1f;
+
+                proj = Matrix4x4.Perspective(
+                    cam.fieldOfView, aspect, cam.nearClipPlane, cam.farClipPlane);
+            }
 
             visualFrameCam = cam;
-            visualVP = proj * cam.worldToCameraMatrix;
+            visualVP = proj * cam.transform.worldToLocalMatrix;
             visualCamPos = cam.transform.position;
             // The lines are drawn over the finished picture, so they need screen pixels. The
             // camera's own pixelRect belongs to the texture it renders into, whose size differs.
@@ -467,6 +490,11 @@ namespace RepoInsighware
             visualProjScaleY = proj.m11 * visualPixH * 0.5f;
             visualFrameTime = Time.unscaledTime;
             visualFrameDt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
+        }
+
+        private void VisualPrepareFrame(Camera cam)
+        {
+            VisualRefreshProjection(cam);
 
             visualEnemyCount = 0;
             visualLabelCount = 0;

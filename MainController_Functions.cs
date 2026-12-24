@@ -8897,6 +8897,8 @@ namespace RepoInsighware
             public int numberOfBullets;
             public float investigateRadius;
             public float misfirePercentageChange;
+            public float gunRecoilForce;
+            public float cameraShakeMultiplier;
         }
 
         private static readonly Dictionary<ItemGun, GunDefaults> defaults =
@@ -8919,7 +8921,9 @@ namespace RepoInsighware
                     buildUpTime = gun.buildUpTime,
                     numberOfBullets = gun.numberOfBullets,
                     investigateRadius = gun.investigateRadius,
-                    misfirePercentageChange = gun.misfirePercentageChange
+                    misfirePercentageChange = gun.misfirePercentageChange,
+                    gunRecoilForce = gun.gunRecoilForce,
+                    cameraShakeMultiplier = gun.cameraShakeMultiplier
                 };
                 defaults[gun] = d;
             }
@@ -8928,6 +8932,7 @@ namespace RepoInsighware
             bool extra = controller != null && controller.GunExtraBulletsEnabled;
             bool silent = controller != null && controller.GunSilentShotsEnabled;
             bool noMisfire = controller != null && controller.GunNoMisfireEnabled;
+            bool noRecoil = controller != null && controller.GunNoRecoilEnabled;
 
             gun.shootCooldown = rapid
                 ? Mathf.Min(d.shootCooldown, controller.GunRapidFireCooldown)
@@ -8942,6 +8947,9 @@ namespace RepoInsighware
             gun.investigateRadius = silent ? 0f : d.investigateRadius;
 
             gun.misfirePercentageChange = noMisfire ? 0f : d.misfirePercentageChange;
+
+            gun.gunRecoilForce = noRecoil ? 0f : d.gunRecoilForce;
+            gun.cameraShakeMultiplier = noRecoil ? 0f : d.cameraShakeMultiplier;
         }
 
         private static void Cleanup()
@@ -8966,6 +8974,180 @@ namespace RepoInsighware
     [HarmonyPatch]
     internal static class IW_ItemGunPatch
     {
+        // ---- hold-to-fire ------------------------------------------------
+        // While the shoot key is held, ItemGun.Shoot() is re-invoked at the
+        // rapid-fire rate so the weapon keeps firing without re-pressing the
+        // key. Everything game-side (Shoot, the input layer) is resolved by
+        // reflection: no new compile-time references to game members.
+        private static MethodInfo gunShootMethod;
+        private static bool gunShootResolved;
+        private static bool gunShootMissingLogged;
+
+        private static MethodInfo inputHoldMethod;
+        private static MethodInfo noTextInputMethod;
+        private static object inputInteractKey;
+        private static bool inputResolved;
+
+        private static ItemGun holdFireGun;
+        private static float holdFireNextShot;
+
+        private static void ResolveGunShoot()
+        {
+            if (gunShootResolved)
+                return;
+            gunShootResolved = true;
+            try
+            {
+                gunShootMethod = typeof(ItemGun).GetMethod(
+                    "Shoot",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+            }
+            catch
+            {
+                gunShootMethod = null;
+            }
+        }
+
+        private static void ResolveShootInput()
+        {
+            if (inputResolved)
+                return;
+            inputResolved = true;
+            try
+            {
+                // The game's action enum is a global type in Assembly-CSharp;
+                // custom keybinds cast ints into it, so it has always been there.
+                Type keyType = typeof(SemiFunc).Assembly.GetType("InputKey");
+                if (keyType != null && keyType.IsEnum)
+                {
+                    inputInteractKey = Enum.Parse(keyType, "Interact");
+                    inputHoldMethod = typeof(SemiFunc).GetMethod(
+                        "InputHold",
+                        BindingFlags.Public | BindingFlags.Static,
+                        null,
+                        new[] { keyType },
+                        null);
+                    if (inputHoldMethod == null)
+                        inputInteractKey = null;
+                }
+
+                noTextInputMethod = typeof(SemiFunc).GetMethod(
+                    "NoTextInputsActive",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+            }
+            catch
+            {
+                inputHoldMethod = null;
+                inputInteractKey = null;
+                noTextInputMethod = null;
+            }
+        }
+
+        // True while the shoot key may fire: chat/menus suppress the action,
+        // the rebindable Interact action counts first, E is the legacy fallback.
+        private static bool ShootButtonHeld()
+        {
+            ResolveShootInput();
+
+            if (noTextInputMethod != null)
+            {
+                try
+                {
+                    if (!(bool)noTextInputMethod.Invoke(null, null))
+                        return false;
+                }
+                catch { }
+            }
+
+            if (inputHoldMethod != null && inputInteractKey != null)
+            {
+                try
+                {
+                    if ((bool)inputHoldMethod.Invoke(null, new[] { inputInteractKey }))
+                        return true;
+                }
+                catch { }
+            }
+
+            return Input.GetKey(KeyCode.E);
+        }
+
+        private static void HoldFireTick(ItemGun gun, MainController controller)
+        {
+            bool modeOn = controller.GunHoldFireEnabled;
+
+            bool localHeld = false;
+            if (modeOn)
+            {
+                PhysGrabObject grab = InsightwarePatchUtil.GetFieldValue<PhysGrabObject>(
+                    gun, typeof(ItemGun), "physGrabObject");
+                localHeld = grab != null && grab.grabbedLocal;
+            }
+
+            bool want = modeOn && localHeld && ShootButtonHeld();
+
+            // Stop tracking when the gun is released, the mode goes off or the
+            // key is let go. Only the tracked gun may clear the state, so other
+            // ItemGun instances ticking in the same frame cannot reset it.
+            if (holdFireGun == gun && !want)
+            {
+                holdFireGun = null;
+                holdFireNextShot = 0f;
+                return;
+            }
+
+            if (!want)
+                return;
+
+            if (holdFireGun != gun)
+            {
+                holdFireGun = gun;
+                holdFireNextShot = 0f;
+            }
+
+            float interval = controller.GunRapidFireCooldown;
+            if (holdFireNextShot <= 0f)
+            {
+                // The key-down edge already fired this frame's first shot; the
+                // automatic follow-ups start one interval later.
+                holdFireNextShot = Time.time + interval;
+                return;
+            }
+
+            if (Time.time < holdFireNextShot)
+                return;
+
+            holdFireNextShot = Time.time + interval;
+
+            ResolveGunShoot();
+            if (gunShootMethod == null)
+            {
+                if (!gunShootMissingLogged)
+                {
+                    gunShootMissingLogged = true;
+                    UnityEngine.Debug.LogWarning(
+                        "[IW] ItemGun.Shoot() not found - hold-to-fire stays off.");
+                }
+                return;
+            }
+
+            try
+            {
+                gunShootMethod.Invoke(gun, null);
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning(
+                    "[IW] hold-to-fire Shoot() failed: " + (ex.InnerException ?? ex).Message);
+            }
+        }
+
         static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(ItemGun), "Update", 0);
 
         static void Postfix(ItemGun __instance)
@@ -8975,6 +9157,23 @@ namespace RepoInsighware
                 return;
 
             IW_GunTweaks.Apply(__instance, controller);
+
+            if (controller.GunHoldFireEnabled || holdFireGun == __instance)
+                HoldFireTick(__instance, controller);
+
+            // Kill muzzle/barrel particles the moment they start: with rapid
+            // fire the smoke puffs pile up into a black cloud in front of the
+            // camera. (Spawning of new effects is blocked by the MuzzleFlash
+            // prefix below; this clears anything played directly on the gun.)
+            if (controller.GunNoEffectsEnabled)
+            {
+                ParticleSystem[] effects = __instance.GetComponentsInChildren<ParticleSystem>(true);
+                for (int i = 0; i < effects.Length; i++)
+                {
+                    if (effects[i].isEmitting || effects[i].particleCount > 0)
+                        effects[i].Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                }
+            }
 
             LineRenderer line = __instance.gameObject.GetComponent<LineRenderer>();
             if (!controller.WeaponLaserEnabled)
@@ -9009,6 +9208,21 @@ namespace RepoInsighware
             line.positionCount = 2;
             line.SetPosition(0, __instance.gunMuzzle.position);
             line.SetPosition(1, __instance.gunMuzzle.position + __instance.gunMuzzle.forward * __instance.gunRange);
+        }
+    }
+
+    // Skips ItemGun.MuzzleFlash() while "No Gun Effects" is on: the method
+    // spawns muzzleFlashPrefab (flash + smoke) at the barrel, and under rapid
+    // fire those instances pile up into a black cloud that hides the target.
+    [HarmonyPatch]
+    internal static class IW_GunMuzzleFlashPatch
+    {
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(ItemGun), "MuzzleFlash");
+
+        static bool Prefix()
+        {
+            MainController controller = InsightwarePatchUtil.Controller;
+            return controller == null || !controller.GunNoEffectsEnabled;
         }
     }
 
