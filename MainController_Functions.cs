@@ -8860,8 +8860,12 @@ namespace RepoInsighware
         static void Postfix(ItemBattery __instance)
         {
             MainController controller = InsightwarePatchUtil.Controller;
+            // No host/solo gate here: as a client the LOCAL copy still has to be
+            // pinned every frame (the old HostOrSoloCached check made the whole
+            // feature silently do nothing in someone else's lobby). Host-driven
+            // overwrites are re-pinned by IW_ItemBatterySnapshotPatch below.
             if (controller == null || !controller.MaxWeaponBatteryEnabled ||
-                !controller.HostOrSoloCached || __instance == null)
+                __instance == null)
                 return;
 
             try
@@ -8885,6 +8889,100 @@ namespace RepoInsighware
                 }
             }
             catch { }
+        }
+    }
+
+    // Every host-driven battery write on a client lands in
+    // BatteryFullPercentChangeLogic - both NetworkSnapshotApply and the
+    // BatteryFullPercentChangeRPC call it - and overwrites the pinned value
+    // with the host's real (drained) charge. Re-pin right after it runs and
+    // repaint the bars, so the local copy and the UI stay full between
+    // snapshots instead of flickering back to the host's value.
+    [HarmonyPatch]
+    internal static class IW_ItemBatterySnapshotPatch
+    {
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(
+            typeof(ItemBattery), "BatteryFullPercentChangeLogic", 4);
+
+        static void Postfix(ItemBattery __instance)
+        {
+            MainController controller = InsightwarePatchUtil.Controller;
+            if (controller == null || !controller.MaxWeaponBatteryEnabled || __instance == null)
+                return;
+
+            try
+            {
+                PhysGrabObject grabObject = InsightwarePatchUtil.GetFieldValue<PhysGrabObject>(
+                    __instance, typeof(ItemBattery), "physGrabObject");
+                if (grabObject == null || !grabObject.grabbedLocal)
+                    return;
+
+                int bars = Mathf.Max(1, __instance.batteryBars);
+                InsightwarePatchUtil.SetField(__instance, typeof(ItemBattery), "batteryLife", 100f);
+                InsightwarePatchUtil.SetField(__instance, typeof(ItemBattery), "batteryLifeInt", bars);
+
+                // The logic above just painted the host's bars; repaint full.
+                MethodInfo updateBars = InsightwarePatchUtil.FindMethod(
+                    typeof(ItemBattery), "BatteryUpdateBars", 1);
+                if (updateBars != null)
+                    updateBars.Invoke(__instance, new object[] { bars });
+            }
+            catch { }
+        }
+    }
+
+    // Shared guard for the ItemBattery drain prefixes.
+    internal static class IW_ItemBatteryUtil
+    {
+        // True when Max Battery is on and this battery is the one held locally.
+        internal static bool ShouldSkipDrain(ItemBattery battery)
+        {
+            MainController controller = InsightwarePatchUtil.Controller;
+            if (controller == null || !controller.MaxWeaponBatteryEnabled || battery == null)
+                return false;
+
+            try
+            {
+                PhysGrabObject grabObject = InsightwarePatchUtil.GetFieldValue<PhysGrabObject>(
+                    battery, typeof(ItemBattery), "physGrabObject");
+                return grabObject != null && grabObject.grabbedLocal;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    // The machine we run on must not actually spend the charge of the held
+    // battery. DrainContinuous is master-only inside, so on a client this is
+    // belt-and-braces; in host/solo it stops the drain before SaveBatteryCharge
+    // can write the temporary drained value to stats ahead of the pin.
+    [HarmonyPatch]
+    internal static class IW_ItemBatteryDrainPatch
+    {
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(
+            typeof(ItemBattery), "DrainContinuous", 2);
+
+        static bool Prefix(ItemBattery __instance)
+        {
+            return !IW_ItemBatteryUtil.ShouldSkipDrain(__instance);
+        }
+    }
+
+    // Full-bar consumers (guns, staves, cart cannon) drop the charge through
+    // RemoveFullBar, which - unlike the rest of ItemBattery - has NO master
+    // check and writes the fields directly on every machine. Block it for the
+    // held battery while Max Battery is on.
+    [HarmonyPatch]
+    internal static class IW_ItemBatteryFullBarPatch
+    {
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(
+            typeof(ItemBattery), "RemoveFullBar", 1);
+
+        static bool Prefix(ItemBattery __instance)
+        {
+            return !IW_ItemBatteryUtil.ShouldSkipDrain(__instance);
         }
     }
 
