@@ -298,6 +298,7 @@ namespace RepoInsighware
         // can be highlighted (two toggles instead of a single valuables-only mode).
         private bool espItemShowRegular = true;
         private bool espItemShowValuables = true;
+        private bool espItemRing;
         private float espItemMaxDistance = 25f;
         private int espItemFontSize = 12;
         private int espItemMaxLabels = 35;
@@ -397,6 +398,9 @@ namespace RepoInsighware
         // target (players and monsters only).
         private bool espPlayerSnaplines;
         private bool espMonsterSnaplines;
+        private bool espMonsterBox;
+        private bool espMonsterRing;
+        private bool espMonsterHealth;
 
         private static FieldInfo extractionPointListField;
         private static FieldInfo cosmeticWorldObjectsField;
@@ -1062,6 +1066,7 @@ namespace RepoInsighware
                 CleanupSpawnPreview();
 
             NameSpoofTick();
+            ShopKeycardTick();
             UpdateVisualizerTracking(dt);
             MenuBrandTick();
 
@@ -1086,7 +1091,7 @@ namespace RepoInsighware
 
             EnemyControlTick();
 
-            if (espItems || valuableRingEnabled)
+            if (espItems || espItemRing || valuableRingEnabled)
             {
                 itemEspScanTimer -= Time.unscaledDeltaTime;
 
@@ -1416,6 +1421,7 @@ namespace RepoInsighware
             if (showMenu ||
                 espMonsters ||
                 espItems ||
+                espItemRing ||
                 espPlayers ||
                 espExtractionPoints ||
                 espTruck ||
@@ -1468,6 +1474,9 @@ namespace RepoInsighware
 
                     DrawItemEspOverlay();
                 }
+
+                if (espItemRing)
+                    DrawItemEspRingOverlay();
 
                 if (espPlayers)
                     DrawPlayerEspOverlay();
@@ -2563,7 +2572,7 @@ namespace RepoInsighware
                     return GetEspTabContentHeight();
 
                 case TAB_OVERVIEW:
-                    return 585f;
+                    return 645f;
 
                 case TAB_VISUALIZER:
                     return GetVisualizerContentHeight();
@@ -8546,7 +8555,11 @@ namespace RepoInsighware
             Rect modesCard = new Rect(area.x, flashValuesY + 117f, area.width, 172f);
             DrawCameraModesCard(modesCard);
 
-            DrawStatus(area, modesCard.yMax - area.y + 8f);
+            // SHOP KEYCARD: spawn only (backend in ShopKeycardMenu.cs).
+            Rect keycardCard = new Rect(area.x, modesCard.yMax + 12f, area.width, 84f);
+            DrawShopKeycardCard(keycardCard);
+
+            DrawStatus(area, keycardCard.yMax - area.y + 8f);
         }
 
         // ============================================================

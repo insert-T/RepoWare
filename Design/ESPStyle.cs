@@ -300,6 +300,18 @@ namespace RepoInsighware.Design
             GUI.color = previous;
         }
 
+        // Vertical extent of the whole label group above its anchor dot
+        // (plate + distance + gap). Lets a caller park a label cleanly
+        // underneath a box: anchor = box bottom + gap + TopExtent(text).
+        public static float TopExtent(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return 0f;
+
+            Init();
+            return Mathf.Ceil(-GetLayout(text).Bounds.yMin);
+        }
+
         public static void Release()
         {
             DestroyTexture(ref panelMask);

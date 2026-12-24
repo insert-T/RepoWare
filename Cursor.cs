@@ -166,11 +166,18 @@ namespace RepoInsighware
                 return;
             Matrix4x4 oldMatrix = GUI.matrix;
             Color oldColor = GUI.color;
+            int oldDepth = GUI.depth;
 
             try
             {
                 GUI.matrix = Matrix4x4.identity;
                 GUI.color = Color.white;
+
+                // Стрелка рисуется отдельным слоем с меньшей глубиной: IMGUI
+                // рисует содержимое GUI.Window (окно меню) поверх обычных
+                // контролов той же глубины, поэтому без этого курсор
+                // оказывался под меню.
+                GUI.depth = -21000;
 
                 Vector2 mouse = e.mousePosition;
 
@@ -193,6 +200,7 @@ namespace RepoInsighware
             {
                 GUI.matrix = oldMatrix;
                 GUI.color = oldColor;
+                GUI.depth = oldDepth;
             }
         }
 

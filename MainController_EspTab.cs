@@ -290,6 +290,12 @@ namespace RepoInsighware
             DrawEspChip(ref x, y, "Lines", "Monster Snaplines", ref espMonsterSnaplines);
             y += EspRowHeight;
 
+            x = BeginEspChipRow(inner, ref y, gap, "Overlay");
+            DrawEspChip(ref x, y, "Box", "Monster Box", ref espMonsterBox);
+            DrawEspChip(ref x, y, "Ring", "Monster Ring", ref espMonsterRing);
+            DrawEspChip(ref x, y, "Health", "Monster Health", ref espMonsterHealth);
+            y += EspRowHeight;
+
             DrawEspSlider(inner, ref y, gap, "Range", "monster.range", ref espMaxDistance, 25f, 300f, 1f, "0m");
             espUiAlpha = restore;
 
@@ -344,6 +350,12 @@ namespace RepoInsighware
             DrawEspSlider(inner, ref y, gap, "Max labels", "item.max", ref maxLabels, 10f, 80f, 1f, "0");
             espItemMaxLabels = Mathf.RoundToInt(maxLabels);
             espUiAlpha = restore;
+
+            // Ground rings are a standalone 3D feature of the items tab and
+            // stay available even when the item labels themselves are off.
+            x = BeginEspChipRow(inner, ref y, gap, "Ground");
+            DrawEspChip(ref x, y, "3D Ring", "Item 3D Ring", ref espItemRing);
+            y += EspRowHeight;
 
             // Valuable chams are restricted to ValuableDirector's valuableList, rather
             // than every physics-tagged prop.
@@ -410,8 +422,16 @@ namespace RepoInsighware
                 ref espCosmeticBoxes, null, 0f, true);
 
             row.y += rowHeight;
-            DrawEspWorldRow(row, EspWorldIcons.Keycard, "Shop keycard", "Shop Keycard Through Walls",
-                ref espShopKeycard, null, 0f, true);
+            if (DrawEspWorldRow(row, EspWorldIcons.Keycard, "Shop keycard", "Shop Keycard Through Walls",
+                    ref espShopKeycard, "To me", 88f, true))
+                TeleportKeycardToMe();
+
+            // Spawn sits left of "To me" (the row helper owns only the right button).
+            Rect spawnCardButton = new Rect(
+                row.xMax - 46f - 88f - 2f - 72f - 4f,
+                Mathf.Round(row.center.y - 13f), 72f, 26f);
+            if (DrawActionButton(spawnCardButton, "Spawn", UIThemeStyleRender.Accent))
+                ForceSpawnKeycard();
 
             row.y += rowHeight;
             DrawEspWorldRow(row, EspWorldIcons.Skull, "Dead heads", "Dead Heads Through Walls",
@@ -828,13 +848,112 @@ namespace RepoInsighware
                 EspPreviewFade("monster.visible", monsterChams && monsterChamsShowVisible),
                 monsterChamsOpacity, monsterChamsHiddenColor, monsterChamsVisibleColor);
 
+            // Mirror of the three overlay visuals, fitted to the preview
+            // figure exactly like the real overlay fits them to the model.
+            Rect figure = EspPreviewArt.FigureBounds(EspPreviewArt.Monster);
+            Rect figureRect = map.Area(figure.x, figure.y, figure.width, figure.height);
+            figureRect = new Rect(
+                Mathf.Round(figureRect.x) - 3f, Mathf.Round(figureRect.y) - 3f,
+                Mathf.Round(figureRect.width) + 6f, Mathf.Round(figureRect.height) + 6f);
+
+            Color previewBoxColor = ApplyEspDistanceFade(
+                new Color(0.72f, 0.80f, 0.75f, 0.85f), EspPreviewFarDistance);
+
+            float boxFade = EspPreviewFade("monster.box", espMonsterBox);
+            if (boxFade > 0.002f)
+            {
+                GUI.color = EspTint(new Color(1f, 1f, 1f, boxFade));
+                DrawEspScreenBox(figureRect, previewBoxColor, previewBoxColor);
+            }
+
+            float ringFade = EspPreviewFade("monster.ring", espMonsterRing);
+            if (ringFade > 0.002f)
+            {
+                // Same shimmering blood-red/white tube as in game (with the
+                // blood pool halo), sized to the figure - the stage monster
+                // is small, so no big-monster darkening here.
+                float rx = figureRect.width * 0.55f;
+                float ry = rx * 0.34f;
+                float drawRx = rx / 0.84f;
+                float drawRy = ry / 0.84f;
+                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
+
+                float haloRx = drawRx * 1.5f;
+                float haloRy = drawRy * 1.5f;
+                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
+                    0.22f * (0.7f + 0.3f * shimmer) * ringFade);
+                DrawMonsterEspRing(
+                    new Rect(
+                        figureRect.center.x - haloRx, figureRect.yMax - haloRy,
+                        haloRx * 2f, haloRy * 2f),
+                    ApplyEspDistanceFade(haloColor, EspPreviewFarDistance));
+
+                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
+                ringColor.a = 0.88f * (0.78f + 0.22f * shimmer) * ringFade;
+
+                DrawMonsterEspRing(
+                    new Rect(
+                        figureRect.center.x - drawRx, figureRect.yMax - drawRy,
+                        drawRx * 2f, drawRy * 2f),
+                    ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
+            }
+
+            float healthFade = EspPreviewFade("monster.health", espMonsterHealth);
+            if (healthFade > 0.002f)
+            {
+                Rect track = new Rect(figureRect.xMax + 5f, figureRect.y, 3.5f, figureRect.height);
+                DrawMonsterEspBar(track, new Color(0f, 0f, 0f, 0.26f * healthFade));
+
+                float fill = track.height * 0.62f;
+                DrawMonsterEspBar(
+                    new Rect(track.x, track.yMax - fill, track.width, fill),
+                    new Color(0.55f, 0.86f, 0.58f, 0.70f * healthFade));
+            }
+
             float label = EspPreviewFade("monster.label", espMonsters && (espShowName || espShowDistance));
             string text = BuildEspLabelText(
                 espShowName ? "Shadow Child" : null,
                 Mathf.RoundToInt(EspPreviewFarDistance), espShowDistance);
-            DrawEspPreviewLabel(
-                map.Point(161f, 101f), text, espPreviewMonsterText,
-                EspPreviewFarDistance, EspLabelFontSize, label);
+
+            Vector2 head = map.Point(161f, 101f);
+
+            // Box off: one combined label over the head.
+            float headLabelFade = label * (1f - boxFade);
+            if (headLabelFade > 0.002f)
+            {
+                DrawEspPreviewLabel(
+                    head, text, espPreviewMonsterText,
+                    EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
+            }
+
+            // Box on: NAME above the box, DISTANCE below it - exactly like
+            // the in-game overlay.
+            float splitLabelFade = label * boxFade;
+            if (splitLabelFade > 0.002f)
+            {
+                float boxCenterX = figureRect.center.x;
+
+                if (espShowName)
+                {
+                    string nameText = BuildEspLabelText("Shadow Child", 0, false);
+                    DrawEspPreviewLabel(
+                        new Vector2(boxCenterX, figureRect.yMin - 2f),
+                        nameText, espPreviewMonsterText,
+                        EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
+                }
+
+                if (espShowDistance)
+                {
+                    string distanceText = BuildEspLabelText(
+                        null, Mathf.RoundToInt(EspPreviewFarDistance), true);
+                    float distanceAnchorY =
+                        figureRect.yMax + 2f + ESPStyle.TopExtent(distanceText);
+                    DrawEspPreviewLabel(
+                        new Vector2(boxCenterX, distanceAnchorY),
+                        distanceText, espPreviewMonsterText,
+                        EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
+                }
+            }
         }
 
         private void DrawEspPlayerPreview(EspStageTransform map)
@@ -886,6 +1005,39 @@ namespace RepoInsighware
                 EspPreviewFade("item.chams", itemChams),
                 EspPreviewFade("item.visible", itemChams && itemChamsShowVisible),
                 itemChamsOpacity, itemChamsHiddenColor, itemChamsVisibleColor);
+
+            // 3D ring sample under the valuable: in game every item can wear
+            // one of these (true world-space rings on the ground plane).
+            float itemRingFade = EspPreviewFade("item.ring", espItemRing);
+            if (itemRingFade > 0.002f)
+            {
+                Rect valuableBounds = EspPreviewArt.FigureBounds(EspPreviewArt.Valuable);
+                Rect valuableRect = map.Area(
+                    valuableBounds.x, valuableBounds.y,
+                    valuableBounds.width, valuableBounds.height);
+                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
+
+                float ringRx = valuableRect.width * 0.62f / 0.84f;
+                float ringRy = ringRx * 0.34f;
+                float haloRx = ringRx * 1.35f;
+                float haloRy = ringRy * 1.35f;
+
+                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
+                    0.20f * (0.7f + 0.3f * shimmer) * itemRingFade);
+                DrawMonsterEspRing(
+                    new Rect(
+                        valuableRect.center.x - haloRx, valuableRect.yMax - haloRy,
+                        haloRx * 2f, haloRy * 2f),
+                    ApplyEspDistanceFade(haloColor, EspPreviewNearDistance));
+
+                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
+                ringColor.a = 0.88f * (0.78f + 0.22f * shimmer) * itemRingFade;
+                DrawMonsterEspRing(
+                    new Rect(
+                        valuableRect.center.x - ringRx, valuableRect.yMax - ringRy,
+                        ringRx * 2f, ringRy * 2f),
+                    ApplyEspDistanceFade(ringColor, EspPreviewNearDistance));
+            }
 
             string primary = espItemShowName ? "Vase" : null;
             if (espItemShowValue)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using Insightware.Styles;
+using RepoInsighware.Design;
 using S = Sentinel_Cicada_Cerbe.SCC;
 using C = Sentinel_Cicada_Cerbe.SccCheckpointState;
 using G = Sentinel_Cicada_Cerbe.SccFeatureGroup;
@@ -371,6 +372,8 @@ namespace Insightware
                 ClearStored();
                 ShowWindow("This license has expired.", true);
             }
+
+            UpdateAuthWindowVisuals();
         }
 
         // ============================================================
@@ -1375,16 +1378,495 @@ namespace Insightware
         }
 
         // ============================================================
-        // AUTHORIZE WINDOW
+        // AUTHORIZE WINDOW (Liquid Glass)
         // ============================================================
+        // Окно повторяет стиль нового меню (MainWindow): размытая подложка
+        // камеры (LiquidGlassBlur) под скруглённой полупрозрачной поверхностью,
+        // сдержанный верхний блик и левый кейлайн, стеклянные контролы из
+        // палитры активной цветовой схемы (Frost / Mono / Violet).
+        //
+        // Курсор мыши: пока окно открыто, системный курсор скрыт и разблокирован
+        // (состояние удерживается каждый кадр в Update и LateUpdate — игра может
+        // перехватывать управление), а поверх окна рисуется та же кастомная
+        // стрелка, что и в меню (Cursor.cs) — отдельным слоем IMGUI с глубиной
+        // -21000, иначе GUI.Window перекрыл бы её собой.
+        // Всё живёт в этом файле, чтобы не пересекаться с работой над другими
+        // компонентами (MainController / Cursor.cs / Design).
+
+        private const float AuthWindowWidth = 450f;
+        private const float AuthWindowHeight = 318f;
+        private const float AuthRadiusWindow = 10f;   // RadiusWindow главного меню
+        private const float AuthRadiusControl = 6f;   // RadiusControl главного меню
+
+        private LiquidGlassBlur authGlass;
+        private Camera authGlassCamera;
+        private bool ownsAuthGlass;
+
+        private float authAlpha;                      // плавное появление/исчезновение
+        private int authThemeBuilt = -1;              // ThemeVersion, для которой построены текстуры
+
+        private Texture2D authSurfaceTex;
+        private Texture2D authChipTex;
+        private Texture2D authButtonTex;
+        private Texture2D authButtonHoverTex;
+        private Texture2D authButtonActiveTex;
+        private Texture2D authButtonDimTex;
+        private GUIStyle authWindowStyle;
+        private GUIStyle authFieldStyle;
+
+        // Состояние курсора на время окна.
+        private bool authCursorSaved;
+        private bool authPrevCursorVisible;
+        private CursorLockMode authPrevCursorLock;
+        private Texture2D authCursorTex;     // стрелка (та же, что в Cursor.cs)
+
         private void CenterWindow()
         {
-            windowRect = new Rect((Screen.width - 450f) * 0.5f, (Screen.height - 318f) * 0.5f, 450f, 318f);
+            windowRect = new Rect(
+                (Screen.width - AuthWindowWidth) * 0.5f,
+                (Screen.height - AuthWindowHeight) * 0.5f,
+                AuthWindowWidth,
+                AuthWindowHeight);
         }
 
+        // Вызывается каждый кадр из Update().
+        private void UpdateAuthWindowVisuals()
+        {
+            authAlpha = Mathf.MoveTowards(
+                authAlpha,
+                showWindow ? 1f : 0f,
+                Time.unscaledDeltaTime / 0.16f);
+
+            if (showWindow)
+            {
+                // Игра может перехватывать управление курсором каждый кадр —
+                // как и меню, удерживаем своё состояние, пока окно открыто.
+                if (!authCursorSaved)
+                {
+                    authPrevCursorVisible = Cursor.visible;
+                    authPrevCursorLock = Cursor.lockState;
+                    authCursorSaved = true;
+                }
+
+                // Системный курсор скрыт; поверх окна рисуется наша стрелка (OnGUI).
+                Cursor.visible = false;
+                Cursor.lockState = CursorLockMode.None;
+
+                UpdateAuthGlass();
+            }
+            else
+            {
+                RestoreAuthCursorState();
+                ReleaseAuthGlass();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            // Повторно в конце кадра: игра может вернуть курсор в своём
+            // LateUpdate уже после нашего Update.
+            if (!showWindow)
+                return;
+
+            Cursor.visible = false;
+            Cursor.lockState = CursorLockMode.None;
+        }
+
+        private void UpdateAuthGlass()
+        {
+            Camera active = Camera.main;
+            if (active == null)
+            {
+                ReleaseAuthGlass();
+                return;
+            }
+
+            if (authGlassCamera != active)
+            {
+                ReleaseAuthGlass();
+                authGlassCamera = active;
+                try
+                {
+                    authGlass = active.gameObject.AddComponent<LiquidGlassBlur>();
+                    ownsAuthGlass = true;
+                }
+                catch
+                {
+                    authGlass = null;
+                    authGlassCamera = null;
+                    ownsAuthGlass = false;
+                }
+            }
+
+            if (authGlass != null)
+                authGlass.Configure(windowRect, true, authAlpha);
+        }
+
+        private void ReleaseAuthGlass()
+        {
+            if (authGlass != null)
+            {
+                authGlass.Configure(windowRect, false, 0f);
+                if (ownsAuthGlass)
+                {
+                    if (Application.isPlaying) Destroy(authGlass);
+                    else DestroyImmediate(authGlass);
+                }
+            }
+
+            authGlass = null;
+            authGlassCamera = null;
+            ownsAuthGlass = false;
+        }
+
+        private void RestoreAuthCursorState()
+        {
+            if (!authCursorSaved)
+                return;
+
+            // Возвращаем системному курсору стандартный вид.
+            try { Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto); } catch { }
+
+            Cursor.visible = authPrevCursorVisible;
+            Cursor.lockState = authPrevCursorLock;
+            authCursorSaved = false;
+        }
+
+        private void OnDisable()
+        {
+            RestoreAuthCursorState();
+            ReleaseAuthGlass();
+        }
+
+        private void OnDestroy()
+        {
+            RestoreAuthCursorState();
+            ReleaseAuthGlass();
+            AuthDestroyTex(ref authCursorTex);
+            ReleaseAuthVisuals();
+        }
+
+        // ------------------------------------------------------------
+        // LIQUID-GLASS SURFACES (палитра активной схемы)
+        // ------------------------------------------------------------
+        private static Color AuthGlassColor(float alpha)
+        {
+            Color c = Color.Lerp(Color.white, UIThemeStyleRender.Palette.Accent, 0.25f);
+            c.a = alpha;
+            return c;
+        }
+
+        private static Color AuthBlendEdge(Color fill, Color toward, float amount)
+        {
+            Color c = Color.Lerp(fill, toward, amount);
+            c.a = fill.a;
+            return c;
+        }
+
+        private static Texture2D AuthCreateSurface(float radius, Color fill, Color border)
+        {
+            int size = Mathf.RoundToInt(radius * 2f) + 8;
+            return UIThemeStyleRender.CreateRoundedTexture(
+                size, size, Mathf.RoundToInt(radius), fill, border);
+        }
+
+        private void EnsureAuthVisuals()
+        {
+            UIThemeStyleRender.EnsureInitialized();
+
+            if (authThemeBuilt == UIThemeStyleRender.ThemeVersion && authSurfaceTex != null)
+                return;
+
+            ReleaseAuthVisuals();
+            authThemeBuilt = UIThemeStyleRender.ThemeVersion;
+
+            UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
+
+            // Поверхность окна — та же, что у MainWindow: WindowA с кейлайном.
+            authSurfaceTex = AuthCreateSurface(
+                AuthRadiusWindow, pal.WindowA, AuthBlendEdge(pal.WindowA, pal.Keyline, 0.22f));
+
+            // Стеклянные контролы: чип, поле ввода, кнопки (rest/hover/active/dim).
+            authChipTex = AuthCreateSurface(AuthRadiusControl, AuthGlassColor(0.050f), AuthGlassColor(0.11f));
+            authButtonTex = AuthCreateSurface(AuthRadiusControl, AuthGlassColor(0.070f), AuthGlassColor(0.13f));
+            authButtonHoverTex = AuthCreateSurface(AuthRadiusControl, AuthGlassColor(0.120f), AuthGlassColor(0.22f));
+            authButtonActiveTex = AuthCreateSurface(AuthRadiusControl, AuthGlassColor(0.170f), AuthGlassColor(0.32f));
+            authButtonDimTex = AuthCreateSurface(AuthRadiusControl, AuthGlassColor(0.035f), AuthGlassColor(0.07f));
+        }
+
+        private void ReleaseAuthVisuals()
+        {
+            AuthDestroyTex(ref authSurfaceTex);
+            AuthDestroyTex(ref authChipTex);
+            AuthDestroyTex(ref authButtonTex);
+            AuthDestroyTex(ref authButtonHoverTex);
+            AuthDestroyTex(ref authButtonActiveTex);
+            AuthDestroyTex(ref authButtonDimTex);
+            authWindowStyle = null;
+            authFieldStyle = null;
+            authThemeBuilt = -1;
+        }
+
+        private static void AuthDestroyTex(ref Texture2D texture)
+        {
+            if (texture == null)
+                return;
+
+            UIThemeStyleRender.ForgetNineSliceTexture(texture);
+
+            if (Application.isPlaying) Destroy(texture);
+            else DestroyImmediate(texture);
+
+            texture = null;
+        }
+
+        private GUIStyle AuthWindowStyle()
+        {
+            if (authWindowStyle == null)
+            {
+                // Как modernWindowStyle в MainController: без фона и отступов,
+                // поверхность рисуется вручную ниже.
+                authWindowStyle = new GUIStyle(UIThemeStyleRender.Window())
+                {
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                authWindowStyle.normal.background = null;
+                authWindowStyle.hover.background = null;
+                authWindowStyle.active.background = null;
+                authWindowStyle.focused.background = null;
+            }
+
+            return authWindowStyle;
+        }
+
+        private GUIStyle AuthFieldStyle()
+        {
+            if (authFieldStyle == null)
+            {
+                authFieldStyle = new GUIStyle(GUI.skin.textField)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    fontSize = 12,
+                    border = new RectOffset(8, 8, 8, 8),
+                    padding = new RectOffset(10, 8, 4, 4),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                authFieldStyle.normal.background = authChipTex;
+                authFieldStyle.hover.background = authButtonHoverTex;
+                authFieldStyle.focused.background = authButtonActiveTex;
+                authFieldStyle.active.background = authButtonActiveTex;
+                authFieldStyle.normal.textColor = UIThemeStyleRender.TextHeader;
+                authFieldStyle.hover.textColor = UIThemeStyleRender.TextHeader;
+                authFieldStyle.focused.textColor = UIThemeStyleRender.TextHeader;
+                authFieldStyle.active.textColor = UIThemeStyleRender.TextHeader;
+            }
+
+            return authFieldStyle;
+        }
+
+        private static GUIStyle AuthLabel(int size, FontStyle style, TextAnchor anchor, Color color, bool wrap)
+        {
+            GUIStyle s = new GUIStyle(UIThemeStyleRender.Label);
+            s.fontSize = size;
+            s.fontStyle = style;
+            s.alignment = anchor;
+            s.wordWrap = wrap;
+            s.padding = new RectOffset(0, 0, 0, 0);
+            s.margin = new RectOffset(0, 0, 0, 0);
+            s.normal.textColor = color;
+            return s;
+        }
+
+        // Стеклянная кнопка в стиле меню: поверхность rest/hover/active + подпись.
+        private bool AuthGlassButton(Rect rect, string label, bool enabled)
+        {
+            Event e = Event.current;
+            bool hover = enabled && rect.Contains(e.mousePosition);
+            bool clicked = enabled && GUI.Button(rect, GUIContent.none, GUIStyle.none);
+
+            if (e.type == EventType.Repaint)
+            {
+                Texture2D tex = !enabled
+                    ? authButtonDimTex
+                    : (hover && GUIUtility.hotControl != 0) ? authButtonActiveTex
+                    : hover ? authButtonHoverTex
+                    : authButtonTex;
+
+                Color previous = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(authAlpha));
+                UIThemeStyleRender.DrawNineSliceAuto(rect, tex);
+                GUI.color = previous;
+
+                GUI.Label(rect, label, AuthLabel(
+                    11, FontStyle.Normal, TextAnchor.MiddleCenter,
+                    enabled ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted, false));
+            }
+
+            return clicked;
+        }
+
+        // ------------------------------------------------------------
+        // CUSTOM CURSOR (та же стрелка, что рисует Cursor.cs)
+        // ------------------------------------------------------------
+        private void EnsureAuthCursor()
+        {
+            if (authCursorTex != null)
+                return;
+
+            const int width = 24;
+            const int height = 28;
+            const int samples = 4;
+
+            Vector2[] polygon =
+            {
+                new Vector2(2f, 27f),
+                new Vector2(2f, 5f),
+                new Vector2(8f, 11f),
+                new Vector2(12f, 1f),
+                new Vector2(16f, 3f),
+                new Vector2(12f, 13f),
+                new Vector2(21f, 13f)
+            };
+
+            Color[] pixels = new Color[width * height];
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    Color pixel = Color.clear;
+
+                    for (int sy = 0; sy < samples; sy++)
+                    {
+                        for (int sx = 0; sx < samples; sx++)
+                        {
+                            float px = x + (sx + 0.5f) / samples;
+                            float py = y + (sy + 0.5f) / samples;
+
+                            bool inside = AuthPointInside(px, py, polygon);
+                            float distance = inside ? 0f : AuthPolygonDistance(px, py, polygon);
+
+                            Color sample;
+                            if (inside)
+                                sample = new Color(0.97f, 0.98f, 1f, 1f);
+                            else if (distance <= 1.1f)
+                                sample = new Color(0.035f, 0.04f, 0.05f, 1f);
+                            else
+                                sample = Color.clear;
+
+                            pixel += sample;
+                        }
+                    }
+
+                    pixels[y * width + x] = pixel / (samples * samples);
+                }
+            }
+
+            authCursorTex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            authCursorTex.SetPixels(pixels);
+            authCursorTex.filterMode = FilterMode.Bilinear;
+            authCursorTex.wrapMode = TextureWrapMode.Clamp;
+            // Текстура остаётся читаемой (makeNoLongerReadable = false): она нужна
+            // не только GUI.DrawTexture, но и Cursor.SetCursor.
+            authCursorTex.Apply(false, false);
+        }
+
+        private static bool AuthPointInside(float x, float y, Vector2[] polygon)
+        {
+            bool inside = false;
+
+            for (int i = 0, j = polygon.Length - 1; i < polygon.Length; j = i++)
+            {
+                Vector2 a = polygon[i];
+                Vector2 b = polygon[j];
+
+                bool intersect =
+                    ((a.y > y) != (b.y > y)) &&
+                    (x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x);
+
+                if (intersect)
+                    inside = !inside;
+            }
+
+            return inside;
+        }
+
+        private static float AuthPolygonDistance(float x, float y, Vector2[] polygon)
+        {
+            Vector2 point = new Vector2(x, y);
+            float minDistance = float.MaxValue;
+
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                Vector2 a = polygon[i];
+                Vector2 b = polygon[(i + 1) % polygon.Length];
+
+                Vector2 ab = b - a;
+                float length = Vector2.Dot(ab, ab);
+
+                float t = length > 0f
+                    ? Mathf.Clamp01(Vector2.Dot(point - a, ab) / length)
+                    : 0f;
+
+                Vector2 closest = a + ab * t;
+                float distance = Vector2.Distance(point, closest);
+
+                if (distance < minDistance)
+                    minDistance = distance;
+            }
+
+            return minDistance;
+        }
+
+        // Запасная стрелка поверх окна — на случай, если игра каждый кадр
+        // прячет/блокирует системный курсор и стрелка ОС не видна.
+        // Рисуется последней в OnGUI при GUI.depth = -20000 — поверх окна.
+        private void DrawAuthCursor()
+        {
+            Event e = Event.current;
+            if (e == null || e.type != EventType.Repaint)
+                return;
+
+            EnsureAuthCursor();
+            if (authCursorTex == null)
+                return;
+
+            const float cursorWidth = 16f;
+            const float cursorHeight = 19f;
+
+            // GUI.matrix намеренно НЕ сбрасывается: игра может рендерить IMGUI
+            // в масштабированном пространстве, и сброс в identity рисовал бы
+            // стрелку не там, где мышь (как в Cursor.cs — там это и ломало курсор).
+            Color oldColor = GUI.color;
+
+            try
+            {
+                GUI.color = Color.white;
+
+                Vector2 mouse = e.mousePosition;
+
+                // Кончик стрелки точно совпадает с позицией мыши.
+                Rect rect = new Rect(
+                    mouse.x - 1.33f,
+                    mouse.y - 0.68f,
+                    cursorWidth,
+                    cursorHeight);
+
+                GUI.DrawTexture(rect, authCursorTex, ScaleMode.StretchToFill, true);
+            }
+            finally
+            {
+                GUI.color = oldColor;
+            }
+        }
+
+        // ------------------------------------------------------------
+        // DRAW
+        // ------------------------------------------------------------
         private void OnGUI()
         {
-            if (!showWindow || Screen.width <= 0 || Screen.height <= 0) return;
+            if (!showWindow || authAlpha <= 0.003f || Screen.width <= 0 || Screen.height <= 0) return;
 
             windowRect.x = (Screen.width - windowRect.width) * 0.5f;
             windowRect.y = (Screen.height - windowRect.height) * 0.5f;
@@ -1394,67 +1876,135 @@ namespace Insightware
             try
             {
                 GUI.depth = -20000;
-                GUI.color = new Color(0f, 0f, 0f, 0.48f);
+                float a = Mathf.Clamp01(authAlpha);
+
+                // Затемнение как у карточки загрузки: сцена читается, окно в фокусе.
+                GUI.color = new Color(0.016f, 0.024f, 0.040f, 0.42f * a);
                 GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
-                GUI.color = Color.white;
-                windowRect = GUILayout.Window(9101, windowRect, DrawWindow, "", UIThemeStyleRender.Window());
+                GUI.color = new Color(1f, 1f, 1f, a);
+
+                windowRect = GUI.Window(9101, windowRect, DrawWindow, GUIContent.none, AuthWindowStyle());
+
+                // Стрелка рисуется ОТДЕЛЬНЫМ слоем с меньшей глубиной (-21000):
+                // Unity IMGUI рисует содержимое GUI.Window поверх обычных контролов
+                // той же глубины, поэтому на -20000 стрелка оказалась бы под окном.
+                GUI.depth = -21000;
+                DrawAuthCursor();
             }
             finally { GUI.color = oc; GUI.contentColor = occ; GUI.backgroundColor = obc; GUI.depth = od; }
         }
 
-        private static GUIStyle MakeLabel(int size, FontStyle style, TextAnchor anchor, Color color, bool wrap)
-        {
-            GUIStyle s = new GUIStyle(UIThemeStyleRender.Label);
-            s.fontSize = size; s.fontStyle = style; s.alignment = anchor; s.wordWrap = wrap;
-            s.padding = new RectOffset(0, 0, 0, 0); s.margin = new RectOffset(0, 0, 0, 0);
-            s.normal.textColor = color;
-            return s;
-        }
-
         private void DrawWindow(int id)
         {
-            UIThemeStyleRender.EnsureInitialized();
-            Color muted = UIThemeStyleRender.TextMuted;
+            EnsureAuthVisuals();
 
-            GUILayout.BeginVertical();
-            GUILayout.Space(10f);
-            GUILayout.Label("Authorize", MakeLabel(18, FontStyle.Bold, TextAnchor.MiddleCenter, UIThemeStyleRender.TextHeader, false), GUILayout.Height(25f));
-            GUILayout.Label("Insightware License Access", MakeLabel(10, FontStyle.Normal, TextAnchor.MiddleCenter, muted, false), GUILayout.Height(17f));
-            GUILayout.Space(8f);
+            float w = windowRect.width;
+            float h = windowRect.height;
+            float a = Mathf.Clamp01(authAlpha);
 
-            GUILayout.Label("Lifetime and timed keys are supported. A timed key starts counting down when you activate it.",
-                MakeLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, muted, true), GUILayout.Height(30f));
+            // 1. Размытая подложка камеры — первой, под контролами (рецепт MainWindow).
+            bool glass = authGlass != null && authGlass.HasRecentCapture;
+            if (glass)
+                authGlass.DrawWindow(new Rect(0f, 0f, w, h), a);
 
-            string shownHwid = string.IsNullOrEmpty(hwid) ? "..." : hwid.Substring(0, 12) + "..." + hwid.Substring(hwid.Length - 6);
-            GUILayout.Label("HWID  " + shownHwid, MakeLabel(9, FontStyle.Normal, TextAnchor.MiddleLeft, muted, false), GUILayout.Height(16f));
+            // 2. Скруглённая полупрозрачная поверхность + верхний блик + левый кейлайн.
+            GUI.color = new Color(1f, 1f, 1f, a * (glass ? 0.82f : 1f));
+            UIThemeStyleRender.DrawNineSliceAuto(new Rect(0f, 0f, w, h), authSurfaceTex);
 
-            GUILayout.Space(4f);
+            GUI.color = new Color(1f, 1f, 1f, 0.12f * a);
+            GUI.DrawTexture(
+                new Rect(16f, 1f, Mathf.Max(0f, w - 32f), 1f),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+            GUI.color = new Color(1f, 1f, 1f, 0.035f * a);
+            GUI.DrawTexture(
+                new Rect(1f, 12f, 1f, Mathf.Max(0f, h - 24f)),
+                Texture2D.whiteTexture,
+                ScaleMode.StretchToFill,
+                true);
+
+            GUI.color = new Color(1f, 1f, 1f, a);
+
+            // 3. Шапка: продуктовый знак + заголовок, как в главном меню.
+            ProductBrandStyle.DrawIcon(
+                new Rect(20f, 14f, 28f, 28f),
+                "IW",
+                UIThemeStyleRender.TextHeader);
+
+            GUI.Label(new Rect(58f, 13f, 300f, 20f), "Authorize",
+                AuthLabel(15, FontStyle.Bold, TextAnchor.MiddleLeft, UIThemeStyleRender.TextHeader, false));
+            GUI.Label(new Rect(58f, 31f, 300f, 14f), "Insightware License Access",
+                AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, UIThemeStyleRender.TextMuted, false));
+
+            // Разделитель + акцентный рельс под шапкой.
+            GUI.color = new Color(1f, 1f, 1f, 0.08f * a);
+            GUI.DrawTexture(new Rect(20f, 52f, Mathf.Max(0f, w - 40f), 1f), Texture2D.whiteTexture);
+            Color accentRail = UIThemeStyleRender.Accent;
+            accentRail.a = 0.72f * a;
+            GUI.color = accentRail;
+            GUI.DrawTexture(new Rect(20f, 51f, 76f, 2f), Texture2D.whiteTexture);
+            GUI.color = new Color(1f, 1f, 1f, a);
+
+            // 4. Описание.
+            GUI.Label(new Rect(20f, 62f, Mathf.Max(0f, w - 40f), 30f),
+                "Lifetime and timed keys are supported. A timed key starts counting down when you activate it.",
+                AuthLabel(10, FontStyle.Normal, TextAnchor.UpperLeft, UIThemeStyleRender.TextMuted, true));
+
+            // 5. HWID в стеклянном чипе.
+            Rect chip = new Rect(20f, 98f, Mathf.Max(0f, w - 40f), 24f);
+            GUI.color = new Color(1f, 1f, 1f, 0.9f * a);
+            UIThemeStyleRender.DrawNineSliceAuto(chip, authChipTex);
+            GUI.color = new Color(1f, 1f, 1f, a);
+
+            string shownHwid = string.IsNullOrEmpty(hwid)
+                ? "..."
+                : hwid.Substring(0, 12) + "..." + hwid.Substring(hwid.Length - 6);
+            GUI.Label(new Rect(chip.x + 10f, chip.y, chip.width - 20f, chip.height),
+                "HWID  " + shownHwid,
+                AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, UIThemeStyleRender.TextMuted, false));
+
+            // 6. Поле ввода ключа.
             GUI.SetNextControlName("InsightwareLicenseInput");
-            licenseInput = GUILayout.TextField(licenseInput ?? "", GUI.skin.textField, GUILayout.Height(34f));
-            GUILayout.Space(6f);
+            licenseInput = GUI.TextField(
+                new Rect(20f, 132f, Mathf.Max(0f, w - 40f), 34f),
+                licenseInput ?? "",
+                AuthFieldStyle());
 
+            // 7. Статус.
             if (!string.IsNullOrEmpty(statusMessage))
             {
-                Color c = statusError ? new Color(0.90f, 0.42f, 0.46f, 0.95f) : muted;
-                GUILayout.Label(statusMessage, MakeLabel(9, FontStyle.Normal, TextAnchor.MiddleCenter, c, true), GUILayout.Height(42f));
+                Color c = statusError
+                    ? new Color(0.90f, 0.42f, 0.46f, 0.95f)
+                    : UIThemeStyleRender.TextMuted;
+                GUI.Label(new Rect(20f, 172f, Mathf.Max(0f, w - 40f), 40f), statusMessage,
+                    AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleCenter, c, true));
             }
 
-            GUILayout.FlexibleSpace();
+            // 8. Кнопки.
+            float half = Mathf.Max(0f, (w - 48f) * 0.5f);
+            bool interactable = !checking;
 
-            GUILayout.BeginHorizontal();
-            if (UIThemeStyleRender.DrawButton("Paste key", 26f)) licenseInput = GUIUtility.systemCopyBuffer ?? "";
-            if (UIThemeStyleRender.DrawButton("Copy HWID", 26f)) GUIUtility.systemCopyBuffer = hwid ?? "";
-            GUILayout.EndHorizontal();
-            GUILayout.Space(4f);
+            if (AuthGlassButton(new Rect(20f, 220f, half, 28f), "Paste key", interactable))
+                licenseInput = GUIUtility.systemCopyBuffer ?? "";
 
+            if (AuthGlassButton(new Rect(28f + half, 220f, half, 28f), "Copy HWID", interactable))
+                GUIUtility.systemCopyBuffer = hwid ?? "";
+
+            Rect authorizeRect = new Rect(20f, 256f, Mathf.Max(0f, w - 40f), 36f);
             bool valid = IsValidFormat(licenseInput);
-            GUI.enabled = !checking && valid;
-            if (UIThemeStyleRender.DrawButton(checking ? "Checking..." : "Authorize", 34f)) Submit();
-            GUI.enabled = true;
+            if (interactable && valid)
+            {
+                if (UIThemeStyleRender.DrawButton(authorizeRect, "Authorize", UIThemeStyleRender.Accent))
+                    Submit();
+            }
+            else
+            {
+                AuthGlassButton(authorizeRect, checking ? "Checking..." : "Authorize", false);
+            }
 
-            GUILayout.Space(6f);
-            GUILayout.EndVertical();
-            GUI.DragWindow(new Rect(0f, 0f, windowRect.width, 28f));
+            GUI.color = new Color(1f, 1f, 1f, a);
+            GUI.DragWindow(new Rect(0f, 0f, w, 48f));
         }
 
         private void Submit()

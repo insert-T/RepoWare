@@ -145,7 +145,13 @@ namespace RepoInsighware
             ConfigBool(esp, "DeadHeads", () => ref espDeadHeads);
             ConfigBool(esp, "PlayerSnaplines", () => ref espPlayerSnaplines);
             ConfigBool(esp, "MonsterSnaplines", () => ref espMonsterSnaplines);
+            ConfigBool(esp, "MonsterBox", () => ref espMonsterBox);
+            ConfigBool(esp, "MonsterRing", () => ref espMonsterRing);
+            ConfigBool(esp, "MonsterHealth", () => ref espMonsterHealth);
+            ConfigBool(esp, "ItemRings", () => ref espItemRing);
             ConfigBool(esp, "DistanceFade", () => ref espDistanceFadeEnabled);
+            // Shop keycard (ESP row never persisted before this line).
+            ConfigBool(esp, "ShopKeycard", () => ref espShopKeycard);
 
             const string chams = "Chams";
             ConfigBool(chams, "Monsters", () => ref monsterChams);

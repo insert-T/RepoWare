@@ -5878,7 +5878,7 @@ namespace RepoInsighware
             GUI.color = previousColor;
         }
 
-        private readonly List<Transform> extractionEspCache = new List<Transform>(8);
+        private readonly List<ExtractionPoint> extractionEspCache = new List<ExtractionPoint>(8);
         private float extractionEspCacheExpire;
 
         private void RefreshExtractionEspCache(RoundDirector director)
@@ -5905,7 +5905,7 @@ namespace RepoInsighware
                     ? pointObject.GetComponent<ExtractionPoint>()
                     : item as ExtractionPoint;
                 if (point != null)
-                    extractionEspCache.Add(point.transform);
+                    extractionEspCache.Add(point);
             }
         }
 
@@ -5936,21 +5936,44 @@ namespace RepoInsighware
 
             for (int i = 0; i < extractionEspCache.Count; i++)
             {
-                Transform point = extractionEspCache[i];
+                ExtractionPoint point = extractionEspCache[i];
                 if (point == null)
                 {
                     extractionEspCacheExpire = 0f; // rebuild on the next frame
                     continue;
                 }
 
-                Vector3 world = point.position + Vector3.up * 1.0f;
+                Vector3 world = point.transform.position + Vector3.up * 1.0f;
                 Vector3 viewport = EspWorldToViewport(cam, world);
                 if (viewport.z <= 0f) continue;
 
                 float distance = Vector3.Distance(playerPosition, world);
 
-                DrawEspWorldIcon(EspWorldIcons.Collector, viewport, distance, point.GetInstanceID());
+                DrawEspWorldIcon(GetExtractionEspIcon(point), viewport, distance, point.GetInstanceID());
             }
+        }
+
+        // One icon per status: plain = idle / everything else, green badge =
+        // completed, amber badge = the point that is being filled right now
+        // (Active, Extracting or Success). The state is the game's own
+        // ExtractionPoint.currentState, kept in sync by StateSetRPC, read
+        // through the same cached field the Collectors tab uses.
+        private static Texture2D GetExtractionEspIcon(ExtractionPoint point)
+        {
+            FieldInfo stateField = CollectorGetCachedField(typeof(ExtractionPoint), "currentState");
+            object value = stateField != null ? stateField.GetValue(point) : null;
+            if (value is ExtractionPoint.State state)
+            {
+                if (state == ExtractionPoint.State.Complete)
+                    return EspWorldIcons.CollectorDone;
+
+                if (state == ExtractionPoint.State.Active ||
+                    state == ExtractionPoint.State.Extracting ||
+                    state == ExtractionPoint.State.Success)
+                    return EspWorldIcons.CollectorActive;
+            }
+
+            return EspWorldIcons.Collector;
         }
 
         private void DrawTruckEspOverlay()
@@ -6345,51 +6368,589 @@ namespace RepoInsighware
                     !parent.EnableObject.activeInHierarchy)
                     continue;
 
-                Enemy enemy = GetEnemyFromParent(parent);
-                if (enemy == null || enemy.CenterTransform == null)
-                    continue;
-
-                int id = parent.GetInstanceID();
-                Vector3 anchorWorld =
-                    FollowEsp(id, enemy.CenterTransform.position) + Vector3.up * EspLabelHeightOffset;
-
-                float distance = Vector3.Distance(playerPosition, anchorWorld);
-                if (distance > espMaxDistance)
-                    continue;
-
-                Vector3 viewport = EspWorldToViewport(cam, anchorWorld);
-                if (viewport.z <= 0f)
-                    continue;
-
-                // Snapline: same gentle gradient line, monsters only (players
-                // have their own).
-                if (espMonsterSnaplines)
+                try
                 {
-                    DrawEspSnapline(
-                        EspViewportToScreen(viewport),
-                        ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 1f), distance));
-                }
+                    Enemy enemy = GetEnemyFromParent(parent);
+                    if (enemy == null || enemy.CenterTransform == null)
+                        continue;
 
-                string name = !string.IsNullOrEmpty(parent.enemyName)
-                    ? CleanMonsterName(parent.enemyName)
-                    : CleanMonsterName(enemy.gameObject.name);
+                    int id = parent.GetInstanceID();
+                    Vector3 smoothed = FollowEsp(id, enemy.CenterTransform.position);
+                    Vector3 anchorWorld = smoothed + Vector3.up * EspLabelHeightOffset;
 
-                if (!espShowName && !espShowDistance)
-                    continue;
+                    float distance = Vector3.Distance(playerPosition, anchorWorld);
+                    if (distance > espMaxDistance)
+                        continue;
 
-                int meters;
-                Vector2 screenPos = SnapEsp(id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+                    Vector3 viewport = EspWorldToViewport(cam, anchorWorld);
+                    if (viewport.z <= 0f)
+                        continue;
 
-                ESPStyle.DrawStyled(
-                    screenPos,
-                    GetMonsterEspLabel(id, name, meters),
+                    // Snapline: same gentle gradient line, monsters only (players
+                    // have their own).
+                    if (espMonsterSnaplines)
+                    {
+                        DrawEspSnapline(
+                            EspViewportToScreen(viewport),
+                            ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 1f), distance));
+                    }
+
+                    // Box / ground ring / health share one smoothed anchor so the
+                    // stack moves as a unit instead of sliding apart.
+                    Rect monsterBounds = default(Rect);
+                    bool hasMonsterBounds = false;
+                    if (espMonsterBox || espMonsterRing || espMonsterHealth)
+                        hasMonsterBounds = DrawMonsterEspExtras(
+                            cam, enemy, smoothed, distance, out monsterBounds);
+
+                    string name = !string.IsNullOrEmpty(parent.enemyName)
+                        ? CleanMonsterName(parent.enemyName)
+                        : CleanMonsterName(enemy.gameObject.name);
+
+                    if (!espShowName && !espShowDistance)
+                        continue;
+
+                    int meters;
+                    Vector2 screenPos = SnapEsp(id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+
                     // Muted rose rather than a saturated red: readable at a
                     // glance without burning the eyes during long sessions.
-                    ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance)
-                );
+                    Color labelColor = ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance);
+
+                    if (espMonsterBox && hasMonsterBounds)
+                    {
+                        // Box on: NAME rides ABOVE the box, DISTANCE sits
+                        // BELOW it - two small groups instead of one stack.
+                        float boxCenterX = Mathf.Floor(monsterBounds.center.x);
+
+                        if (espShowName && !string.IsNullOrEmpty(name))
+                        {
+                            string nameOnly = BuildEspLabelText(name, 0, false);
+                            ESPStyle.DrawStyled(
+                                new Vector2(boxCenterX, monsterBounds.yMin - 2f),
+                                nameOnly,
+                                labelColor);
+                        }
+
+                        if (espShowDistance)
+                        {
+                            string distanceOnly = BuildEspLabelText(null, meters, true);
+                            float distanceAnchorY =
+                                monsterBounds.yMax + 2f + ESPStyle.TopExtent(distanceOnly);
+                            ESPStyle.DrawStyled(
+                                new Vector2(boxCenterX, distanceAnchorY),
+                                distanceOnly,
+                                labelColor);
+                        }
+                    }
+                    else
+                    {
+                        // Box off: one combined label over the head, as before.
+                        string monsterLabel = GetMonsterEspLabel(id, name, meters);
+                        ESPStyle.DrawStyled(screenPos, monsterLabel, labelColor);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // Monsters draw FIRST in the ESP pass - one broken enemy
+                    // used to black out everything else on screen. Keep the
+                    // frame alive and leave a single breadcrumb in the log.
+                    if (!loggedMonsterEspError)
+                    {
+                        loggedMonsterEspError = true;
+                        UnityEngine.Debug.LogWarning("[RepoInsight] Monster ESP draw failed: " + ex);
+                    }
+                }
+            }
+
+            // All queued 3D monster rings go out in one GL pass.
+            try
+            {
+                FlushEspRingRequests(cam);
+            }
+            catch (Exception ex)
+            {
+                if (!loggedMonsterEspError)
+                {
+                    loggedMonsterEspError = true;
+                    UnityEngine.Debug.LogWarning("[RepoInsight] Monster ESP ring pass failed: " + ex);
+                }
+                espRingRequests.Clear();
             }
 
             GUI.color = previousColor;
+        }
+
+        // ---- Monster box / ground ring / health ----------------------------
+        // The box measures EVERY monster individually on its first valid frame
+        // and caches that monster's own world bounds, so each creature gets a
+        // box fitted to its own silhouette instead of one shared rectangle.
+        private struct MonsterEspFit
+        {
+            public Vector3 CenterRel; // bounds center relative to CenterTransform
+            public Vector3 FeetRel;   // root position relative to CenterTransform
+            public Vector3 Size;      // world bounds size, measured once
+        }
+
+        private readonly Dictionary<int, MonsterEspFit> monsterEspFits =
+            new Dictionary<int, MonsterEspFit>(64);
+
+        // One breadcrumb per session if a monster ever throws mid-draw.
+        private bool loggedMonsterEspError;
+
+        private bool TryGetMonsterEspFit(Enemy enemy, out MonsterEspFit fit)
+        {
+            int key = enemy.GetInstanceID();
+            if (monsterEspFits.TryGetValue(key, out fit))
+                return true;
+
+            Renderer[] renderers = enemy.GetComponentsInChildren<Renderer>(true);
+            if (renderers == null || renderers.Length == 0)
+                return false;
+
+            Bounds bounds = default(Bounds);
+            bool any = false;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null)
+                    continue;
+                if (!any)
+                {
+                    bounds = renderer.bounds;
+                    any = true;
+                }
+                else
+                {
+                    bounds.Encapsulate(renderer.bounds);
+                }
+            }
+
+            Transform centerTransform = enemy.CenterTransform;
+            if (!any || centerTransform == null)
+                return false;
+
+            Vector3 size = bounds.size;
+            // A spawn-in pose can measure paper thin - never cache that.
+            if (size.y < 0.3f || size.x < 0.05f || size.z < 0.05f)
+                return false;
+
+            fit.CenterRel = bounds.center - centerTransform.position;
+            fit.FeetRel = enemy.transform.position - centerTransform.position;
+            fit.Size = size;
+
+            // Sessions spawn many monsters; drop stale entries wholesale and
+            // re-measure the live ones on the next frame.
+            if (monsterEspFits.Count > 128)
+                monsterEspFits.Clear();
+
+            monsterEspFits[key] = fit;
+            return true;
+        }
+
+        private bool TryGetMonsterEspBoxRect(Camera cam, Vector3 center, Vector3 size, out Rect rect)
+        {
+            rect = default(Rect);
+            Vector3 half = size * 0.5f;
+
+            float xMin = float.MaxValue, xMax = float.MinValue;
+            float yMin = float.MaxValue, yMax = float.MinValue;
+
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = center + new Vector3(
+                    (i & 1) == 0 ? -half.x : half.x,
+                    (i & 2) == 0 ? -half.y : half.y,
+                    (i & 4) == 0 ? -half.z : half.z);
+
+                // A corner behind the camera would turn the box inside out.
+                Vector3 viewport = EspWorldToViewport(cam, corner);
+                if (viewport.z <= 0.05f)
+                    return false;
+
+                Vector2 screen = EspViewportToScreen(viewport);
+                if (screen.x < xMin) xMin = screen.x;
+                if (screen.x > xMax) xMax = screen.x;
+                if (screen.y < yMin) yMin = screen.y;
+                if (screen.y > yMax) yMax = screen.y;
+            }
+
+            if (xMax < 0f || yMax < 0f || xMin > Screen.width || yMin > Screen.height)
+                return false;
+            if (xMax - xMin < 4f || yMax - yMin < 4f)
+                return false;
+
+            rect = Rect.MinMaxRect(xMin, yMin, xMax, yMax);
+            return true;
+        }
+
+        private bool TryGetMonsterEspHealth(Enemy enemy, out float ratio)
+        {
+            ratio = 0f;
+
+            object health = ReadMemberObject(enemy, "Health");
+            if (health == null)
+                return false;
+            if (ReadMemberObject(health, "dead") is bool dead && dead)
+                return false;
+
+            object current = ReadMemberObject(health, "healthCurrent");
+            object max = ReadMemberObject(health, "health");
+            float currentValue = current is int ci ? ci : current is float cf ? cf : -1f;
+            float maxValue = max is int mi ? mi : max is float mf ? mf : 0f;
+            if (currentValue < 0f || maxValue <= 0f)
+                return false;
+
+            ratio = Mathf.Clamp01(currentValue / maxValue);
+            return true;
+        }
+
+        // Bloody 3D "tube" ring texture generated once and stretched into an
+        // ellipse at draw time. Directional lighting from the top-left,
+        // a white-hot specular streak along the lit side, deep blood red in
+        // the shadowed part and a soft red glow around it - so the ring
+        // reads as a volumetric object lying on the ground. No GL, no
+        // per-frame mesh.
+        private static Texture2D monsterGroundRingTexture;
+
+        private static Texture2D GetMonsterGroundRingTexture()
+        {
+            if (monsterGroundRingTexture != null)
+                return monsterGroundRingTexture;
+
+            const int size = 128;
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            float center = (size - 1) * 0.5f;
+
+            const float ringRadius = 0.84f; // stroke centreline
+            const float ringWidth = 0.13f;  // stroke half-width
+            Color bloodRed = new Color(0.80f, 0.05f, 0.05f);
+            Color bloodDark = new Color(0.30f, 0.01f, 0.02f);
+            Color hot = new Color(1f, 0.93f, 0.90f);
+            Vector2 light = new Vector2(-0.45f, -0.85f).normalized; // top-left
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - center) / center;
+                    float dy = (y - center) / center;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+
+                    Color color;
+                    float u = (d - ringRadius) / ringWidth; // -1..1 across the tube
+                    if (Mathf.Abs(u) < 1f)
+                    {
+                        float h = Mathf.Sqrt(1f - u * u);           // tube height profile
+                        float invD = d > 0.0001f ? 1f / d : 0f;
+                        float ndl = (dx * invD) * light.x + (dy * invD) * light.y;
+
+                        // Lit side rolls from dark blood red into hot red.
+                        float diffuse = Mathf.Clamp01(h * (0.45f + 0.55f * ndl));
+                        Color tube = Color.Lerp(bloodDark, bloodRed, Mathf.Clamp01(diffuse * 1.7f));
+
+                        // White-hot specular streak on the lit shoulder.
+                        float spec = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.30f, 0.95f, h)) *
+                            Mathf.Clamp01(ndl * 0.5f + 0.5f);
+                        color = Color.Lerp(tube, hot, Mathf.Clamp01(spec));
+
+                        // Soft anti-aliased edges instead of a hard cut.
+                        color.a = Mathf.Clamp01((1f - Mathf.Abs(u)) * 3.5f);
+                    }
+                    else
+                    {
+                        // Blood-red glow spilling outwards (weaker inwards).
+                        float beyond = d > ringRadius
+                            ? d - ringRadius
+                            : (ringRadius - d) * 0.55f;
+                        color = new Color(bloodRed.r, bloodRed.g, bloodRed.b,
+                            Mathf.Exp(-beyond * 13f) * 0.40f);
+                    }
+
+                    texture.SetPixel(x, y, color);
+                }
+            }
+
+            texture.Apply(false);
+            texture.filterMode = FilterMode.Bilinear;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            monsterGroundRingTexture = texture;
+            return texture;
+        }
+
+        // ---- True 3D ground rings (WorldVisuals GL pipeline) -------------
+        // A REAL world-space circle lying flat on the ground: every segment
+        // is projected through the gameplay camera, clipped against the near
+        // plane and cut around open menu windows - the same proven drawing
+        // the valuable ground rings use. Perspective-correct: the ellipse
+        // shape, the line thickness and the travelling shimmer all follow
+        // the actual 3D scene instead of being a flat screen decal.
+
+        private static readonly Color EspRingBloodRed = new Color(0.85f, 0.06f, 0.06f, 1f);
+
+        // Blood-red <-> white shimmer TRAVELLING around the circumference,
+        // biased bright so the red phase still reads on dark floors.
+        private static Color GetEspRingShimmerColor(float phase, float alpha, float colorScale)
+        {
+            float p = phase - Mathf.Floor(phase);
+            float s = 0.5f + 0.5f * Mathf.Sin((p * 2f - 0.5f) * Mathf.PI);
+            Color c = Color.Lerp(EspRingBloodRed, Color.white, 0.15f + 0.85f * s);
+            c.r *= colorScale;
+            c.g *= colorScale;
+            c.b *= colorScale;
+            c.a = Mathf.Clamp01(alpha);
+            return c;
+        }
+
+        // One true-3D ring. Must run inside GL.Begin(GL.QUADS) - see
+        // FlushEspRingRequests.
+        private void DrawEsp3DRing(
+            Vector3 center, float radius, float alpha, float now,
+            float phaseOffset, float halfMeters, float minPx, float maxPx, float colorScale)
+        {
+            const int segments = 48;
+            float phaseShift = now * 0.35f + phaseOffset;
+
+            Vector3 prev = center + new Vector3(radius, 0f, 0f);
+            Color prevColor = GetEspRingShimmerColor(phaseShift, alpha, colorScale);
+            for (int s = 1; s <= segments; s++)
+            {
+                float frac = s / (float)segments;
+                float angle = frac * Mathf.PI * 2f;
+                Vector3 next = center + new Vector3(
+                    Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
+                Color nextColor = GetEspRingShimmerColor(phaseShift + frac, alpha, colorScale);
+                VisualSegmentW(prev, next, halfMeters, minPx, maxPx, prevColor, nextColor);
+                prev = next;
+                prevColor = nextColor;
+            }
+        }
+
+        // Opens the proven GL pass shared by every world visual. Returns
+        // false when the pipeline is unavailable - then nothing may draw.
+        private bool BeginEspRingGlPass(Camera cam)
+        {
+            if (cam == null || cam.orthographic)
+                return false;
+            if (!VisualEnsureLineMaterial())
+                return false;
+
+            if (visualFrameCam != cam || !Mathf.Approximately(visualFrameTime, Time.unscaledTime))
+                VisualRefreshProjection(cam);
+
+            visualLineMaterial.SetPass(0);
+            GL.PushMatrix();
+            GL.LoadPixelMatrix();
+            return true;
+        }
+
+        private static void EndEspRingGlPass()
+        {
+            GL.PopMatrix();
+        }
+
+        // One queued ring draw. All rings of a frame go into a single GL
+        // pass instead of one pass per monster.
+        private struct Esp3DRingRequest
+        {
+            public Vector3 Center;
+            public float Radius;
+            public float Alpha;
+            public float ColorScale;
+            public float PhaseOffset;
+            public float HalfMeters;
+            public float MinPx;
+            public float MaxPx;
+        }
+
+        private readonly List<Esp3DRingRequest> espRingRequests = new List<Esp3DRingRequest>(64);
+
+        private void FlushEspRingRequests(Camera cam)
+        {
+            if (espRingRequests.Count == 0)
+                return;
+
+            if (!BeginEspRingGlPass(cam))
+            {
+                espRingRequests.Clear();
+                return;
+            }
+
+            try
+            {
+                GL.Begin(GL.QUADS);
+                try
+                {
+                    float now = Time.unscaledTime;
+                    for (int i = 0; i < espRingRequests.Count; i++)
+                    {
+                        Esp3DRingRequest r = espRingRequests[i];
+                        DrawEsp3DRing(
+                            r.Center, r.Radius, r.Alpha, now,
+                            r.PhaseOffset, r.HalfMeters, r.MinPx, r.MaxPx, r.ColorScale);
+                    }
+                }
+                finally
+                {
+                    GL.End();
+                }
+            }
+            finally
+            {
+                EndEspRingGlPass();
+                espRingRequests.Clear();
+            }
+        }
+
+        private void DrawMonsterEspRing(Rect rect, Color color)
+        {
+            if (color.a <= 0.004f || rect.width < 6f || rect.height < 3f)
+                return;
+
+            Color previous = GUI.color;
+            GUI.color = color;
+            Texture2D texture = GetMonsterGroundRingTexture();
+            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
+            {
+                EspMask.Enter(i);
+                GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true);
+                EspMask.Leave();
+            }
+            GUI.color = previous;
+        }
+
+        private void DrawMonsterEspBar(Rect rect, Color color)
+        {
+            if (color.a <= 0.004f || rect.width < 1f || rect.height < 1f)
+                return;
+
+            Color previous = GUI.color;
+            GUI.color = color;
+            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
+            {
+                EspMask.Enter(i);
+                GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                EspMask.Leave();
+            }
+            GUI.color = previous;
+        }
+
+        // Box + ground ring + health for one monster. The box wraps the
+        // monster's own measured silhouette, the ring hugs the feet and is
+        // fitted to the model width (darkening as the monster fills more of
+        // the screen so big ones never burn the eyes), and the health bar
+        // sits on the right side of the silhouette - nothing near the head.
+        // Returns the fitted screen rect (when the projection is usable) so
+        // the caller can park the label under the box.
+        private bool DrawMonsterEspExtras(
+            Camera cam, Enemy enemy, Vector3 smoothed, float distance, out Rect boundsRect)
+        {
+            boundsRect = default(Rect);
+
+            MonsterEspFit fit;
+            if (!TryGetMonsterEspFit(enemy, out fit))
+            {
+                // The model could not be measured (spawn pose, missing
+                // renderers). Fall back to a human-sized guess so the
+                // visuals still appear instead of vanishing entirely; the
+                // real measurement takes over as soon as it succeeds.
+                Transform fallbackCenter = enemy.CenterTransform;
+                if (fallbackCenter == null)
+                    return false;
+
+                fit.CenterRel = Vector3.zero;
+                fit.FeetRel = enemy.transform.position - fallbackCenter.position;
+                fit.Size = new Vector3(1.1f, 2.0f, 1.1f);
+            }
+
+            Vector3 boxCenter = smoothed + fit.CenterRel;
+            bool hasRect = TryGetMonsterEspBoxRect(cam, boxCenter, fit.Size, out boundsRect);
+            if (!hasRect)
+                boundsRect = default(Rect);
+
+            if (espMonsterBox && hasRect)
+            {
+                Color boxColor = ApplyEspDistanceFade(new Color(0.72f, 0.80f, 0.75f, 0.85f), distance);
+                DrawEspScreenBox(boundsRect, boxColor, boxColor);
+            }
+
+            // Shared silhouette half-width: taken from the fitted rect when
+            // possible, otherwise from a two-point projection of the width.
+            float halfW;
+            if (hasRect)
+            {
+                halfW = boundsRect.width * 0.5f;
+            }
+            else
+            {
+                Vector3 leftVp = EspWorldToViewport(cam, boxCenter - new Vector3(fit.Size.x * 0.5f, 0f, 0f));
+                Vector3 rightVp = EspWorldToViewport(cam, boxCenter + new Vector3(fit.Size.x * 0.5f, 0f, 0f));
+                halfW = leftVp.z > 0.05f && rightVp.z > 0.05f
+                    ? Mathf.Abs(EspViewportToScreen(rightVp).x - EspViewportToScreen(leftVp).x) * 0.5f
+                    : 0f;
+            }
+
+            // Ring at the feet: a REAL 3D circle lying on the ground plane,
+            // fitted to the monster's own footprint, shimmering blood-red
+            // <-> white around the circumference and darkening as the
+            // monster fills more of the screen. Drawn through the
+            // WorldVisuals pipeline (queued, one GL pass per frame).
+            Vector3 feetWorld = smoothed + fit.FeetRel;
+            if (espMonsterRing && halfW >= 3f && VisualDepth(feetWorld) > 0.05f)
+            {
+                float worldRadius = Mathf.Clamp(
+                    Mathf.Max(fit.Size.x, fit.Size.z) * 0.5f * 1.15f + 0.05f,
+                    0.25f, 4.5f);
+
+                float big = Mathf.Clamp01((halfW * 2f - 150f) / 380f);
+                float now = Time.unscaledTime;
+                float breathe = 0.78f + 0.22f * (0.5f + 0.5f * Mathf.Sin(now * 2.4f));
+                float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
+
+                // Soft blood pool glowing on the ground around the ring.
+                Esp3DRingRequest halo;
+                halo.Center = feetWorld + Vector3.up * 0.015f;
+                halo.Radius = worldRadius * 1.32f;
+                halo.Alpha = Mathf.Lerp(0.17f, 0.05f, big) * breathe * distAlpha;
+                halo.ColorScale = 1f;
+                halo.PhaseOffset = 0.25f;
+                halo.HalfMeters = 0.05f;
+                halo.MinPx = 2f;
+                halo.MaxPx = 7f;
+                espRingRequests.Add(halo);
+
+                // The bright 3D ring itself; big monsters dim it so it never
+                // burns the eyes.
+                Esp3DRingRequest main;
+                main.Center = feetWorld + Vector3.up * 0.02f;
+                main.Radius = worldRadius;
+                main.Alpha = Mathf.Lerp(0.85f, 0.30f, big) * breathe * distAlpha;
+                main.ColorScale = Mathf.Lerp(1f, 0.45f, big);
+                main.PhaseOffset = 0f;
+                main.HalfMeters = 0.024f;
+                main.MinPx = 1.2f;
+                main.MaxPx = 3.6f;
+                espRingRequests.Add(main);
+            }
+
+            // Health: slim bar on the right side of the silhouette.
+            if (espMonsterHealth && hasRect)
+            {
+                float ratio;
+                if (TryGetMonsterEspHealth(enemy, out ratio))
+                {
+                    const float barWidth = 3.5f;
+                    Rect track = new Rect(boundsRect.xMax + 5f, boundsRect.y, barWidth, boundsRect.height);
+                    DrawMonsterEspBar(track, ApplyEspDistanceFade(new Color(0f, 0f, 0f, 0.26f), distance));
+
+                    float fillHeight = track.height * ratio;
+                    DrawMonsterEspBar(
+                        new Rect(track.x, track.yMax - fillHeight, barWidth, fillHeight),
+                        ApplyEspDistanceFade(new Color(0.55f, 0.86f, 0.58f, 0.70f), distance));
+                }
+            }
+
+            return hasRect;
         }
 
         private static void EnsureEnemyParentEnemyField()
@@ -6854,6 +7415,99 @@ namespace RepoInsighware
             }
 
             GUI.color = previous;
+        }
+
+        // ---- Item 3D rings ------------------------------------------------
+        // One true-3D blood-red/white ring lying on the ground under every
+        // item of the items list - same WorldVisuals GL pipeline as the
+        // valuable rings: perspective-correct, near-plane clipped, cut
+        // around open menu windows. Runs standalone of the item labels.
+        private void DrawItemEspRingOverlay()
+        {
+            if (!EspShouldDraw())
+                return;
+
+            Camera cam = GetEspCamera();
+            if (cam == null || !cam.isActiveAndEnabled || cam.orthographic)
+                return;
+
+            try
+            {
+                PlayerAvatar avatar = PlayerAvatar.instance;
+                Vector3 playerPosition = avatar != null
+                    ? avatar.transform.position
+                    : cam.transform.position;
+
+                espRingRequests.Clear();
+                float now = Time.unscaledTime;
+                int added = 0;
+
+                for (int i = 0; i < itemEspTargets.Count && added < 48; i++)
+                {
+                    ItemEspTarget target = itemEspTargets[i];
+                    if (target == null || target.Root == null || !target.Root.activeInHierarchy)
+                        continue;
+
+                    Vector3 anchorPosition = target.Anchor != null
+                        ? target.Anchor.position
+                        : target.Root.transform.position;
+                    float distance = Vector3.Distance(playerPosition, anchorPosition);
+                    if (distance > espItemMaxDistance)
+                        continue;
+
+                    // Ground-hugging placement measured from the item's own
+                    // renderers and eased by the label cache.
+                    ItemLabelCache cache = GetItemLabelCache(target);
+                    Vector3 liveCenter = GetItemLiveCenter(target, cache);
+                    Vector3 ringCenter = liveCenter + cache.RingOffset;
+                    float radius = Mathf.Clamp(cache.RingRadius * 1.1f, 0.22f, 2.2f);
+
+                    if (VisualDepth(ringCenter) < 0.05f)
+                        continue;
+
+                    float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
+                    float breathe = 0.78f + 0.22f *
+                        (0.5f + 0.5f * Mathf.Sin(now * 2.4f + i * 0.7f));
+                    float phaseOffset = i * 0.13f;
+
+                    // Faint blood pool under the ring.
+                    Esp3DRingRequest halo;
+                    halo.Center = ringCenter + Vector3.up * 0.012f;
+                    halo.Radius = radius * 1.3f;
+                    halo.Alpha = 0.16f * breathe * distAlpha;
+                    halo.ColorScale = 1f;
+                    halo.PhaseOffset = phaseOffset + 0.25f;
+                    halo.HalfMeters = 0.05f;
+                    halo.MinPx = 2f;
+                    halo.MaxPx = 6f;
+                    espRingRequests.Add(halo);
+
+                    // The bright 3D ring itself.
+                    Esp3DRingRequest main;
+                    main.Center = ringCenter + Vector3.up * 0.02f;
+                    main.Radius = radius;
+                    main.Alpha = 0.80f * breathe * distAlpha;
+                    main.ColorScale = 1f;
+                    main.PhaseOffset = phaseOffset;
+                    main.HalfMeters = 0.022f;
+                    main.MinPx = 1.1f;
+                    main.MaxPx = 3.2f;
+                    espRingRequests.Add(main);
+                    added++;
+                }
+
+                FlushEspRingRequests(cam);
+            }
+            catch (Exception ex)
+            {
+                // Never take the rest of the ESP pass down with us.
+                if (!loggedMonsterEspError)
+                {
+                    loggedMonsterEspError = true;
+                    UnityEngine.Debug.LogWarning("[RepoInsight] Item ESP ring pass failed: " + ex);
+                }
+                espRingRequests.Clear();
+            }
         }
 
         private bool TryPlaceItemLabel(
@@ -7476,6 +8130,8 @@ namespace RepoInsighware
 
         private static Texture2D truck;
         private static Texture2D collector;
+        private static Texture2D collectorDone;
+        private static Texture2D collectorActive;
         private static Texture2D cosmetic;
         private static Texture2D keycard;
         private static Texture2D skull;
@@ -7505,6 +8161,28 @@ namespace RepoInsighware
                 if (collector == null)
                     collector = Bake("IW_EspIcon_Collector", BuildCollector(), Size, Size, Units, Units);
                 return collector;
+            }
+        }
+
+        // Collector + green badge: extraction completed at this point.
+        internal static Texture2D CollectorDone
+        {
+            get
+            {
+                if (collectorDone == null)
+                    collectorDone = Bake("IW_EspIcon_CollectorDone", BuildCollectorDone(), Size, Size, Units, Units);
+                return collectorDone;
+            }
+        }
+
+        // Collector + amber badge: the point currently being filled.
+        internal static Texture2D CollectorActive
+        {
+            get
+            {
+                if (collectorActive == null)
+                    collectorActive = Bake("IW_EspIcon_CollectorActive", BuildCollectorActive(), Size, Size, Units, Units);
+                return collectorActive;
             }
         }
 
@@ -7770,6 +8448,36 @@ namespace RepoInsighware
             AddCoin(s, 64f, 114f, 7f);
             AddCoin(s, 42f, 109f, 4.8f);
             AddCoin(s, 86f, 109f, 4.8f);
+
+            return s;
+        }
+
+        // The same collector with a green "done" badge (check mark) in the
+        // bottom-right - used for completed extraction points.
+        private static List<Layer> BuildCollectorDone()
+        {
+            List<Layer> s = BuildCollector();
+
+            s.Add(Disc(104f, 25f, 17f, Hex(0x1B9E55), Hex(0x93FFB8), true));
+            s.Add(Poly(new[]
+            {
+                new Vector2(96.5f, 24f), new Vector2(101f, 19.5f), new Vector2(103.5f, 22f),
+                new Vector2(111.5f, 26.5f), new Vector2(109f, 30f), new Vector2(103f, 24.5f),
+                new Vector2(99f, 28f)
+            }, Hex(0xF2FFF6), Hex(0xFFFFFF)));
+
+            return s;
+        }
+
+        // The same collector with an amber "active" badge (exclamation mark)
+        // in the top-right corner - the point that is being filled right now.
+        private static List<Layer> BuildCollectorActive()
+        {
+            List<Layer> s = BuildCollector();
+
+            s.Add(Disc(105f, 103f, 17f, Hex(0xF5A623), Hex(0xFFE27A), true));
+            s.Add(RBox(105f, 107.5f, 2.3f, 5f, 2.3f, Hex(0x3A2408)));
+            s.Add(Disc(105f, 97f, 2.8f, Hex(0x3A2408)));
 
             return s;
         }
