@@ -492,9 +492,11 @@ namespace RepoInsighware
             AddFav("espextract", "Collection Points Through Walls", () => espExtractionPoints, v => espExtractionPoints = v);
             AddFav("espcosmetic", "Cosmetic Box Labels", () => espCosmeticBoxes, v => espCosmeticBoxes = v);
             AddFav("espheads", "Dead Heads Through Walls", () => espDeadHeads, v => espDeadHeads = v);
+            AddFav("espkeycard", "Shop Keycard Through Walls", () => espShopKeycard, v => espShopKeycard = v);
             AddFav("thirdperson", "Third Person", () => thirdPersonEnabled, v => thirdPersonEnabled = v);
             AddFav("freecam", "Free Camera", () => freeCameraEnabled, v => freeCameraEnabled = v);
             AddFav("vision", "Enhanced Vision", () => betterVision, v => betterVision = v);
+            AddFav("vision", "Fullbright", () => fullbright, v => fullbright = v);
             AddFav("deadhead", "Infinite Dead Head", () => infiniteDeadHeadBattery, v => infiniteDeadHeadBattery = v);
             AddFav("customfov", "Field of View", () => customFov, v => customFov = v);
             AddFav("valuablenodmg", "Invulnerable", () => valuableNoDamage, v => valuableNoDamage = v);

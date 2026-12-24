@@ -287,6 +287,7 @@ namespace RepoInsighware
             float x = BeginEspChipRow(inner, ref y, gap, "Show");
             DrawEspChip(ref x, y, "Name", "Monster Name", ref espShowName);
             DrawEspChip(ref x, y, "Distance", "Monster Distance", ref espShowDistance);
+            DrawEspChip(ref x, y, "Lines", "Monster Snaplines", ref espMonsterSnaplines);
             y += EspRowHeight;
 
             DrawEspSlider(inner, ref y, gap, "Range", "monster.range", ref espMaxDistance, 25f, 300f, 1f, "0m");
@@ -309,6 +310,7 @@ namespace RepoInsighware
             DrawEspChip(ref x, y, "Name", "Player Name", ref espPlayerShowName);
             DrawEspChip(ref x, y, "Distance", "Player Distance", ref espPlayerShowDistance);
             DrawEspChip(ref x, y, "Box", "Player Box", ref espPlayerShowBox);
+            DrawEspChip(ref x, y, "Lines", "Player Snaplines", ref espPlayerSnaplines);
             y += EspRowHeight;
             espUiAlpha = restore;
 
@@ -391,7 +393,7 @@ namespace RepoInsighware
             }
 
             const float listTop = 46f;
-            float rowHeight = Mathf.Floor(Mathf.Clamp((inner.height - listTop) / 4f, 44f, 58f));
+            float rowHeight = Mathf.Floor(Mathf.Clamp((inner.height - listTop) / 5f, 44f, 58f));
             Rect row = new Rect(inner.x, inner.y + listTop, inner.width, rowHeight);
 
             if (DrawEspWorldRow(row, EspWorldIcons.Truck, "Truck", "Truck Through Walls",
@@ -406,6 +408,10 @@ namespace RepoInsighware
             row.y += rowHeight;
             DrawEspWorldRow(row, EspWorldIcons.Cosmetic, "Cosmetic boxes", "Cosmetic Box Labels",
                 ref espCosmeticBoxes, null, 0f, true);
+
+            row.y += rowHeight;
+            DrawEspWorldRow(row, EspWorldIcons.Keycard, "Shop keycard", "Shop Keycard Through Walls",
+                ref espShopKeycard, null, 0f, true);
 
             row.y += rowHeight;
             DrawEspWorldRow(row, EspWorldIcons.Skull, "Dead heads", "Dead Heads Through Walls",
@@ -912,9 +918,11 @@ namespace RepoInsighware
             DrawEspPreviewMarker(map.Point(212f, 92f), EspWorldIcons.Collector, 18f, "world.collector", espExtractionPoints);
             DrawEspPreviewMarker(map.Point(104f, 246f), EspWorldIcons.Cosmetic, 12f, "world.cosmetic", espCosmeticBoxes);
             DrawEspPreviewMarker(map.Point(214f, 226f), EspWorldIcons.Skull, 25f, "world.head", espDeadHeads);
+            DrawEspPreviewMarker(map.Point(66f, 330f), EspWorldIcons.Keycard, 16f, "world.keycard", espShopKeycard);
 
             float empty = EspPreviewFade(
-                "world.empty", !espTruck && !espExtractionPoints && !espCosmeticBoxes && !espDeadHeads);
+                "world.empty", !espTruck && !espExtractionPoints && !espCosmeticBoxes &&
+                !espShopKeycard && !espDeadHeads);
             if (empty > 0.002f)
             {
                 const string hint = "All markers are off";

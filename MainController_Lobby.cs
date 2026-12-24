@@ -24,6 +24,7 @@ namespace RepoInsighware
             return SpoofHeaderBlockH +
                    SpoofIdentityCardH + SpoofCardGap +
                    GetSpoofFakePingCardHeight() + SpoofCardGap +
+                   GetSpoofSteamIdCardHeight() + SpoofCardGap +
                    SpoofStatusH + 12f;
         }
 
@@ -32,7 +33,7 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Spoofing",
-                "Photon nickname and network-transmitted fake ping."
+                "Photon nickname, network-transmitted fake ping, and SteamID spoofing."
             );
 
             float y = area.y + SpoofHeaderBlockH;
@@ -44,6 +45,10 @@ namespace RepoInsighware
             Rect pingCard = new Rect(area.x, y, area.width, GetSpoofFakePingCardHeight());
             DrawFakePingCard(pingCard);
             y = pingCard.yMax + SpoofCardGap;
+
+            Rect steamIdCard = new Rect(area.x, y, area.width, GetSpoofSteamIdCardHeight());
+            DrawSteamIdCard(steamIdCard);
+            y = steamIdCard.yMax + SpoofCardGap;
 
             DrawStatus(area, y - area.y);
         }

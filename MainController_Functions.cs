@@ -2240,11 +2240,47 @@ namespace RepoInsighware
                     trackedCameraFovWritten = false;
                 }
             }
+
+            // FULLBRIGHT - flat, bright ambient light that survives the game's
+            // own environment lighting updates. Captured once on first apply
+            // and restored the moment the toggle goes off.
+            if (fullbright)
+            {
+                if (!fullbrightCaptured)
+                {
+                    fullbrightOriginalMode = RenderSettings.ambientMode;
+                    fullbrightOriginalLight = RenderSettings.ambientLight;
+                    fullbrightCaptured = true;
+                }
+
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+                RenderSettings.ambientLight = new Color(0.82f, 0.85f, 0.9f);
+            }
+            else if (fullbrightCaptured)
+            {
+                RestoreFullbright();
+            }
+        }
+
+        private void RestoreFullbright()
+        {
+            if (!fullbrightCaptured)
+                return;
+
+            try
+            {
+                RenderSettings.ambientMode = fullbrightOriginalMode;
+                RenderSettings.ambientLight = fullbrightOriginalLight;
+            }
+            catch { }
+
+            fullbrightCaptured = false;
         }
 
         private void RestoreCameraState()
         {
             RestoreEnhancedVisionPostProcessing();
+            RestoreFullbright();
             ApplyShadowLimit(-1f);
             ReleaseMapLimit();
 
@@ -5789,6 +5825,19 @@ namespace RepoInsighware
                 Vector3 world = position + Vector3.up * shape.Top;
                 Vector3 viewport = EspWorldToViewport(cam, world);
 
+                // Snapline: gentle line from the bottom of the screen, drawn even
+                // for targets outside the viewport so off-screen players stay aware.
+                if (espPlayerSnaplines && viewport.z > 0f)
+                {
+                    float snapDistance = Vector3.Distance(playerPosition, position);
+                    Color snapColor = isDead
+                        ? new Color(0.62f, 0.66f, 0.72f, 1f)
+                        : new Color(0.58f, 0.76f, 0.88f, 1f);
+                    DrawEspSnapline(
+                        EspViewportToScreen(viewport),
+                        ApplyEspDistanceFade(snapColor, snapDistance));
+                }
+
                 if (!hasBox &&
                     (viewport.z <= 0f || viewport.x < 0f || viewport.x > 1f ||
                      viewport.y < 0f || viewport.y > 1f))
@@ -5960,6 +6009,85 @@ namespace RepoInsighware
 
                 DrawEspWorldIcon(EspWorldIcons.Cosmetic, viewport, Vector3.Distance(origin, position), id);
             }
+        }
+
+        // Secret shop door keycard (ShopKeycard): read straight from the game
+        // singleton and drawn entirely by our own marker pipeline.
+        private void DrawShopKeycardEspOverlay()
+        {
+            if (!EspShouldDraw())
+                return;
+
+            Camera cam = GetEspCamera();
+            if (cam == null || !cam.isActiveAndEnabled)
+                return;
+
+            ShopKeycard keycard = ShopKeycard.instance;
+            if (keycard == null)
+                return;
+
+            Vector3 origin = localPlayer != null ? localPlayer.transform.position : cam.transform.position;
+            Vector3 world = FollowEsp(keycard.GetInstanceID(), keycard.transform.position);
+            Vector3 viewport = EspWorldToViewport(cam, world + Vector3.up * 0.4f);
+            if (viewport.z <= 0f)
+                return;
+
+            DrawEspWorldIcon(
+                EspWorldIcons.Keycard, viewport,
+                Vector3.Distance(origin, world), keycard.GetInstanceID());
+        }
+
+        // A soft gradient line from the bottom of the screen to a target. Drawn
+        // in short segments that brighten towards the target so it never burns
+        // the eyes; goes through the ESP mask like every other overlay element.
+        private static void DrawEspSnapline(Vector2 target, Color color)
+        {
+            Vector2 origin = new Vector2(Screen.width * 0.5f, Screen.height + 2f);
+            const int segments = 14;
+
+            Rect bbox = Rect.MinMaxRect(
+                Mathf.Min(origin.x, target.x) - 2f,
+                Mathf.Min(origin.y, target.y) - 2f,
+                Mathf.Max(origin.x, target.x) + 2f,
+                Mathf.Max(origin.y, target.y) + 2f);
+
+            Color previousColor = GUI.color;
+            GUI.color = Color.white;
+
+            int parts = EspMask.Split(bbox);
+            for (int part = 0; part < parts; part++)
+            {
+                EspMask.Enter(part);
+                for (int s = 0; s < segments; s++)
+                {
+                    float t0 = (float)s / segments;
+                    float t1 = (float)(s + 1) / segments;
+                    Vector2 a = Vector2.Lerp(origin, target, t0);
+                    Vector2 b = Vector2.Lerp(origin, target, t1);
+                    float dx = b.x - a.x;
+                    float dy = b.y - a.y;
+                    float length = Mathf.Sqrt(dx * dx + dy * dy);
+                    if (length < 0.5f)
+                        continue;
+
+                    float alpha = Mathf.Lerp(0.05f, 0.30f, t0) * color.a;
+                    Vector2 mid = (a + b) * 0.5f;
+                    float angle = Mathf.Atan2(dy, dx) * Mathf.Rad2Deg;
+
+                    // GUI has no DrawLine: a one-pixel strip of the white
+                    // texture, rotated to lie along the segment.
+                    Matrix4x4 oldMatrix = GUI.matrix;
+                    GUIUtility.RotateAroundPivot(angle, mid);
+                    GUI.color = new Color(color.r, color.g, color.b, alpha);
+                    GUI.DrawTexture(
+                        new Rect(mid.x - length * 0.5f, mid.y - 0.5f, length, 1f),
+                        Texture2D.whiteTexture);
+                    GUI.matrix = oldMatrix;
+                }
+                EspMask.Leave();
+            }
+
+            GUI.color = previousColor;
         }
 
         // Draws a world-marker icon centred on its anchor with a distance badge below.
@@ -6232,6 +6360,15 @@ namespace RepoInsighware
                 Vector3 viewport = EspWorldToViewport(cam, anchorWorld);
                 if (viewport.z <= 0f)
                     continue;
+
+                // Snapline: same gentle gradient line, monsters only (players
+                // have their own).
+                if (espMonsterSnaplines)
+                {
+                    DrawEspSnapline(
+                        EspViewportToScreen(viewport),
+                        ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 1f), distance));
+                }
 
                 string name = !string.IsNullOrEmpty(parent.enemyName)
                     ? CleanMonsterName(parent.enemyName)
@@ -7340,6 +7477,7 @@ namespace RepoInsighware
         private static Texture2D truck;
         private static Texture2D collector;
         private static Texture2D cosmetic;
+        private static Texture2D keycard;
         private static Texture2D skull;
         private static Texture2D pill;
         private static GUIStyle badgeStyle;
@@ -7380,6 +7518,18 @@ namespace RepoInsighware
             }
         }
 
+        // Secret-shop keycard for the hidden door: teal card, gold chip,
+        // magnetic stripe and a keyhole cut-out.
+        internal static Texture2D Keycard
+        {
+            get
+            {
+                if (keycard == null)
+                    keycard = Bake("IW_EspIcon_Keycard", BuildKeycard(), Size, Size, Units, Units);
+                return keycard;
+            }
+        }
+
         // Red-eyed skull used by the dead head marker.
         internal static Texture2D Skull
         {
@@ -7406,6 +7556,7 @@ namespace RepoInsighware
             DestroyTexture(ref truck);
             DestroyTexture(ref collector);
             DestroyTexture(ref cosmetic);
+            DestroyTexture(ref keycard);
             DestroyTexture(ref skull);
             DestroyTexture(ref pill);
             badgeStyle = null;
@@ -7686,6 +7837,42 @@ namespace RepoInsighware
             s.Add(Star(109f, 103f, 8f, 2.24f, Hex(0xFFF3C0), Hex(0xFFFFFF), true));
             s.Add(Star(113f, 56f, 5.5f, 1.54f, Hex(0xFFF3C0), Hex(0xFFFFFF), true));
             s.Add(Star(15f, 58f, 4.8f, 1.34f, Hex(0xFFF3C0), Hex(0xFFFFFF), true));
+
+            return s;
+        }
+
+        // Secret-shop keycard: teal card body with gold chip, magnetic stripe
+        // and a keyhole cut-out, drawn for the hidden shop door marker.
+        private static List<Layer> BuildKeycard()
+        {
+            List<Layer> s = new List<Layer>(32);
+
+            // Shadow and card body with edge outline.
+            s.Add(RBox(64f, 14f, 46f, 3f, 3f, Hex(0x000000, 0.35f)));
+            s.Add(RBox(64f, 56f, 46f, 30f, 6f, Hex(0x0F6E62), Hex(0x3FE0CC), true));
+
+            // Top highlight and bottom shade.
+            s.Add(RBox(64f, 82f, 41f, 1.4f, 0.7f, Hex(0xFFFFFF, 0.30f)));
+            s.Add(RBox(64f, 30.5f, 41f, 1.6f, 0.8f, Hex(0x083F38, 0.55f)));
+
+            // Magnetic stripe across the top.
+            s.Add(RBox(64f, 73f, 46f, 8f, 0f, Hex(0x141A24)));
+
+            // Gold chip with contact lines.
+            s.Add(RBox(43f, 50f, 11f, 8.5f, 2f, Hex(0xF2C14E), Hex(0xFFE9A8), true));
+            s.Add(RBox(43f, 50f, 11f, 0.7f, 0f, Hex(0xB8860B, 0.85f)));
+            s.Add(RBox(43f, 50f, 0.7f, 8.5f, 0f, Hex(0xB8860B, 0.85f)));
+
+            // Keyhole cut-out on the right half: round head, flared stem.
+            s.Add(Disc(88f, 54f, 7f, Hex(0x08211E)));
+            s.Add(Poly(new[]
+            {
+                new Vector2(84.5f, 51f), new Vector2(91.5f, 51f),
+                new Vector2(94f, 41f), new Vector2(82f, 41f)
+            }, Hex(0x08211E)));
+
+            // Sparkle on the top-right corner.
+            s.Add(Star(105f, 89f, 7f, 2f, Hex(0xFFF3C0), Hex(0xFFFFFF), true));
 
             return s;
         }

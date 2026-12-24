@@ -143,6 +143,8 @@ namespace RepoInsighware
             ConfigBool(esp, "Truck", () => ref espTruck);
             ConfigBool(esp, "CosmeticBoxes", () => ref espCosmeticBoxes);
             ConfigBool(esp, "DeadHeads", () => ref espDeadHeads);
+            ConfigBool(esp, "PlayerSnaplines", () => ref espPlayerSnaplines);
+            ConfigBool(esp, "MonsterSnaplines", () => ref espMonsterSnaplines);
             ConfigBool(esp, "DistanceFade", () => ref espDistanceFadeEnabled);
 
             const string chams = "Chams";
@@ -161,6 +163,7 @@ namespace RepoInsighware
 
             const string vision = "Vision";
             ConfigBool(vision, "EnhancedVision", () => ref betterVision);
+            ConfigBool(vision, "Fullbright", () => ref fullbright);
             ConfigBool(vision, "CustomFov", () => ref customFov);
             ConfigFloat(vision, "Fov", () => ref customFovValue, 50f, 120f);
             ConfigBool(vision, "InfiniteDeadHead", () => ref infiniteDeadHeadBattery);
@@ -254,6 +257,9 @@ namespace RepoInsighware
                 fakePingCommitted = v;
                 fakePingInput = v.ToString(CultureInfo.InvariantCulture);
             }, 0, ushort.MaxValue);
+            ConfigBool(spoofing, "FakePingJitter", () => ref fakePingJitter);
+            ConfigInt(spoofing, "FakePingJitterMin", () => ref fakePingJitterMin, 0, ushort.MaxValue);
+            ConfigInt(spoofing, "FakePingJitterMax", () => ref fakePingJitterMax, 0, ushort.MaxValue);
 
             configInterfaceSection = true;
 

@@ -30,6 +30,27 @@ namespace RepoInsighware
         private string fakePingInput = "100";
         private int fakePingCommitted = 100;
 
+        // Jitter: while enabled, the value sent in each serialization is a random
+        // number from [min..max], re-rolled a few times per second. It only
+        // modulates the value while fake ping itself is enabled.
+        private bool fakePingJitter;
+        private string fakePingJitterMinInput = "40";
+        private string fakePingJitterMaxInput = "220";
+        private int fakePingJitterMin = 40;
+        private int fakePingJitterMax = 220;
+        private int fakePingJitterCurrent = 100;
+        private float fakePingJitterTimer;
+        private bool jitterInputsInitialized;
+
+        // SteamID spoof: only the id that OTHER clients receive is replaced.
+        // PlayerAvatar.steamID of the local avatar and the local stats keys
+        // always keep the real id (captured once in ApplySteamIdSpoof).
+        private string steamIdSpoofInput = "";
+        private string steamIdSpoofActive = "";
+        private string steamIdSpoofOriginal = "";
+        private bool steamIdSpoofEnabled;
+        private float steamIdSpoofKeepTimer;
+
         private static Harmony nameSpoofHarmony;
         private static bool nameSpoofHarmonyAttempted;
         private static bool nameSpoofFakePingPatchAttempted;
@@ -108,6 +129,34 @@ namespace RepoInsighware
             DrawToggle(new Rect(x, y, w, SpoofRowH), "Enable Fake Ping", ref fakePingEnabled);
             y += SpoofRowH + SpoofRowGap;
 
+            // Jitter: a random value inside [min..max], re-rolled a few times
+            // per second while fake ping is enabled.
+            DrawToggle(new Rect(x, y, w, SpoofRowH), "Jitter (random ping)", ref fakePingJitter);
+            y += SpoofRowH + SpoofRowGap;
+
+            // Show config-loaded min/max before the first edit (after that the
+            // input fields drive the committed values).
+            if (!jitterInputsInitialized)
+            {
+                jitterInputsInitialized = true;
+                fakePingJitterMinInput = fakePingJitterMin.ToString();
+                fakePingJitterMaxInput = fakePingJitterMax.ToString();
+            }
+
+            float halfPing = (w - SpoofRowGap) * 0.5f;
+            fakePingJitterMinInput = DrawLabeledField(
+                new Rect(x, y, halfPing, SpoofRowH),
+                "Min (ms)",
+                fakePingJitterMinInput
+            );
+            fakePingJitterMaxInput = DrawLabeledField(
+                new Rect(x + halfPing + SpoofRowGap, y, halfPing, SpoofRowH),
+                "Max (ms)",
+                fakePingJitterMaxInput
+            );
+            ParseJitterRange();
+            y += SpoofRowH + SpoofRowGap;
+
             DrawRestrictionNote(
                 new Rect(x, y, w, 28f),
                 "Other clients receive this value as your player ping. Your actual connection latency is unchanged."
@@ -121,9 +170,164 @@ namespace RepoInsighware
         private float GetSpoofFakePingCardHeight()
         {
             return SpoofHeaderH + 14f + SpoofRowGap +
-                   SpoofRowH + SpoofRowGap +
-                   SpoofRowH + SpoofRowGap +
+                   SpoofRowH + SpoofRowGap +          // custom ping field
+                   SpoofRowH + SpoofRowGap +          // enable toggle
+                   SpoofRowH + SpoofRowGap +          // jitter toggle
+                   SpoofRowH + SpoofRowGap +          // min/max fields
                    28f + SpoofRowGap + 26f + 10f;
+        }
+
+        // ------------------------------------------------------------
+        // SteamID spoof card
+        // ------------------------------------------------------------
+
+        private void DrawSteamIdCard(Rect card)
+        {
+            DrawCard(card, "STEAM ID");
+            EnsureNameSpoofRuntimeHooks();
+
+            float x = card.x + SpoofPad;
+            float w = card.width - SpoofPad * 2f;
+            float y = card.y + SpoofHeaderH;
+
+            DrawCardDescription(
+                new Rect(x, y, w, 14f),
+                "Changes the SteamID other clients see. Local stats and avatar keep the real one."
+            );
+            y += 14f + SpoofRowGap;
+
+            steamIdSpoofInput = DrawLabeledField(
+                new Rect(x, y, w, SpoofRowH),
+                "SteamID (5-20 digits)",
+                steamIdSpoofInput
+            );
+            y += SpoofRowH + SpoofRowGap;
+
+            DrawToggle(new Rect(x, y, w, SpoofRowH), "Enable SteamID Spoof", ref steamIdSpoofEnabled);
+            y += SpoofRowH + SpoofRowGap;
+
+            float half = (w - SpoofRowGap) * 0.5f;
+            if (DrawActionButton(new Rect(x, y, half, 26f), "Apply SteamID", UIThemeStyleRender.Accent))
+                ApplySteamIdSpoof();
+            if (DrawActionButton(new Rect(x + half + SpoofRowGap, y, half, 26f), "Restore Original", UIThemeStyleRender.Accent))
+                ResetSteamIdSpoof();
+            y += 26f + SpoofRowGap;
+
+            DrawRestrictionNote(
+                new Rect(x, y, w, 28f),
+                "Others keep the first ID they received - rejoin to refresh. Best applied before joining."
+            );
+        }
+
+        private float GetSpoofSteamIdCardHeight()
+        {
+            return SpoofHeaderH + 14f + SpoofRowGap +
+                   SpoofRowH + SpoofRowGap +          // steamid field
+                   SpoofRowH + SpoofRowGap +          // enable toggle
+                   26f + SpoofRowGap +                // apply / restore
+                   28f + 10f;                         // restriction note
+        }
+
+        private void ParseJitterRange()
+        {
+            int min;
+            if (int.TryParse(fakePingJitterMinInput, out min))
+                fakePingJitterMin = Mathf.Clamp(min, 0, ushort.MaxValue);
+            int max;
+            if (int.TryParse(fakePingJitterMaxInput, out max))
+                fakePingJitterMax = Mathf.Clamp(max, 0, ushort.MaxValue);
+        }
+
+        private void ApplySteamIdSpoof()
+        {
+            // Digits only,5-20 chars (a steamID64 is17 digits).
+            string raw = steamIdSpoofInput ?? "";
+            string digits = "";
+            for (int i = 0; i < raw.Length && digits.Length < 20; i++)
+            {
+                if (raw[i] >= '0' && raw[i] <= '9')
+                    digits += raw[i];
+            }
+            if (digits.Length < 5 || digits.Length > 20)
+            {
+                featureStatus = "SteamID must be 5-20 digits.";
+                return;
+            }
+
+            RefreshLocalPlayer(false);
+            if (localPlayer == null)
+            {
+                featureStatus = "Local player not found.";
+                return;
+            }
+
+            // Capture the real id once - it stays on the local avatar forever.
+            if (string.IsNullOrEmpty(steamIdSpoofOriginal))
+            {
+                string real = NameSpoofRuntimeHooks.GetSteamId(localPlayer);
+                if (string.IsNullOrEmpty(real))
+                {
+                    try
+                    {
+                        real = PhotonNetwork.LocalPlayer != null
+                            ? PhotonNetwork.LocalPlayer.UserId ?? ""
+                            : "";
+                    }
+                    catch { }
+                }
+                steamIdSpoofOriginal = real;
+            }
+
+            steamIdSpoofInput = digits;
+            steamIdSpoofActive = digits;
+            steamIdSpoofEnabled = true;
+            steamIdSpoofKeepTimer = 0f;
+            EnsureNameSpoofRuntimeHooks();
+
+            string result = "";
+            try
+            {
+                if (GameManager.Multiplayer() && PhotonNetwork.InRoom)
+                {
+                    result = PushPlayerName(
+                        !string.IsNullOrEmpty(nameSpoofActive) ? nameSpoofActive : PhotonNetwork.NickName);
+                }
+            }
+            catch (Exception ex)
+            {
+                result = "Network error: " + ex.Message;
+            }
+
+            featureStatus = "SteamID set: " + digits + ". " + result;
+            Debug.Log("[NameSpoof] ApplySteamIdSpoof: '" + digits +
+                      "' original='" + steamIdSpoofOriginal + "'");
+        }
+
+        private void ResetSteamIdSpoof()
+        {
+            if (string.IsNullOrEmpty(steamIdSpoofActive))
+            {
+                steamIdSpoofEnabled = false;
+                featureStatus = "No SteamID spoof to restore.";
+                return;
+            }
+
+            steamIdSpoofEnabled = false;
+            steamIdSpoofActive = "";
+            // Push the real id back; clients that already applied a spoofed id
+            // keep it until they rejoin (the vanilla RPC is blocked there).
+            try
+            {
+                if (GameManager.Multiplayer() && PhotonNetwork.InRoom)
+                {
+                    PushPlayerName(
+                        !string.IsNullOrEmpty(nameSpoofActive) ? nameSpoofActive : PhotonNetwork.NickName);
+                }
+            }
+            catch { }
+
+            featureStatus = "SteamID spoof disabled. Rejoin to restore it for other players.";
+            Debug.Log("[NameSpoof] ResetSteamIdSpoof: original='" + steamIdSpoofOriginal + "'");
         }
 
         // ------------------------------------------------------------
@@ -215,6 +419,12 @@ namespace RepoInsighware
             catch { }
             if (string.IsNullOrEmpty(steamId))
                 steamId = NameSpoofRuntimeHooks.GetSteamId(localPlayer);
+
+            // SteamID spoof: other clients must receive the selected id instead
+            // of the real one. The local avatar is never touched.
+            string spoofedSteamId = NameSpoofSteamIdActive;
+            if (!string.IsNullOrEmpty(spoofedSteamId))
+                steamId = spoofedSteamId;
 
             bool multiplayer = false;
             try { multiplayer = GameManager.Multiplayer(); } catch { }
@@ -312,12 +522,75 @@ namespace RepoInsighware
 
         internal int NameSpoofFakePingValue
         {
-            get { return fakePingCommitted; }
+            // Jitter modulates the outgoing value; the committed value stays the
+            // fallback whenever jitter or fake ping is off.
+            get { return fakePingJitter && fakePingEnabled && fakePingJitterCurrent > 0
+                ? fakePingJitterCurrent
+                : fakePingCommitted; }
+        }
+
+        // "" when no spoof is active - callers treat it as "use the real id".
+        internal string NameSpoofSteamIdActive
+        {
+            get { return steamIdSpoofEnabled ? steamIdSpoofActive : ""; }
+        }
+
+        // The real id captured at apply time; never written back to the avatar.
+        internal string NameSpoofSteamIdOriginal
+        {
+            get { return steamIdSpoofOriginal; }
         }
 
         private void NameSpoofTick()
         {
             EnsureNameSpoofRuntimeHooks();
+
+            // Jitter rolls a new random ping every ~0.6-1.6 s.
+            if (fakePingJitter && fakePingEnabled)
+            {
+                if (fakePingJitterMin > fakePingJitterMax)
+                {
+                    int swap = fakePingJitterMin;
+                    fakePingJitterMin = fakePingJitterMax;
+                    fakePingJitterMax = swap;
+                    fakePingJitterMinInput = fakePingJitterMin.ToString();
+                    fakePingJitterMaxInput = fakePingJitterMax.ToString();
+                }
+
+                fakePingJitterTimer -= Time.unscaledDeltaTime;
+                if (fakePingJitterTimer <= 0f)
+                {
+                    fakePingJitterTimer = UnityEngine.Random.Range(0.6f, 1.6f);
+                    fakePingJitterCurrent = UnityEngine.Random.Range(
+                        fakePingJitterMin, fakePingJitterMax + 1);
+                }
+            }
+            else
+            {
+                fakePingJitterCurrent = fakePingCommitted;
+            }
+
+            // SteamID spoof keep-alive: re-send the registration so late joiners
+            // still end up with the selected id (RemoveBufferedRPCs / races).
+            if (steamIdSpoofEnabled && !string.IsNullOrEmpty(steamIdSpoofActive))
+            {
+                steamIdSpoofKeepTimer -= Time.unscaledDeltaTime;
+                if (steamIdSpoofKeepTimer <= 0f)
+                {
+                    steamIdSpoofKeepTimer = NameSpoofKeepInterval;
+                    try
+                    {
+                        if (GameManager.Multiplayer() && PhotonNetwork.InRoom)
+                        {
+                            string keepName = !string.IsNullOrEmpty(nameSpoofActive)
+                                ? nameSpoofActive
+                                : PhotonNetwork.NickName;
+                            PushPlayerName(keepName);
+                        }
+                    }
+                    catch { }
+                }
+            }
 
             // A config can turn the name on before there is a player: wait for one.
             if (configWaitName)
@@ -529,31 +802,46 @@ namespace RepoInsighware
             if (!multiplayer)
                 return true;
 
-            // Only replace the registration when a spoofed name is active.
-            // Otherwise let the vanilla call run untouched.
-            if (string.IsNullOrEmpty(nameSpoofActive))
+            // Replace the initial registration only when a spoofed name OR a
+            // spoofed SteamID is active. Otherwise let the vanilla call run
+            // untouched.
+            string spoofedSteamId = NameSpoofSteamIdActive;
+            bool spoofedName = !string.IsNullOrEmpty(nameSpoofActive);
+            if (!spoofedName && string.IsNullOrEmpty(spoofedSteamId))
                 return true;
 
             try
             {
                 localPlayer = avatar;
-                string steamId = "";
+                string realSteamId = "";
                 try
                 {
                     if (PhotonNetwork.LocalPlayer != null)
-                        steamId = PhotonNetwork.LocalPlayer.UserId ?? "";
+                        realSteamId = PhotonNetwork.LocalPlayer.UserId ?? "";
                 }
                 catch { }
-                if (string.IsNullOrEmpty(steamId))
-                    steamId = NameSpoofRuntimeHooks.GetSteamId(avatar);
+                if (string.IsNullOrEmpty(realSteamId))
+                    realSteamId = NameSpoofRuntimeHooks.GetSteamId(avatar);
+
+                // When only the SteamID is spoofed the name stays whatever the
+                // owner currently has (NickName is ours on the owner side).
+                string rpcName = spoofedName ? nameSpoofActive : PhotonNetwork.NickName;
+                if (string.IsNullOrEmpty(rpcName))
+                    return true;
+
+                string rpcSteamId = !string.IsNullOrEmpty(spoofedSteamId)
+                    ? spoofedSteamId
+                    : realSteamId;
+                if (string.IsNullOrEmpty(rpcSteamId))
+                    return true; // nothing sensible to send - vanilla path
 
                 avatar.photonView.RPC(
                     "AddToStatsManagerRPC",
                     RpcTarget.AllBuffered,
-                    new object[] { nameSpoofActive, steamId }
+                    new object[] { rpcName, rpcSteamId }
                 );
                 Debug.Log("[NameSpoof] AddToStatsManagerPrefix: replaced initial RPC with '" +
-                          nameSpoofActive + "'");
+                          rpcName + "' steamId='" + rpcSteamId + "'");
                 return false; // skip vanilla registration with the real name
             }
             catch (Exception ex)
@@ -658,7 +946,33 @@ namespace RepoInsighware
 
                 string existingSteamId = GetSteamId(__instance);
 
-                // If steamID is still empty, let vanilla run — it will apply the name.
+                // SteamID spoof on our own avatar: the local field must keep the
+                // real id (stats keys, avatar lookup) while other clients have
+                // already received the spoofed one through the owner's send.
+                if (__instance.photonView.IsMine)
+                {
+                    MainController controller = Controller;
+                    string spoofedSteamId = controller != null
+                        ? controller.NameSpoofSteamIdActive
+                        : "";
+                    if (!string.IsNullOrEmpty(spoofedSteamId))
+                    {
+                        string keepSteamId = controller.NameSpoofSteamIdOriginal;
+                        if (string.IsNullOrEmpty(keepSteamId) &&
+                            PhotonNetwork.LocalPlayer != null)
+                            keepSteamId = PhotonNetwork.LocalPlayer.UserId ?? "";
+                        if (string.IsNullOrEmpty(keepSteamId))
+                            keepSteamId = existingSteamId;
+
+                        if (string.IsNullOrEmpty(keepSteamId))
+                            return true; // no real id yet - vanilla applies its values
+
+                        __instance.AddToStatsManagerForced(_playerName, keepSteamId);
+                        return false; // skip vanilla entirely
+                    }
+                }
+
+                // If steamID is still empty, let vanilla run - it will apply the name.
                 if (string.IsNullOrEmpty(existingSteamId))
                     return true;
 

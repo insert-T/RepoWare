@@ -347,6 +347,13 @@ namespace RepoInsighware
         private bool trackedCameraOriginalFog;
         private bool cameraStateCaptured;
 
+        // Fullbright: original ambient state captured on first apply, restored
+        // the moment the toggle goes off (or features are disabled).
+        private bool fullbright;
+        private bool fullbrightCaptured;
+        private UnityEngine.Rendering.AmbientMode fullbrightOriginalMode;
+        private Color fullbrightOriginalLight;
+
         // ============================================================
         // FLASHLIGHT
         // ============================================================
@@ -384,6 +391,12 @@ namespace RepoInsighware
         private bool espExtractionPoints;
         private bool espTruck;
         private bool espCosmeticBoxes;
+        private bool espShopKeycard;
+
+        // Snaplines: soft gradient lines from the bottom of the screen to the
+        // target (players and monsters only).
+        private bool espPlayerSnaplines;
+        private bool espMonsterSnaplines;
 
         private static FieldInfo extractionPointListField;
         private static FieldInfo cosmeticWorldObjectsField;
@@ -418,7 +431,7 @@ namespace RepoInsighware
         // Rapid Fire settings popup - opened with the animated gear next to the
         // Rapid Fire toggle; its own GUI.Window, drawn above the menu.
         private const int RapidFirePopupId = 4714;
-        private Rect rapidFirePopupRect = new Rect(0f, 0f, 280f, 156f);
+        private Rect rapidFirePopupRect = new Rect(0f, 0f, 280f, 120f);
         private bool rapidFirePopupOpen;
         private float rapidGearAngle;
         private float rapidGearHover;
@@ -881,6 +894,38 @@ namespace RepoInsighware
             return false;
         }
 
+        // ============================================================
+        // STARTUP LOADING SCREEN (liquid) + MENU WARM-UP
+        // ============================================================
+        // Opening the menu used to build every surface texture, icon set and
+        // the glass capture path on the spot, which showed up as a
+        // micro-freeze on the first menu / tab open. The card below runs that
+        // work as labelled steps at startup so the UI is already warm.
+        private bool loadingScreenStarted;
+        private bool loadingStepsFinished;
+        private bool loadingGlassPrimed;
+        private int loadingStepIndex;
+        private int loadingLastStepFrame = -1;
+        private float loadingAlpha = 1f;
+        private float loadingStartReal;
+        private float loadingGlassWarmupStart;
+        private string loadingCurrentLabel = "";
+        private string[] loadingStepLabels;
+        private Action[] loadingStepActions;
+        private Texture2D loadingCardTexture;
+        private Texture2D loadingTrackTexture;
+        private Texture2D loadingFillTexture;
+        private GUIStyle loadingTitleStyle;
+        private GUIStyle loadingCaptionStyle;
+        private GUIStyle loadingPercentStyle;
+
+        // The card stays at 100% long enough to be read, then fades out.
+        private const float LoadingMinDuration = 1.8f;
+        private const float LoadingFadeDuration = 0.45f;
+
+        // Bounded wait for the first liquid-glass capture at boot.
+        private const float GlassWarmupTimeout = 12f;
+
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -928,6 +973,8 @@ namespace RepoInsighware
             extractionAutoTimer = 0f;
 
             InitializeNoclipPatches();
+
+            StartLoadingScreen();
         }
 
         private void Update()
@@ -936,6 +983,12 @@ namespace RepoInsighware
             UpdateLiquidGlassBlur();
             Anim.Tick(dt);
             ExtrasTick(dt);
+
+            // Startup loading card: feature updates stay blocked until the
+            // warm-up steps finish, the card holds at 100% and fades out.
+            // Steps themselves advance from OnGUI (GUI.skin context).
+            if (TickLoadingScreen(dt))
+                return;
 
 
             if (!menuTargetVisible && showMenu)
@@ -989,6 +1042,7 @@ namespace RepoInsighware
                 espExtractionPoints = false;
                 espTruck = false;
                 espCosmeticBoxes = false;
+                espShopKeycard = false;
                 espDeadHeads = false;
                 thirdPersonEnabled = false;
                 freeCameraEnabled = false;
@@ -1116,6 +1170,7 @@ namespace RepoInsighware
                 enemyNoAggro ||
                 infiniteDeadHeadBattery ||
                 betterVision ||
+                fullbright ||
                 customFov ||
                 playerChams ||
                 monsterChams ||
@@ -1179,6 +1234,7 @@ namespace RepoInsighware
             espExtractionPoints = false;
             espTruck = false;
             espCosmeticBoxes = false;
+            espShopKeycard = false;
             espDeadHeads = false;
             thirdPersonEnabled = false;
             freeCameraEnabled = false;
@@ -1190,6 +1246,8 @@ namespace RepoInsighware
             itemChams = false;
 
             betterVision = false;
+            fullbright = false;
+            RestoreFullbright();
             customFov = false;
             infiniteDeadHeadBattery = false;
             flashlightIntensityEnabled = false;
@@ -1235,7 +1293,7 @@ namespace RepoInsighware
             // The game camera can overwrite fieldOfView during its own Update/LateUpdate.
             // Re-apply our camera settings immediately before rendering so the Overview
             // FOV control remains effective every frame.
-            if (customFov || betterVision || playerChams ||
+            if (customFov || betterVision || fullbright || playerChams ||
                 monsterChams || itemChams || mapViewOutside)
                 ApplyCameraFeatures();
 
@@ -1351,6 +1409,10 @@ namespace RepoInsighware
             // Colour-scheme changes are applied here, before any style is touched in this event.
             ApplyPendingTheme();
 
+            // Warm-up steps build GUIStyles, which need the GUI.skin context
+            // that only OnGUI provides; they run one step per frame.
+            RunLoadingSteps();
+
             if (showMenu ||
                 espMonsters ||
                 espItems ||
@@ -1358,6 +1420,7 @@ namespace RepoInsighware
                 espExtractionPoints ||
                 espTruck ||
                 espCosmeticBoxes ||
+                espShopKeycard ||
                 espDeadHeads ||
                 visualizerCartHud ||
                 valuableRingEnabled ||
@@ -1418,6 +1481,9 @@ namespace RepoInsighware
                 if (espCosmeticBoxes)
                     DrawCosmeticBoxEspOverlay();
 
+                if (espShopKeycard)
+                    DrawShopKeycardEspOverlay();
+
                 if (espDeadHeads)
                     DrawDeadHeadEspOverlay();
 
@@ -1442,6 +1508,8 @@ namespace RepoInsighware
             {
                 DrawToasts();
                 DrawIsland();
+                if (loadingScreenStarted && loadingAlpha > 0f)
+                    DrawLoadingScreen();
                 return;
             }
 
@@ -1489,18 +1557,408 @@ namespace RepoInsighware
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
             DrawToasts();
+            if (loadingScreenStarted && loadingAlpha > 0f)
+                DrawLoadingScreen();
             DrawCustomCursor();
+        }
+
+        // ============================================================
+        // STARTUP LOADING SCREEN (liquid card + progress bar)
+        // ============================================================
+
+        // Starts the card once from Awake. Steps advance from OnGUI because
+        // several of them build GUIStyles and GUI.skin only exists in OnGUI.
+        private void StartLoadingScreen()
+        {
+            loadingScreenStarted = true;
+            loadingStepsFinished = false;
+            loadingGlassPrimed = false;
+            loadingStepIndex = 0;
+            loadingLastStepFrame = -1;
+            loadingAlpha = 1f;
+            loadingStartReal = Time.realtimeSinceStartup;
+            loadingCurrentLabel = "Starting";
+
+            loadingStepLabels = new[]
+            {
+                "Interface theme",
+                "Menu surfaces",
+                "Player tab",
+                "Spawn tab",
+                "Navigation icons",
+                "ESP preview",
+                "Cosmetics"
+            };
+
+            loadingStepActions = new Action[]
+            {
+                () => UIThemeStyleRender.EnsureInitialized(),
+                () => EnsureStyles(),
+                () => EnsurePlayerTabStyles(),
+                () => EnsureSpawnPreviewPlaceholderStyles(),
+                PrewarmNavIcons,
+                PrewarmEspPreview,
+                PrewarmCosmetics
+            };
+        }
+
+        // Returns true while feature updates must stay blocked.
+        private bool TickLoadingScreen(float dt)
+        {
+            if (!loadingScreenStarted)
+                return false;
+
+            if (!loadingStepsFinished)
+                return true;
+
+            if (Time.realtimeSinceStartup - loadingStartReal < LoadingMinDuration)
+                return true;
+
+            loadingAlpha = Mathf.MoveTowards(loadingAlpha, 0f, dt / LoadingFadeDuration);
+            if (loadingAlpha <= 0f)
+                loadingScreenStarted = false;
+
+            return loadingScreenStarted;
+        }
+
+        // One step per frame keeps the progress bar readable instead of the
+        // whole warm-up landing inside a single OnGUI burst. The liquid-glass
+        // capture warms up in parallel and gates the finish, so the card shows
+        // its blurred backdrop as soon as the camera exists.
+        private void RunLoadingSteps()
+        {
+            if (!loadingScreenStarted || loadingStepsFinished)
+                return;
+
+            if (!loadingGlassPrimed)
+            {
+                loadingGlassPrimed = true;
+                loadingGlassWarmupStart = Time.realtimeSinceStartup;
+            }
+
+            if (loadingStepIndex < loadingStepActions.Length)
+            {
+                // Keep trying to attach while the style steps run; the camera
+                // may only appear a moment after the game boots.
+                try { LiquidGlassWarmupReady(); } catch { }
+
+                if (Time.frameCount == loadingLastStepFrame)
+                    return;
+
+                loadingCurrentLabel = loadingStepLabels[loadingStepIndex];
+                try
+                {
+                    loadingStepActions[loadingStepIndex]();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(
+                        "[IW] Loading step \"" + loadingCurrentLabel + "\" failed: " + ex.Message);
+                }
+
+                loadingStepIndex++;
+                loadingLastStepFrame = Time.frameCount;
+                if (loadingStepIndex >= loadingStepActions.Length)
+                    loadingCurrentLabel = "Liquid glass";
+                return;
+            }
+
+            // Style steps done: wait (bounded) for the first glass capture.
+            bool glassReady;
+            try
+            {
+                glassReady = LiquidGlassWarmupReady();
+            }
+            catch
+            {
+                glassReady = false;
+            }
+
+            if (!glassReady)
+                return;
+
+            loadingStepsFinished = true;
+        }
+
+        private static void PrewarmNavIcons()
+        {
+            for (int i = 0; i < NavIcons.Count; i++)
+                NavIcons.Get(i);
+        }
+
+        // Attaches the glass surface to the loading-card rect and waits for its
+        // first capture: that warms the shader probes and render textures that
+        // used to build on the first menu open (the visible hitch).
+        private bool LiquidGlassWarmupReady()
+        {
+            if (liquidGlassBlur != null && liquidGlassBlur.HasRecentCapture)
+                return true;
+
+            if (Time.realtimeSinceStartup - loadingGlassWarmupStart > GlassWarmupTimeout)
+                return true;
+
+            Camera camera = GetGlassCamera();
+            if (camera == null)
+                return false;
+
+            if (liquidGlassBlur == null || liquidGlassCamera != camera)
+            {
+                if (liquidGlassBlur != null)
+                    ReleaseLiquidGlassBlur();
+
+                liquidGlassCamera = camera;
+                try
+                {
+                    liquidGlassBlur = camera.gameObject.AddComponent<LiquidGlassBlur>();
+                    ownsLiquidGlassComponent = true;
+                }
+                catch (Exception ex)
+                {
+                    liquidGlassBlur = null;
+                    liquidGlassCamera = null;
+                    ownsLiquidGlassComponent = false;
+                    Debug.LogWarning("[IW] Liquid Glass warm-up failed: " + ex.Message);
+                    return true;
+                }
+            }
+
+            liquidGlassBlur.Configure(GetLoadingCardRect(), true, 0.92f);
+            return liquidGlassBlur.HasRecentCapture;
+        }
+
+        // The card rect is shared by the capture (Configure) and the draw, so
+        // the blurred backdrop lines up with the card exactly.
+        private Rect GetLoadingCardRect()
+        {
+            const float cardWidth = 400f;
+            const float cardHeight = 156f;
+            return new Rect(
+                Mathf.Round((Screen.width - cardWidth) * 0.5f),
+                Mathf.Round((Screen.height - cardHeight) * 0.5f),
+                cardWidth,
+                cardHeight);
+        }
+
+        // ESP tab: the four distance-field figures plus track/shadow are
+        // size-independent; the corridor backdrop is baked at the size the
+        // stage will have on first open (the resting window size is fixed by
+        // CenterWindowOnce before any tab can be reached).
+        private void PrewarmEspPreview()
+        {
+            EnsureEspTabStyles();
+
+            EspPreviewArt.Figure(EspPreviewArt.Monster);
+            EspPreviewArt.Figure(EspPreviewArt.Player);
+            EspPreviewArt.Figure(EspPreviewArt.Valuable);
+            EspPreviewArt.Figure(EspPreviewArt.Item);
+
+            Texture2D track = EspPreviewArt.Track;
+            Texture2D shadow = EspPreviewArt.Shadow;
+            if (track == null || shadow == null)
+                return;
+
+            int stageWidth;
+            int stageHeight;
+            if (TryGetEspStageSize(out stageWidth, out stageHeight))
+            {
+                EspPreviewArt.Backdrop(stageWidth, stageHeight, false);
+                EspPreviewArt.Backdrop(stageWidth, stageHeight, true);
+            }
+        }
+
+        // Replicates CenterWindowOnce + the MainWindow content layout + the
+        // DrawEspTab stage math for the resting window. A mismatch (window
+        // dragged/resized, rail toggled later) falls back to the existing
+        // settle-and-rebake path, so a wrong guess costs nothing extra.
+        private bool TryGetEspStageSize(out int stageWidth, out int stageHeight)
+        {
+            stageWidth = 0;
+            stageHeight = 0;
+
+            float preferredWidth = Mathf.Clamp(Screen.width * 0.54f, 840f, 1000f);
+            float preferredHeight = Mathf.Clamp(Screen.height * 0.70f, 570f, 700f);
+            float windowWidth = Mathf.Min(preferredWidth, Mathf.Max(1f, Screen.width - 20f));
+            float windowHeight = Mathf.Min(preferredHeight, Mathf.Max(1f, Screen.height - 20f));
+
+            float sidebarWidth = railCollapsed ? SidebarCollapsedWidth : SidebarExpandedWidth;
+            float contentX = 16f + sidebarWidth + 18f;
+            float contentWidth = Mathf.Max(300f, windowWidth - contentX - 18f);
+
+            // GetEspTabContentHeight: Max(minimum, window height - chrome).
+            float contentHeight = Mathf.Max(497f, windowHeight - 72f);
+            bool needsVerticalScroll = contentHeight > windowHeight - 72f;
+            float pageWidth = Mathf.Max(1f, contentWidth - (needsVerticalScroll ? 8f : 0f));
+
+            float previewWidth = Mathf.Floor(Mathf.Clamp(pageWidth * 0.39f, 220f, 352f));
+            float panelHeight = contentHeight - 145f;
+            stageWidth = Mathf.FloorToInt(previewWidth - 2f);
+            stageHeight = Mathf.FloorToInt(panelHeight - 1f - 36f);
+
+            return stageWidth >= 16 && stageHeight >= 16 &&
+                   stageWidth <= 1024 && stageHeight <= 1024;
+        }
+
+        // Cosmetics tab: the disk icon index (recursive directory scan) and
+        // the reflection-built catalog are the first-open freeze; both run
+        // here, where a slow frame is invisible behind the card.
+        private void PrewarmCosmetics()
+        {
+            RebuildCosmeticIconIndex();
+            RefreshCosmeticCatalogIfNeeded();
+        }
+
+        private void EnsureLoadingTextures()
+        {
+            if (loadingCardTexture == null)
+            {
+                // Translucent on purpose: the liquid-glass backdrop shows
+                // through, exactly like the menu surface.
+                Color fill = new Color(0.055f, 0.070f, 0.095f, 0.80f);
+                Color border = new Color(0.42f, 0.55f, 0.78f, 0.38f);
+                loadingCardTexture = UIThemeStyleRender.CreateRoundedTexture(
+                    96, 96, 16, fill, border);
+            }
+
+            if (loadingTrackTexture == null)
+            {
+                loadingTrackTexture = UIThemeStyleRender.CreateRoundedTexture(
+                    24, 16, 8,
+                    new Color(0.10f, 0.12f, 0.16f, 0.95f),
+                    new Color(0.17f, 0.20f, 0.26f, 1f));
+            }
+
+            if (loadingFillTexture == null)
+            {
+                loadingFillTexture = UIThemeStyleRender.CreateRoundedTexture(
+                    24, 16, 8,
+                    UIThemeStyleRender.Accent,
+                    UIThemeStyleRender.AccentGlow);
+            }
+        }
+
+        private void EnsureLoadingStyles()
+        {
+            if (loadingTitleStyle != null)
+                return;
+
+            loadingTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 16,
+                fontStyle = FontStyle.Bold
+            };
+            loadingTitleStyle.normal.textColor = Color.white;
+
+            loadingCaptionStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 11
+            };
+
+            loadingPercentStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 10,
+                fontStyle = FontStyle.Bold
+            };
+        }
+
+        private void DrawLoadingScreen()
+        {
+            // Lower depth = closer to the camera: the card stays above every
+            // other IMGUI surface while it fades out.
+            GUI.depth = -20000;
+
+            float alpha = Mathf.Clamp01(loadingAlpha);
+            Color previousColor = GUI.color;
+
+            // Deliberately light: the screen reads as a hint, not a wall.
+            GUI.color = new Color(0.016f, 0.024f, 0.040f, 0.30f * alpha);
+            GUI.DrawTexture(
+                new Rect(0f, 0f, Screen.width, Screen.height),
+                Texture2D.whiteTexture);
+
+            EnsureLoadingTextures();
+            EnsureLoadingStyles();
+
+            Rect card = GetLoadingCardRect();
+
+            // Liquid glass, same recipe as the menu: blurred camera feed under
+            // the card, then the translucent surface, specular, keyline.
+            bool glass = liquidGlassBlur != null && liquidGlassBlur.HasRecentCapture;
+            if (glass)
+                liquidGlassBlur.DrawWindow(card, alpha);
+
+            GUI.color = new Color(1f, 1f, 1f, alpha * (glass ? 0.82f : 1f));
+            UIThemeStyleRender.DrawNineSliceAuto(card, loadingCardTexture);
+
+            GUI.color = new Color(1f, 1f, 1f, 0.16f * alpha);
+            GUI.DrawTexture(
+                new Rect(card.x + 14f, card.y + 1f, card.width - 28f, 2f),
+                Texture2D.whiteTexture);
+            GUI.color = new Color(1f, 1f, 1f, 0.05f * alpha);
+            GUI.DrawTexture(
+                new Rect(card.x + 10f, card.yMax - 2f, card.width - 20f, 1f),
+                Texture2D.whiteTexture);
+
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.Label(
+                new Rect(card.x, card.y + 22f, card.width, 24f),
+                "INSIGHTWARE",
+                loadingTitleStyle);
+
+            GUI.color = new Color(0.72f, 0.78f, 0.88f, 0.92f * alpha);
+            GUI.Label(
+                new Rect(card.x, card.y + 50f, card.width, 18f),
+                loadingStepsFinished ? "Ready" : loadingCurrentLabel,
+                loadingCaptionStyle);
+
+            float trackWidth = card.width - 76f;
+            Rect track = new Rect(card.x + 38f, card.y + 84f, trackWidth, 10f);
+            float progress = loadingStepsFinished
+                ? 1f
+                : Mathf.Clamp01(loadingStepIndex / (float)loadingStepLabels.Length);
+
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            UIThemeStyleRender.DrawNineSliceAuto(track, loadingTrackTexture);
+
+            Rect fill = new Rect(
+                track.x, track.y, Mathf.Max(12f, trackWidth * progress), track.height);
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            UIThemeStyleRender.DrawNineSliceAuto(fill, loadingFillTexture);
+
+            // A soft highlight travels along the filled part of the bar.
+            float sweep = Mathf.Repeat(Time.realtimeSinceStartup * 0.85f, 1f);
+            GUI.color = new Color(
+                1f, 1f, 1f, 0.22f * alpha * (1f - Mathf.Abs(sweep * 2f - 1f)));
+            GUI.DrawTexture(
+                new Rect(fill.x + fill.width * sweep - 14f, fill.y, 28f, fill.height),
+                Texture2D.whiteTexture);
+
+            GUI.color = new Color(0.62f, 0.70f, 0.82f, 0.85f * alpha);
+            GUI.Label(
+                new Rect(card.x, card.y + 106f, card.width, 18f),
+                Mathf.RoundToInt(progress * 100f) + "%",
+                loadingPercentStyle);
+
+            GUI.color = previousColor;
         }
 
         private void UpdateLiquidGlassBlur()
         {
             if (!showMenu)
             {
-                // Remove the image-effect hook while closed so the game camera
-                // pays no ongoing blit/readback cost for an invisible menu.
-                ReleaseLiquidGlassBlur();
-                liquidGlassRequestedAt = -1f;
-                liquidGlassWarningLogged = false;
+                // The startup loading screen owns the glass surface while it
+                // warms the capture path; releasing here would destroy it
+                // before the first frame renders and the warm-up would loop.
+                if (!loadingScreenStarted)
+                {
+                    // Remove the image-effect hook while closed so the game camera
+                    // pays no ongoing blit/readback cost for an invisible menu.
+                    ReleaseLiquidGlassBlur();
+                    liquidGlassRequestedAt = -1f;
+                    liquidGlassWarningLogged = false;
+                }
             }
             else
             {
@@ -1693,6 +2151,7 @@ namespace RepoInsighware
             espExtractionPoints = false;
             espTruck = false;
             espCosmeticBoxes = false;
+            espShopKeycard = false;
             espDeadHeads = false;
             ReleaseCameraModes();
             SceneObjectsRelease();
@@ -2281,12 +2740,12 @@ namespace RepoInsighware
             // SECOND ROW
             float secondRowY = cardTop + 144f;
 
-            // MEDKITS — picker list; the use button is disabled when none exist.
+            // MEDKITS - picker list; the use button is disabled when none exist.
             Rect medkitCard = new Rect(
                 area.x,
                 secondRowY,
                 columnWidth,
-                304f
+                328f
             );
 
             DrawMedkitCard(medkitCard);
@@ -2296,7 +2755,7 @@ namespace RepoInsighware
                 area.x + columnWidth + gap,
                 secondRowY,
                 columnWidth,
-                304f
+                328f
             );
 
             DrawCard(weaponCard, "WEAPONS");
@@ -2432,17 +2891,28 @@ namespace RepoInsighware
                 ref gunNoRecoil
             );
 
+            DrawToggle(
+                new Rect(
+                    weaponCard.x + 12f,
+                    weaponCard.y + 281f,
+                    weaponCard.width - 24f,
+                    20f
+                ),
+                "No Gun Effects",
+                ref gunNoEffects
+            );
+
             DrawCardDescription(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 280f,
+                    weaponCard.y + 304f,
                     weaponCard.width - 24f,
                     18f
                 ),
                 "Gun tweaks work only for host / solo."
             );
 
-            float statusY = secondRowY - area.y + 304f + 8f;
+            float statusY = secondRowY - area.y + 328f + 8f;
             DrawStatus(area, statusY);
         }
 
@@ -2615,11 +3085,7 @@ namespace RepoInsighware
                     Mathf.Round(gunRapidFireCooldown * 1000f) + " ms");
             }
 
-            DrawToggle(
-                new Rect(14f, 118f, width - 28f, 20f),
-                "No Gun Effects",
-                ref gunNoEffects
-            );
+            // "No Gun Effects" moved to the main SELF -> WEAPONS card.
 
             GUI.color = previous;
             GUI.DragWindow(new Rect(0f, 0f, width - 42f, 34f));
@@ -2781,7 +3247,7 @@ namespace RepoInsighware
                 GUI.color = previous;
             }
 
-            // Selection captio
+            // Selection caption.
             string caption = selectedEntry != null
                 ? "Selected: " + selectedEntry.Name +
                   (selectedEntry.HealAmount > 0.5f
@@ -7932,7 +8398,7 @@ namespace RepoInsighware
                 area.x,
                 cardTop,
                 columnWidth,
-                130f
+                153f
             );
 
             DrawCard(cameraCard, "CAMERA");
@@ -7970,9 +8436,20 @@ namespace RepoInsighware
                 ref customFov
             );
 
+            DrawToggle(
+                new Rect(
+                    cameraCard.x + 12f,
+                    cameraCard.y + 104f,
+                    cameraCard.width - 24f,
+                    20f
+                ),
+                "Fullbright",
+                ref fullbright
+            );
+
             Rect fovInner = new Rect(
                 cameraCard.x + 12f,
-                cameraCard.y + 104f,
+                cameraCard.y + 127f,
                 cameraCard.width - 24f,
                 22f
             );
@@ -7995,7 +8472,7 @@ namespace RepoInsighware
                 area.x + columnWidth + gap,
                 cardTop,
                 columnWidth,
-                130f
+                153f
             );
 
             DrawCard(flashCard, "FLASHLIGHT");
@@ -8044,7 +8521,7 @@ namespace RepoInsighware
             );
 
             // FLASHLIGHT VALUES
-            float flashValuesY = cardTop + 142f;
+            float flashValuesY = cardTop + 165f;
 
             Rect flashValuesCard = new Rect(
                 area.x,
