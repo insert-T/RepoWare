@@ -3674,7 +3674,7 @@ namespace RepoInsighware
 
         private float GetPlayerDistance(PlayerAvatar player)
         {
-           
+
             Transform mine = ResolvePlayerTransform(localPlayer);
             Transform theirs = ResolvePlayerTransform(player);
             if (mine == null || theirs == null)
@@ -10760,7 +10760,7 @@ namespace RepoInsighware
         // place and underneath the window.
         // ============================================================
 
-        private const float HostBadgeSize = 12f;
+        private const float HostBadgeSize = 14f;
         private const float HostBadgeGap = 4f;
         private const string HostBadgeTip = "This function requires host.";
 
@@ -10778,17 +10778,119 @@ namespace RepoInsighware
         private Vector2 hostBadgeWindowOrigin;
         private Rect hostBadgeClip;     // where badges can be hovered, in window coordinates
 
-        private static Texture2D hostBadgeCircleTex;
-        private GUIStyle hostBadgeMarkStyle;
+        private static Texture2D hostBadgeCrownTex;
+        private static Texture2D hostBadgeGlowTex;
         private GUIStyle hostBadgeTipStyle;
 
-        private static Texture2D HostBadgeCircleTexture()
+        // Per-badge animated hover state (keyed by the badge's rounded centre).
+        private struct HostBadgeAnim
         {
-            if (hostBadgeCircleTex != null)
-                return hostBadgeCircleTex;
+            public float Glow;       // 0..1 smoothed hover amount
+            public float LastSeen;   // unscaled time of the last paint
+            public float ShakeStart; // unscaled time of hover-begin, or 0
+        }
 
-            const int size = 16;
-            hostBadgeCircleTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        private readonly Dictionary<Vector2, HostBadgeAnim> hostBadgeAnims
+            = new Dictionary<Vector2, HostBadgeAnim>();
+
+        // Anti-aliased line-icon crown. The outline is stroked on a 4x
+        // supersampled grid (distance-to-segment field, round joins for free)
+        // and box-averaged down, so the hairline stays crisp at 14 px.
+        private static Texture2D HostBadgeCrownTexture()
+        {
+            if (hostBadgeCrownTex != null)
+                return hostBadgeCrownTex;
+
+            const int size = 16;    // logical canvas
+            const int ss = 4;       // supersample factor
+            const int res = size * ss;
+            const float stroke = 1.5f;
+
+            // Closed outline: base-left, left spike, valley, centre spike,
+            // valley, right spike, base-right, straight base back to start.
+            // Upright crown, Lucide-style: straight bottom band, three spikes
+            // rising to one line, valleys between them. (SetPixels row 0 is
+            // the bottom of the texture, so larger y renders higher.)
+            Vector2[] path =
+            {
+                new Vector2(2.4f, 12.2f),
+                new Vector2(4.6f, 4.2f),
+                new Vector2(11.4f, 4.2f),
+                new Vector2(13.6f, 12.2f),
+                new Vector2(11.0f, 6.8f),
+                new Vector2(8.0f, 12.2f),
+                new Vector2(5.0f, 6.8f),
+                new Vector2(2.4f, 12.2f)
+            };
+
+            float[] minDist = new float[res * res];
+            for (int i = 0; i < minDist.Length; i++)
+                minDist[i] = 1e6f;
+
+            for (int i = 0; i < path.Length - 1; i++)
+            {
+                Vector2 a = path[i] * ss;
+                Vector2 b = path[i + 1] * ss;
+                Vector2 ab = b - a;
+                float abLenSq = Mathf.Max(ab.sqrMagnitude, 1e-6f);
+                for (int yy = 0; yy < res; yy++)
+                {
+                    for (int xx = 0; xx < res; xx++)
+                    {
+                        Vector2 pt = new Vector2(xx + 0.5f, yy + 0.5f);
+                        float t = Mathf.Clamp01(Vector2.Dot(pt - a, ab) / abLenSq);
+                        float d = Vector2.Distance(pt, a + ab * t);
+                        int idx = yy * res + xx;
+                        if (d < minDist[idx])
+                            minDist[idx] = d;
+                    }
+                }
+            }
+
+            Color[] px = new Color[res * res];
+            float half = stroke * 0.5f * ss;
+            for (int i = 0; i < px.Length; i++)
+                px[i] = new Color(1f, 1f, 1f, Mathf.Clamp01(half + 0.9f - minDist[i]));
+
+            // Box-downsample the supersampled grid.
+            Color[] down = new Color[size * size];
+            for (int yy = 0; yy < size; yy++)
+            {
+                for (int xx = 0; xx < size; xx++)
+                {
+                    float r = 0f, g = 0f, b = 0f, a = 0f;
+                    for (int sy = 0; sy < ss; sy++)
+                    {
+                        for (int sx = 0; sx < ss; sx++)
+                        {
+                            Color c = px[(yy * ss + sy) * res + (xx * ss + sx)];
+                            r += c.r; g += c.g; b += c.b; a += c.a;
+                        }
+                    }
+                    float n = ss * ss;
+                    down[yy * size + xx] = new Color(r / n, g / n, b / n, a / n);
+                }
+            }
+
+            hostBadgeCrownTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            hostBadgeCrownTex.wrapMode = TextureWrapMode.Clamp;
+            hostBadgeCrownTex.filterMode = FilterMode.Bilinear;
+            hostBadgeCrownTex.SetPixels(down);
+            hostBadgeCrownTex.Apply();
+            return hostBadgeCrownTex;
+        }
+
+        // Soft radial halo for the hover glow (cubic falloff, no hard edge).
+        private static Texture2D HostBadgeGlowTexture()
+        {
+            if (hostBadgeGlowTex != null)
+                return hostBadgeGlowTex;
+
+            const int size = 48;
+            hostBadgeGlowTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            hostBadgeGlowTex.wrapMode = TextureWrapMode.Clamp;
+            hostBadgeGlowTex.filterMode = FilterMode.Bilinear;
+
             float r = size * 0.5f;
             Color[] px = new Color[size * size];
             for (int yy = 0; yy < size; yy++)
@@ -10797,14 +10899,15 @@ namespace RepoInsighware
                 {
                     float dx = xx - r + 0.5f;
                     float dy = yy - r + 0.5f;
-                    float d = Mathf.Sqrt(dx * dx + dy * dy);
-                    float a = Mathf.Clamp01(r - 0.75f - d);
+                    float d = Mathf.Sqrt(dx * dx + dy * dy) / r;
+                    float a = Mathf.Clamp01(1f - d);
+                    a *= a * a;
                     px[yy * size + xx] = new Color(1f, 1f, 1f, a);
                 }
             }
-            hostBadgeCircleTex.SetPixels(px);
-            hostBadgeCircleTex.Apply();
-            return hostBadgeCircleTex;
+            hostBadgeGlowTex.SetPixels(px);
+            hostBadgeGlowTex.Apply();
+            return hostBadgeGlowTex;
         }
 
         // Badges only appear in multiplayer: in solo nothing needs host.
@@ -10854,7 +10957,11 @@ namespace RepoInsighware
             return previous;
         }
 
-        // Small minimalist (!) circle to the right of a control laid out with HostSlot().
+        // Small minimalist crown to the right of a control laid out with HostSlot().
+        // Hover is fully animated: the colour melts from the theme's muted tone
+        // into the scheme accent, a soft glow blooms behind the glyph, it
+        // gently scales up and gives one small shudder the moment the cursor
+        // lands. No hard-coded colour anywhere.
         private void DrawHostBadge(Rect control)
         {
             Event e = Event.current;
@@ -10869,26 +10976,85 @@ namespace RepoInsighware
 
             TrackHostBadgeHover(badge, e.mousePosition);
 
-            Color prev = GUI.color;
-            GUI.color = new Color(0.96f, 0.72f, 0.24f, 0.92f);
-            GUI.DrawTexture(badge, HostBadgeCircleTexture());
+            const float hoverPad = 3f;
+            bool hovered = new Rect(
+                badge.x - hoverPad, badge.y - hoverPad,
+                badge.width + hoverPad * 2f, badge.height + hoverPad * 2f)
+                .Contains(e.mousePosition);
 
-            if (hostBadgeMarkStyle == null)
+            float now = Time.unscaledTime;
+            Vector2 key = new Vector2(Mathf.Round(badge.center.x), Mathf.Round(badge.center.y));
+
+            // Trim stale state occasionally (rows scroll, keys change).
+            if (hostBadgeAnims.Count > 256)
             {
-                hostBadgeMarkStyle = new GUIStyle(GUI.skin.label)
+                Vector2[] keys = new Vector2[hostBadgeAnims.Count];
+                hostBadgeAnims.Keys.CopyTo(keys, 0);
+                foreach (Vector2 k in keys)
                 {
-                    fontSize = 8,
-                    fontStyle = FontStyle.Bold,
-                    alignment = TextAnchor.MiddleCenter,
-                    wordWrap = false,
-                    clipping = TextClipping.Overflow,
-                    padding = new RectOffset(0, 0, 0, 0),
-                    margin = new RectOffset(0, 0, 0, 0)
-                };
+                    HostBadgeAnim old;
+                    if (hostBadgeAnims.TryGetValue(k, out old) && now - old.LastSeen > 3f)
+                        hostBadgeAnims.Remove(k);
+                }
             }
 
-            GUI.color = new Color(0.12f, 0.10f, 0.05f, 0.95f);
-            GUI.Label(badge, Loc.T("!"), hostBadgeMarkStyle);
+            HostBadgeAnim anim;
+            hostBadgeAnims.TryGetValue(key, out anim);
+
+            // Landing on a resting crown triggers the little shudder.
+            if (hovered && anim.Glow < 0.03f && now - anim.ShakeStart > 0.5f)
+                anim.ShakeStart = now;
+
+            anim.Glow = Mathf.MoveTowards(
+                anim.Glow, hovered ? 1f : 0f, Time.unscaledDeltaTime * 6.5f);
+            anim.LastSeen = now;
+            hostBadgeAnims[key] = anim;
+
+            // Shudder: a damped wiggle over ~0.45 s, visual only (the hover
+            // rect and the tooltip anchor stay on the resting badge).
+            float t = now - anim.ShakeStart;
+            Vector2 offset = Vector2.zero;
+            if (t >= 0f && t < 0.45f)
+            {
+                float decay = Mathf.Exp(-t * 9f);
+                offset = new Vector2(
+                    1.3f * Mathf.Sin(t * 34f) * decay,
+                    0.55f * Mathf.Sin(t * 43f + 1.6f) * decay);
+            }
+
+            // While the opening cascade fades the page in, GUI.color already
+            // carries the tier alpha — inherit it so the crown never pops.
+            float inheritedAlpha = GUI.color.a;
+
+            Color muted = UIThemeStyleRender.TextMuted;
+            Color accent = UIThemeStyleRender.Accent;
+            Color prev = GUI.color;
+
+            // Soft glow blooming behind the glyph (quadratic ease-in).
+            if (anim.Glow > 0.01f)
+            {
+                const float glowHalf = 12f;
+                GUI.color = new Color(
+                    accent.r, accent.g, accent.b,
+                    0.38f * anim.Glow * anim.Glow * inheritedAlpha);
+                GUI.DrawTexture(
+                    new Rect(
+                        badge.center.x - glowHalf, badge.center.y - glowHalf,
+                        glowHalf * 2f, glowHalf * 2f),
+                    HostBadgeGlowTexture(), ScaleMode.StretchToFill, true);
+            }
+
+            // Glyph: colour melt + gentle scale-up.
+            Color tint = Color.Lerp(muted, accent, anim.Glow);
+            tint.a = Mathf.Lerp(0.85f, 1f, anim.Glow);
+            float size = HostBadgeSize * (1f + 0.09f * anim.Glow);
+            GUI.color = new Color(tint.r, tint.g, tint.b, tint.a * inheritedAlpha);
+            GUI.DrawTexture(
+                new Rect(
+                    badge.center.x - size * 0.5f + offset.x,
+                    badge.center.y - size * 0.5f + offset.y,
+                    size, size),
+                HostBadgeCrownTexture(), ScaleMode.StretchToFill, true);
             GUI.color = prev;
         }
 
@@ -10943,8 +11109,8 @@ namespace RepoInsighware
 
             const float margin = 8f;
             const float offset = 6f;
-            const float w = 172f;
-            const float h = 24f;
+            const float w = 190f;
+            const float h = 26f;
 
             // Centred under the badge, kept inside the window; flips above near the bottom.
             float x = Mathf.Clamp(
@@ -10959,8 +11125,24 @@ namespace RepoInsighware
             float alpha = tip.Alpha * windowAlpha;
             Color prev = GUI.color;
 
-            GUI.color = new Color(0.10f, 0.11f, 0.13f, 0.94f * alpha);
+            // Themed glass plate with a 1 px hairline border.
+            Color panel = UIThemeStyleRender.Palette.PanelA;
+            GUI.color = new Color(1f, 1f, 1f, 0.12f * alpha);
             GUI.DrawTexture(box, Texture2D.whiteTexture);
+
+            GUI.color = new Color(
+                panel.r, panel.g, panel.b,
+                Mathf.Clamp01(panel.a + 0.30f) * alpha);
+            GUI.DrawTexture(
+                new Rect(box.x + 1f, box.y + 1f, box.width - 2f, box.height - 2f),
+                Texture2D.whiteTexture);
+
+            // A small accent crown anchors the tip to the badge glyph.
+            Color accent = UIThemeStyleRender.Accent;
+            GUI.color = new Color(accent.r, accent.g, accent.b, alpha);
+            GUI.DrawTexture(
+                new Rect(Mathf.Round(box.x + 9f), Mathf.Round(box.center.y - 6f), 12f, 12f),
+                HostBadgeCrownTexture(), ScaleMode.StretchToFill, true);
 
             if (hostBadgeTipStyle == null)
             {
@@ -10971,8 +11153,11 @@ namespace RepoInsighware
                 };
             }
 
-            GUI.color = new Color(1f, 1f, 1f, alpha);
-            GUI.Label(box, Loc.T(HostBadgeTip), hostBadgeTipStyle);
+            Color text = UIThemeStyleRender.TextHeader;
+            GUI.color = new Color(text.r, text.g, text.b, alpha);
+            GUI.Label(
+                new Rect(box.x + 25f, box.y, box.width - 32f, box.height),
+                Loc.T(HostBadgeTip), hostBadgeTipStyle);
 
             GUI.color = prev;
         }

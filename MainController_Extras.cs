@@ -341,16 +341,130 @@ namespace RepoInsighware
                 toasts.RemoveAt(0);
         }
 
+        // ============================================================
+        // C5 EDGE TONGUE TOASTS
+        // Glass tongues slide out of the screen wall with a droplet
+        // overshoot landing, glow their status dot and drain a thin
+        // life line back into the wall on expiry. Colours come from
+        // the active theme; nothing is hard-coded per scheme.
+        // ============================================================
+
+        private static Texture2D toastTongueRightTex;
+        private static Texture2D toastTongueLeftTex;
+        private static Texture2D toastSheenTex;
+        private GUIStyle toastTongueRightStyle;
+        private GUIStyle toastTongueLeftStyle;
+
         private static Color ToastKindColor(int kind)
         {
             switch (kind)
             {
-                case ToastOn: return new Color(0.94f, 0.94f, 0.96f, 1f);
-                case ToastOff: return new Color(0.58f, 0.58f, 0.62f, 1f);
-                case ToastWarn: return new Color(0.76f, 0.76f, 0.79f, 1f);
+                case ToastOff: return UIThemeStyleRender.TextMuted;
+                case ToastWarn: return new Color(0.91f, 0.71f, 0.36f, 1f);
             }
 
             return UIThemeStyleRender.Accent;
+        }
+
+        // White alpha plate: rounded on the outer side, square against the
+        // wall it slides out of. Built as a rounded rect whose far edge is
+        // pushed beyond the canvas, so the visible part clips square there.
+        private static Texture2D TongueTexture(bool flushRight)
+        {
+            const int w = 56;
+            const int h = 32;
+            const int ss = 4;
+            const float rad = 13f;
+
+            int resW = w * ss;
+            int resH = h * ss;
+            Color[] px = new Color[resW * resH];
+
+            for (int yy = 0; yy < resH; yy++)
+            {
+                for (int xx = 0; xx < resW; xx++)
+                {
+                    float x = (xx + 0.5f) / ss;
+                    float y = (yy + 0.5f) / ss;
+
+                    float minX = flushRight ? 0.5f : -rad - 0.5f;
+                    float maxX = flushRight ? w + rad - 0.5f : w - 0.5f;
+                    float qx = Mathf.Clamp(x, minX + rad, maxX - rad);
+                    float qy = Mathf.Clamp(y, 0.5f + rad, h - 0.5f - rad);
+                    float dx = x - qx;
+                    float dy = y - qy;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy) - rad;
+
+                    px[yy * resW + xx] = new Color(1f, 1f, 1f, Mathf.Clamp01(1f - d));
+                }
+            }
+
+            // Box-downsample the supersampled grid for a clean hairline AA.
+            Color[] down = new Color[w * h];
+            for (int yy = 0; yy < h; yy++)
+            {
+                for (int xx = 0; xx < w; xx++)
+                {
+                    float a = 0f;
+                    for (int sy = 0; sy < ss; sy++)
+                        for (int sx = 0; sx < ss; sx++)
+                            a += px[(yy * ss + sy) * resW + (xx * ss + sx)].a;
+                    down[yy * w + xx] = new Color(1f, 1f, 1f, a / (ss * ss));
+                }
+            }
+
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.SetPixels(down);
+            tex.Apply();
+            return tex;
+        }
+
+        // Vertical white ramp for the inner top sheen of the glass.
+        private static Texture2D SheenTexture()
+        {
+            const int w = 4;
+            const int h = 32;
+            Color[] px = new Color[w * h];
+            for (int yy = 0; yy < h; yy++)
+            {
+                float t = yy / (h - 1);
+                float a = Mathf.Pow(1f - t, 1.6f);
+                for (int xx = 0; xx < w; xx++)
+                    px[yy * w + xx] = new Color(1f, 1f, 1f, a);
+            }
+
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.SetPixels(px);
+            tex.Apply();
+            return tex;
+        }
+
+        private void EnsureTongueStyles()
+        {
+            if (toastTongueRightStyle == null)
+            {
+                toastTongueRightTex = TongueTexture(true);
+                toastTongueRightStyle = new GUIStyle
+                {
+                    border = new RectOffset(18, 4, 14, 14)
+                };
+                toastTongueRightStyle.normal.background = toastTongueRightTex;
+            }
+            if (toastTongueLeftStyle == null)
+            {
+                toastTongueLeftTex = TongueTexture(false);
+                toastTongueLeftStyle = new GUIStyle
+                {
+                    border = new RectOffset(4, 18, 14, 14)
+                };
+                toastTongueLeftStyle.normal.background = toastTongueLeftTex;
+            }
+            if (toastSheenTex == null)
+                toastSheenTex = SheenTexture();
         }
 
         private void DrawToasts()
@@ -374,10 +488,17 @@ namespace RepoInsighware
                 toastStyle.normal.textColor = Color.white;
             }
 
+            EnsureTongueStyles();
+
             float now = Time.unscaledTime;
-            const float w = 300f;
             const float margin = 16f;
-            const float gap = 6f;
+            const float gap = 8f;
+            const float maxW = 340f;
+            const float minW = 170f;
+            const float padL = 24f;   // dot + breathing room on the text side
+            const float padR = 18f;   // wall-side padding
+            const float inDur = 0.5f;
+            const float outDur = 0.32f;
 
             bool top = toastCorner < 2;
             bool right = (toastCorner & 1) == 1;
@@ -393,35 +514,77 @@ namespace RepoInsighware
                     continue;
 
                 string text = t.Count > 1 ? Loc.T(t.Text) + "  x" + t.Count : Loc.T(t.Text);
-                float th = Mathf.Max(30f, toastStyle.CalcHeight(new GUIContent(text), w - 30f) + 12f);
+                GUIContent content = new GUIContent(text);
+                float w = Mathf.Clamp(toastStyle.CalcSize(content).x + padL + padR, minW, maxW);
+                float th = Mathf.Max(36f, toastStyle.CalcHeight(content, w - padL - padR) + 17f);
 
-                float inT = Anim.EaseOutCubic(Mathf.Clamp01(age / 0.18f));
-                float outT = Mathf.Clamp01((t.Life - age) / 0.30f);
-                float a = Mathf.Min(inT, outT);
+                // Droplet motion: flies out of the wall with a soft overshoot
+                // landing, then retracts back with an ease-in on expiry.
+                float inT = Mathf.Clamp01(age / inDur);
+                float land = Anim.EaseOutBack(inT, 0.7f);
+                float outT = Mathf.Clamp01((t.Life - age) / outDur);
+                float travel = (1f - land) + Mathf.Pow(1f - outT, 3f);
+                float a = Mathf.Min(Mathf.Clamp01(age / 0.15f), outT);
 
-                float slide = (1f - inT) * 28f * (right ? 1f : -1f);
-                float x = (right ? Screen.width - margin - w : margin) + slide;
+                if (a <= 0.01f)
+                    continue;
+
+                float x = right ? Screen.width - w + travel * w : -travel * w;
                 float y = top ? cursor : cursor - th;
                 Rect r = new Rect(x, y, w, th);
 
-                if (popupBackground != null)
-                {
-                    GUI.color = new Color(1f, 1f, 1f, 0.96f * a);
-                    DrawRoundedSurface(r, popupBackground);
-                }
+                Color panel = UIThemeStyleRender.Palette.PanelA;
+                Color status = ToastKindColor(t.Kind);
+
+                // Glass body: themed panel, a touch denser for HUD readability.
+                GUI.color = new Color(panel.r, panel.g, panel.b, Mathf.Clamp01(panel.a + 0.06f) * a);
+                if (right)
+                    toastTongueRightStyle.Draw(r, GUIContent.none, false, false, false, false);
                 else
-                {
-                    GUI.color = new Color(0.05f, 0.05f, 0.055f, 0.92f * a);
-                    GUI.DrawTexture(r, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
-                }
+                    toastTongueLeftStyle.Draw(r, GUIContent.none, false, false, false, false);
 
-                Color kc = ToastKindColor(t.Kind);
-                GUI.color = new Color(kc.r, kc.g, kc.b, a);
-                GUI.DrawTexture(new Rect(r.x + 1f, r.y + 5f, 3f, r.height - 10f), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                // The window's glass language: specular top edge + bottom hairline.
+                GUI.color = new Color(1f, 1f, 1f, 0.24f * a);
+                GUI.DrawTexture(new Rect(r.x + 14f, r.y + 1.5f, r.width - 32f, 1.2f),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                GUI.color = new Color(1f, 1f, 1f, 0.06f * a);
+                GUI.DrawTexture(new Rect(r.x + 14f, r.yMax - 2.5f, r.width - 32f, 1f),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
 
+                // Inner sheen fading downwards, like the window's top light.
+                GUI.color = new Color(1f, 1f, 1f, 0.09f * a);
+                GUI.DrawTexture(new Rect(r.x + 2f, r.y + 2f, r.width - 4f, Mathf.Max(8f, r.height * 0.42f)),
+                    toastSheenTex, ScaleMode.StretchToFill, true);
+
+                // Status dot: glow halo + soft core (reuses the crown glow texture).
+                float dotCx = r.x + 15f;
+                float dotCy = r.center.y - 1f;
+                GUI.color = new Color(status.r, status.g, status.b, 0.42f * a);
+                GUI.DrawTexture(new Rect(dotCx - 11f, dotCy - 11f, 22f, 22f),
+                    HostBadgeGlowTexture(), ScaleMode.StretchToFill, true);
+                GUI.color = new Color(status.r, status.g, status.b, 0.9f * a);
+                GUI.DrawTexture(new Rect(dotCx - 5f, dotCy - 5f, 10f, 10f),
+                    HostBadgeGlowTexture(), ScaleMode.StretchToFill, true);
+                GUI.color = new Color(status.r, status.g, status.b, a);
+                GUI.DrawTexture(new Rect(dotCx - 3.25f, dotCy - 3.25f, 6.5f, 6.5f),
+                    HostBadgeGlowTexture(), ScaleMode.StretchToFill, true);
+
+                // Text.
                 Color tc = UIThemeStyleRender.TextHeader;
                 GUI.color = new Color(tc.r, tc.g, tc.b, a);
-                GUI.Label(new Rect(r.x + 14f, r.y + 2f, r.width - 22f, r.height - 4f), text, toastStyle);
+                GUI.Label(new Rect(r.x + padL, r.y + 3f, w - padL - padR, th - 9f), content, toastStyle);
+
+                // Life line draining into the wall.
+                float remain = Mathf.Clamp01(1f - age / Mathf.Max(t.Life, 0.01f));
+                float lineW = (w - padL - padR) * remain;
+                if (lineW > 1f)
+                {
+                    GUI.color = new Color(status.r, status.g, status.b, 0.85f * a);
+                    Rect line = right
+                        ? new Rect(r.xMax - 14f - lineW, r.yMax - 5.5f, lineW, 1.6f)
+                        : new Rect(r.x + 14f, r.yMax - 5.5f, lineW, 1.6f);
+                    GUI.DrawTexture(line, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                }
 
                 cursor += top ? th + gap : -(th + gap);
             }
