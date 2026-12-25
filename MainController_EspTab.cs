@@ -319,6 +319,7 @@ namespace RepoInsighware
             DrawEspChip(ref x, y, "Distance", "Player Distance", ref espPlayerShowDistance);
             DrawEspChip(ref x, y, "Box", "Player Box", ref espPlayerShowBox);
             DrawEspChip(ref x, y, "Lines", "Player Snaplines", ref espPlayerSnaplines);
+            DrawEspChip(ref x, y, "Ring", "Player Ring", ref espPlayerRing);
             y += EspRowHeight;
             espUiAlpha = restore;
 
@@ -888,32 +889,17 @@ namespace RepoInsighware
             float ringFade = EspPreviewFade("monster.ring", espMonsters && espMonsterRing);
             if (ringFade > 0.002f)
             {
-                // Same shimmering blood-red/white tube as in game (with the
-                // blood pool halo), sized to the figure - the stage monster
-                // is small, so no big-monster darkening here.
-                float rx = figureRect.width * 0.55f;
+                // Тот же «нимб», что и в игре (EspHaloRings.cs): холодный
+                // красный, яркое ядро + мягкое гало, статично.
+                float rx = figureRect.width * 0.62f;
                 float ry = rx * 0.34f;
-                float drawRx = rx / 0.84f;
-                float drawRy = ry / 0.84f;
-                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
 
-                float haloRx = drawRx * 1.5f;
-                float haloRy = drawRy * 1.5f;
-                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
-                    0.22f * (0.7f + 0.3f * shimmer) * ringFade);
-                DrawMonsterEspRing(
+                Color ringColor = EspMonsterRingColor;
+                ringColor.a = 0.85f * ringFade;
+                DrawEspHaloRing2D(
                     new Rect(
-                        figureRect.center.x - haloRx, figureRect.yMax - haloRy,
-                        haloRx * 2f, haloRy * 2f),
-                    ApplyEspDistanceFade(haloColor, EspPreviewFarDistance));
-
-                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
-                ringColor.a = 0.88f * (0.78f + 0.22f * shimmer) * ringFade;
-
-                DrawMonsterEspRing(
-                    new Rect(
-                        figureRect.center.x - drawRx, figureRect.yMax - drawRy,
-                        drawRx * 2f, drawRy * 2f),
+                        figureRect.center.x - rx, figureRect.yMax - ry,
+                        rx * 2f, ry * 2f),
                     ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
             }
 
@@ -1010,6 +996,22 @@ namespace RepoInsighware
                     ApplyEspDistanceFade(playerBoxAliveEdge, EspPreviewFarDistance));
             }
 
+            float ringFade = EspPreviewFade("player.ring", espPlayers && espPlayerRing);
+            if (ringFade > 0.002f)
+            {
+                // Тот же «нимб», что и в игре: серо-голубой, ядро + гало.
+                float ringRx = box.width * 0.42f;
+                float ringRy = ringRx * 0.34f;
+
+                Color ringColor = EspPlayerRingColor;
+                ringColor.a = 0.85f * ringFade;
+                DrawEspHaloRing2D(
+                    new Rect(
+                        box.center.x - ringRx, box.yMax - ringRy,
+                        ringRx * 2f, ringRy * 2f),
+                    ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
+            }
+
             float label = EspPreviewFade("player.label", espPlayers && (espPlayerShowName || espPlayerShowDistance));
             string text = BuildEspLabelText(
                 espPlayerShowName ? "Semibot" : null,
@@ -1045,28 +1047,18 @@ namespace RepoInsighware
             float itemRingFade = EspPreviewFade("item.ring", espItems && espItemRing);
             if (itemRingFade > 0.002f)
             {
+                // Тот же «нимб», что и в игре: холодный жёлтый, ядро + гало.
                 Rect valuableBounds = EspPreviewArt.FigureBounds(EspPreviewArt.Valuable);
                 Rect valuableRect = map.Area(
                     valuableBounds.x, valuableBounds.y,
                     valuableBounds.width, valuableBounds.height);
-                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
 
-                float ringRx = valuableRect.width * 0.62f / 0.84f;
+                float ringRx = valuableRect.width * 0.68f;
                 float ringRy = ringRx * 0.34f;
-                float haloRx = ringRx * 1.35f;
-                float haloRy = ringRy * 1.35f;
 
-                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
-                    0.20f * (0.7f + 0.3f * shimmer) * itemRingFade);
-                DrawMonsterEspRing(
-                    new Rect(
-                        valuableRect.center.x - haloRx, valuableRect.yMax - haloRy,
-                        haloRx * 2f, haloRy * 2f),
-                    ApplyEspDistanceFade(haloColor, EspPreviewNearDistance));
-
-                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
-                ringColor.a = 0.88f * (0.78f + 0.22f * shimmer) * itemRingFade;
-                DrawMonsterEspRing(
+                Color ringColor = EspItemRingColor;
+                ringColor.a = 0.85f * itemRingFade;
+                DrawEspHaloRing2D(
                     new Rect(
                         valuableRect.center.x - ringRx, valuableRect.yMax - ringRy,
                         ringRx * 2f, ringRy * 2f),

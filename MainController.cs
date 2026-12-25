@@ -299,6 +299,7 @@ namespace RepoInsighware
         private bool espItemShowRegular = true;
         private bool espItemShowValuables = true;
         private bool espItemRing;
+        private bool espPlayerRing;
         private float espItemMaxDistance = 25f;
         private int espItemFontSize = 12;
         private int espItemMaxLabels = 35;
@@ -1571,6 +1572,9 @@ namespace RepoInsighware
 
                 if (espPlayers)
                     DrawPlayerEspOverlay();
+
+                if (espPlayers && espPlayerRing)
+                    DrawPlayerEspRingOverlay();
 
                 if (espExtractionPoints)
                     DrawExtractionEspOverlay();

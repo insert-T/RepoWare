@@ -1,4 +1,4 @@
-using HarmonyLib;
+﻿using HarmonyLib;
 using Insightware;
 using Photon.Pun;
 using RepoInsighware.Design;
@@ -6889,220 +6889,6 @@ namespace RepoInsighware
             return true;
         }
 
-        // Bloody 3D "tube" ring texture generated once and stretched into an
-        // ellipse at draw time. Directional lighting from the top-left,
-        // a white-hot specular streak along the lit side, deep blood red in
-        // the shadowed part and a soft red glow around it - so the ring
-        // reads as a volumetric object lying on the ground. No GL, no
-        // per-frame mesh.
-        private static Texture2D monsterGroundRingTexture;
-
-        private static Texture2D GetMonsterGroundRingTexture()
-        {
-            if (monsterGroundRingTexture != null)
-                return monsterGroundRingTexture;
-
-            const int size = 128;
-            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-            float center = (size - 1) * 0.5f;
-
-            const float ringRadius = 0.84f; // stroke centreline
-            const float ringWidth = 0.13f;  // stroke half-width
-            Color bloodRed = new Color(0.80f, 0.05f, 0.05f);
-            Color bloodDark = new Color(0.30f, 0.01f, 0.02f);
-            Color hot = new Color(1f, 0.93f, 0.90f);
-            Vector2 light = new Vector2(-0.45f, -0.85f).normalized; // top-left
-
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = (x - center) / center;
-                    float dy = (y - center) / center;
-                    float d = Mathf.Sqrt(dx * dx + dy * dy);
-
-                    Color color;
-                    float u = (d - ringRadius) / ringWidth; // -1..1 across the tube
-                    if (Mathf.Abs(u) < 1f)
-                    {
-                        float h = Mathf.Sqrt(1f - u * u);           // tube height profile
-                        float invD = d > 0.0001f ? 1f / d : 0f;
-                        float ndl = (dx * invD) * light.x + (dy * invD) * light.y;
-
-                        // Lit side rolls from dark blood red into hot red.
-                        float diffuse = Mathf.Clamp01(h * (0.45f + 0.55f * ndl));
-                        Color tube = Color.Lerp(bloodDark, bloodRed, Mathf.Clamp01(diffuse * 1.7f));
-
-                        // White-hot specular streak on the lit shoulder.
-                        float spec = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.30f, 0.95f, h)) *
-                            Mathf.Clamp01(ndl * 0.5f + 0.5f);
-                        color = Color.Lerp(tube, hot, Mathf.Clamp01(spec));
-
-                        // Soft anti-aliased edges instead of a hard cut.
-                        color.a = Mathf.Clamp01((1f - Mathf.Abs(u)) * 3.5f);
-                    }
-                    else
-                    {
-                        // Blood-red glow spilling outwards (weaker inwards).
-                        float beyond = d > ringRadius
-                            ? d - ringRadius
-                            : (ringRadius - d) * 0.55f;
-                        color = new Color(bloodRed.r, bloodRed.g, bloodRed.b,
-                            Mathf.Exp(-beyond * 13f) * 0.40f);
-                    }
-
-                    texture.SetPixel(x, y, color);
-                }
-            }
-
-            texture.Apply(false);
-            texture.filterMode = FilterMode.Bilinear;
-            texture.wrapMode = TextureWrapMode.Clamp;
-            monsterGroundRingTexture = texture;
-            return texture;
-        }
-
-        // ---- True 3D ground rings (WorldVisuals GL pipeline) -------------
-        // A REAL world-space circle lying flat on the ground: every segment
-        // is projected through the gameplay camera, clipped against the near
-        // plane and cut around open menu windows - the same proven drawing
-        // the valuable ground rings use. Perspective-correct: the ellipse
-        // shape, the line thickness and the travelling shimmer all follow
-        // the actual 3D scene instead of being a flat screen decal.
-
-        private static readonly Color EspRingBloodRed = new Color(0.85f, 0.06f, 0.06f, 1f);
-
-        // Blood-red <-> white shimmer TRAVELLING around the circumference,
-        // biased bright so the red phase still reads on dark floors.
-        private static Color GetEspRingShimmerColor(float phase, float alpha, float colorScale)
-        {
-            float p = phase - Mathf.Floor(phase);
-            float s = 0.5f + 0.5f * Mathf.Sin((p * 2f - 0.5f) * Mathf.PI);
-            Color c = Color.Lerp(EspRingBloodRed, Color.white, 0.15f + 0.85f * s);
-            c.r *= colorScale;
-            c.g *= colorScale;
-            c.b *= colorScale;
-            c.a = Mathf.Clamp01(alpha);
-            return c;
-        }
-
-        // One true-3D ring. Must run inside GL.Begin(GL.QUADS) - see
-        // FlushEspRingRequests.
-        private void DrawEsp3DRing(
-            Vector3 center, float radius, float alpha, float now,
-            float phaseOffset, float halfMeters, float minPx, float maxPx, float colorScale)
-        {
-            const int segments = 48;
-            float phaseShift = now * 0.35f + phaseOffset;
-
-            Vector3 prev = center + new Vector3(radius, 0f, 0f);
-            Color prevColor = GetEspRingShimmerColor(phaseShift, alpha, colorScale);
-            for (int s = 1; s <= segments; s++)
-            {
-                float frac = s / (float)segments;
-                float angle = frac * Mathf.PI * 2f;
-                Vector3 next = center + new Vector3(
-                    Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-                Color nextColor = GetEspRingShimmerColor(phaseShift + frac, alpha, colorScale);
-                VisualSegmentW(prev, next, halfMeters, minPx, maxPx, prevColor, nextColor);
-                prev = next;
-                prevColor = nextColor;
-            }
-        }
-
-        // Opens the proven GL pass shared by every world visual. Returns
-        // false when the pipeline is unavailable - then nothing may draw.
-        private bool BeginEspRingGlPass(Camera cam)
-        {
-            if (cam == null || cam.orthographic)
-                return false;
-            if (!VisualEnsureLineMaterial())
-                return false;
-
-            if (visualFrameCam != cam || !Mathf.Approximately(visualFrameTime, Time.unscaledTime))
-                VisualRefreshProjection(cam);
-
-            visualLineMaterial.SetPass(0);
-            GL.PushMatrix();
-            GL.LoadPixelMatrix();
-            return true;
-        }
-
-        private static void EndEspRingGlPass()
-        {
-            GL.PopMatrix();
-        }
-
-        // One queued ring draw. All rings of a frame go into a single GL
-        // pass instead of one pass per monster.
-        private struct Esp3DRingRequest
-        {
-            public Vector3 Center;
-            public float Radius;
-            public float Alpha;
-            public float ColorScale;
-            public float PhaseOffset;
-            public float HalfMeters;
-            public float MinPx;
-            public float MaxPx;
-        }
-
-        private readonly List<Esp3DRingRequest> espRingRequests = new List<Esp3DRingRequest>(64);
-
-        private void FlushEspRingRequests(Camera cam)
-        {
-            if (espRingRequests.Count == 0)
-                return;
-
-            if (!BeginEspRingGlPass(cam))
-            {
-                espRingRequests.Clear();
-                return;
-            }
-
-            try
-            {
-                GL.Begin(GL.QUADS);
-                try
-                {
-                    float now = Time.unscaledTime;
-                    for (int i = 0; i < espRingRequests.Count; i++)
-                    {
-                        Esp3DRingRequest r = espRingRequests[i];
-                        DrawEsp3DRing(
-                            r.Center, r.Radius, r.Alpha, now,
-                            r.PhaseOffset, r.HalfMeters, r.MinPx, r.MaxPx, r.ColorScale);
-                    }
-                }
-                finally
-                {
-                    GL.End();
-                }
-            }
-            finally
-            {
-                EndEspRingGlPass();
-                espRingRequests.Clear();
-            }
-        }
-
-        private void DrawMonsterEspRing(Rect rect, Color color)
-        {
-            if (color.a <= 0.004f || rect.width < 6f || rect.height < 3f)
-                return;
-
-            Color previous = GUI.color;
-            GUI.color = color;
-            Texture2D texture = GetMonsterGroundRingTexture();
-            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
-            {
-                EspMask.Enter(i);
-                GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true);
-                EspMask.Leave();
-            }
-            GUI.color = previous;
-        }
-
         private void DrawMonsterEspBar(Rect rect, Color color)
         {
             if (color.a <= 0.004f || rect.width < 1f || rect.height < 1f)
@@ -7174,47 +6960,34 @@ namespace RepoInsighware
                     : 0f;
             }
 
-            // Ring at the feet: a REAL 3D circle lying on the ground plane,
-            // fitted to the monster's own footprint, shimmering blood-red
-            // <-> white around the circumference and darkening as the
-            // monster fills more of the screen. Drawn through the
+            // Ring at the feet: a REAL 3D circle lying on the ground plane in the
+            // "halo" design (EspHaloRings.cs): a bright thin core with a soft
+            // glow falloff, cold red, no shimmering. Drawn through the
             // WorldVisuals pipeline (queued, one GL pass per frame).
             Vector3 feetWorld = smoothed + fit.FeetRel;
-            if (espMonsterRing && halfW >= 3f && VisualDepth(feetWorld) > 0.05f)
+            if (espMonsterRing && halfW >= 3f)
             {
-                float worldRadius = Mathf.Clamp(
-                    Mathf.Max(fit.Size.x, fit.Size.z) * 0.5f * 1.15f + 0.05f,
-                    0.25f, 4.5f);
+                // VisualDepth читает проекцию visualVP — без этого обновления
+                // она нулевая и ринг никогда не рисовался.
+                EnsureEspRingProjection(cam);
 
-                float big = Mathf.Clamp01((halfW * 2f - 150f) / 380f);
-                float now = Time.unscaledTime;
-                float breathe = 0.78f + 0.22f * (0.5f + 0.5f * Mathf.Sin(now * 2.4f));
-                float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
+                if (VisualDepth(feetWorld) > 0.05f)
+                {
+                    float worldRadius = Mathf.Clamp(
+                        Mathf.Max(fit.Size.x, fit.Size.z) * 0.5f * 1.15f + 0.05f,
+                        0.25f, 4.5f);
 
-                // Soft blood pool glowing on the ground around the ring.
-                Esp3DRingRequest halo;
-                halo.Center = feetWorld + Vector3.up * 0.015f;
-                halo.Radius = worldRadius * 1.32f;
-                halo.Alpha = Mathf.Lerp(0.17f, 0.05f, big) * breathe * distAlpha;
-                halo.ColorScale = 1f;
-                halo.PhaseOffset = 0.25f;
-                halo.HalfMeters = 0.05f;
-                halo.MinPx = 2f;
-                halo.MaxPx = 7f;
-                espRingRequests.Add(halo);
+                    // Крупный монстр заполняет экран — приглушаем, чтобы не резало глаз.
+                    float big = Mathf.Clamp01((halfW * 2f - 150f) / 380f);
+                    float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
 
-                // The bright 3D ring itself; big monsters dim it so it never
-                // burns the eyes.
-                Esp3DRingRequest main;
-                main.Center = feetWorld + Vector3.up * 0.02f;
-                main.Radius = worldRadius;
-                main.Alpha = Mathf.Lerp(0.85f, 0.30f, big) * breathe * distAlpha;
-                main.ColorScale = Mathf.Lerp(1f, 0.45f, big);
-                main.PhaseOffset = 0f;
-                main.HalfMeters = 0.024f;
-                main.MinPx = 1.2f;
-                main.MaxPx = 3.6f;
-                espRingRequests.Add(main);
+                    Esp3DRingRequest ring;
+                    ring.Center = feetWorld + Vector3.up * 0.02f;
+                    ring.Radius = worldRadius;
+                    ring.Color = EspMonsterRingColor;
+                    ring.Alpha = Mathf.Lerp(0.85f, 0.35f, big) * distAlpha;
+                    espRingRequests.Add(ring);
+                }
             }
 
             // Health: slim bar on the right side of the silhouette.
@@ -7720,7 +7493,11 @@ namespace RepoInsighware
                     : cam.transform.position;
 
                 espRingRequests.Clear();
-                float now = Time.unscaledTime;
+
+                // До любого VisualDepth — иначе проекция нулевая и ринги
+                // не создаются (см. EspHaloRings.cs).
+                EnsureEspRingProjection(cam);
+
                 int added = 0;
 
                 for (int i = 0; i < itemEspTargets.Count && added < 48; i++)
@@ -7747,33 +7524,15 @@ namespace RepoInsighware
                         continue;
 
                     float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
-                    float breathe = 0.78f + 0.22f *
-                        (0.5f + 0.5f * Mathf.Sin(now * 2.4f + i * 0.7f));
-                    float phaseOffset = i * 0.13f;
 
-                    // Faint blood pool under the ring.
-                    Esp3DRingRequest halo;
-                    halo.Center = ringCenter + Vector3.up * 0.012f;
-                    halo.Radius = radius * 1.3f;
-                    halo.Alpha = 0.16f * breathe * distAlpha;
-                    halo.ColorScale = 1f;
-                    halo.PhaseOffset = phaseOffset + 0.25f;
-                    halo.HalfMeters = 0.05f;
-                    halo.MinPx = 2f;
-                    halo.MaxPx = 6f;
-                    espRingRequests.Add(halo);
-
-                    // The bright 3D ring itself.
-                    Esp3DRingRequest main;
-                    main.Center = ringCenter + Vector3.up * 0.02f;
-                    main.Radius = radius;
-                    main.Alpha = 0.80f * breathe * distAlpha;
-                    main.ColorScale = 1f;
-                    main.PhaseOffset = phaseOffset;
-                    main.HalfMeters = 0.022f;
-                    main.MinPx = 1.1f;
-                    main.MaxPx = 3.2f;
-                    espRingRequests.Add(main);
+                    // Холодный жёлтый нимб под предметом (EspHaloRings.cs):
+                    // яркое ядро + мягкое гало, статично.
+                    Esp3DRingRequest ring;
+                    ring.Center = ringCenter + Vector3.up * 0.02f;
+                    ring.Radius = radius;
+                    ring.Color = EspItemRingColor;
+                    ring.Alpha = 0.75f * distAlpha;
+                    espRingRequests.Add(ring);
                     added++;
                 }
 
