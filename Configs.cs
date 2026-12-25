@@ -192,10 +192,6 @@ namespace RepoInsighware
             ConfigBool(visualizer, "CartValue", () => ref visualizerCartHud);
             ConfigBool(visualizer, "CartDangerBar", () => ref cartHudDangerBar);
             ConfigFloat(visualizer, "CartRange", () => ref cartHudMaxDistance, 8f, 60f);
-            ConfigBool(visualizer, "ValuableRings", () => ref valuableRingEnabled);
-            ConfigFloat(visualizer, "ValuableRingRange", () => ref valuableRingMaxDistance, 10f, 60f);
-            ConfigFloat(visualizer, "ValuableRingMinValue", () => ref valuableRingMinValue, 0f, 5000f);
-            ConfigInt(visualizer, "ValuableRingStyle", () => ref valuableRingStyle, 0, 2);
             ConfigBool(visualizer, "SessionStats", () => ref sessionStatsEnabled);
             ConfigBool(visualizer, "SessionStatsAnimation", () => ref sessionStatsAnimate);
             ConfigBool(visualizer, "NoiseIndicator", () => ref visualNoiseIndicator);

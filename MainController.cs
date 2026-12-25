@@ -341,6 +341,14 @@ namespace RepoInsighware
         private bool betterVision;
         private bool customFov;
         private float customFovValue = 75f;
+        // "Field of View (FOV)" gear drawer in Overview -> CAMERA. The gear is
+        // drawn like the Island one and the card grows smoothly (liquid glass)
+        // to reveal the FOV slider; fovDrawerT / fovGearAngle are animated in
+        // Update so the motion is frame-rate independent.
+        private bool fovDrawerOpen;
+        private float fovDrawerT;
+        private float fovGearAngle;
+        private float fovGearHover;
         private bool infiniteDeadHeadBattery;
         private Camera trackedCamera;
         private float trackedCameraOriginalFov;
@@ -1016,6 +1024,12 @@ namespace RepoInsighware
             // Before the license check, so the island can fade out when access is revoked.
             IslandTick(dt);
 
+            // FOV gear drawer (Overview -> CAMERA): same eased approach as the
+            // Island gear, so the expansion and the gear turn stay smooth.
+            float fovDt = Mathf.Clamp(dt, 0f, 0.05f);
+            fovDrawerT = Approach(fovDrawerT, fovDrawerOpen ? 1f : 0f, 11f, fovDt);
+            fovGearAngle = Approach(fovGearAngle, fovDrawerOpen ? 1f : 0f, 8f, fovDt);
+
             if (HotkeyAllowed(bindMenuKey) && Input.GetKeyDown(bindMenuKey))
             {
                 SetMenuVisible(!menuTargetVisible);
@@ -1052,7 +1066,6 @@ namespace RepoInsighware
                 freeCameraEnabled = false;
                 ReleaseCameraModes();
                 visualizerCartHud = false;
-                valuableRingEnabled = false;
                 sessionStatsEnabled = false;
                 return;
             }
@@ -1091,7 +1104,7 @@ namespace RepoInsighware
 
             EnemyControlTick();
 
-            if (espItems || espItemRing || valuableRingEnabled)
+            if (espItems)
             {
                 itemEspScanTimer -= Time.unscaledDeltaTime;
 
@@ -1421,7 +1434,6 @@ namespace RepoInsighware
             if (showMenu ||
                 espMonsters ||
                 espItems ||
-                espItemRing ||
                 espPlayers ||
                 espExtractionPoints ||
                 espTruck ||
@@ -1429,7 +1441,6 @@ namespace RepoInsighware
                 espShopKeycard ||
                 espDeadHeads ||
                 visualizerCartHud ||
-                valuableRingEnabled ||
                 sessionStatsEnabled)
             {
                 EnsureStyles();
@@ -1475,7 +1486,7 @@ namespace RepoInsighware
                     DrawItemEspOverlay();
                 }
 
-                if (espItemRing)
+                if (espItems && espItemRing)
                     DrawItemEspRingOverlay();
 
                 if (espPlayers)
@@ -1497,9 +1508,6 @@ namespace RepoInsighware
                     DrawDeadHeadEspOverlay();
 
                 DrawVisualWorldOverlay();
-
-                if (valuableRingEnabled)
-                    DrawValuableRingOverlay();
 
                 if (visualizerCartHud)
                     DrawCartHudOverlay();
@@ -2572,7 +2580,7 @@ namespace RepoInsighware
                     return GetEspTabContentHeight();
 
                 case TAB_OVERVIEW:
-                    return 645f;
+                    return GetOverviewContentHeight();
 
                 case TAB_VISUALIZER:
                     return GetVisualizerContentHeight();
@@ -8390,6 +8398,33 @@ namespace RepoInsighware
         // OVERVIEW
         // ============================================================
 
+        // Shared layout of the Overview page; GetOverviewContentHeight and
+        // DrawOverviewTab must stay in sync (same idea as the Level tab).
+        private const float OverviewHeaderHeight = 49f;
+        private const float OverviewCardGap = 12f;
+        private const float OverviewCameraCardHeight = 134f;   // without the FOV drawer
+        private const float OverviewFlashCardHeight = 134f;
+        private const float OverviewFlashValuesCardHeight = 105f;
+        private const float OverviewModesCardHeight = 172f;
+        private const float OverviewStatusHeight = 28f;
+        private const float OverviewFovDrawerHeight = 40f;
+        private static readonly GUIContent FovLabelContent = new GUIContent("Field of View (FOV)");
+
+        // The page grows with the FOV drawer so nothing is ever clipped; the
+        // scroll view only appears on small windows while the drawer is open.
+        private float GetOverviewContentHeight()
+        {
+            float drawer = OverviewFovDrawerHeight * Anim.Smooth01(fovDrawerT);
+            return OverviewHeaderHeight +
+                   Mathf.Max(
+                       OverviewCameraCardHeight + drawer,
+                       OverviewFlashCardHeight) +
+                   OverviewCardGap +
+                   OverviewFlashValuesCardHeight + OverviewCardGap +
+                   OverviewModesCardHeight + 8f +
+                   OverviewStatusHeight + 8f;
+        }
+
         private void DrawOverviewTab(Rect area)
         {
             DrawPageHeader(
@@ -8398,16 +8433,19 @@ namespace RepoInsighware
                 "Vision, camera, and visual settings."
             );
 
-            const float gap = 12f;
-            float cardTop = area.y + 49f;
-            float columnWidth = (area.width - gap) * 0.5f;
+            float cardTop = area.y + OverviewHeaderHeight;
+            float columnWidth = (area.width - OverviewCardGap) * 0.5f;
+
+            // 0..1 expansion of the FOV drawer, eased like the Island panels.
+            float drawerT = Anim.Smooth01(fovDrawerT);
+            float drawerExtra = OverviewFovDrawerHeight * drawerT;
 
             // CAMERA
             Rect cameraCard = new Rect(
                 area.x,
                 cardTop,
                 columnWidth,
-                153f
+                OverviewCameraCardHeight + drawerExtra
             );
 
             DrawCard(cameraCard, "CAMERA");
@@ -8434,16 +8472,27 @@ namespace RepoInsighware
                 ref infiniteDeadHeadBattery
             );
 
-            DrawToggle(
-                new Rect(
-                    cameraCard.x + 12f,
-                    cameraCard.y + 81f,
-                    cameraCard.width - 24f,
-                    20f
-                ),
-                "Field of View",
-                ref customFov
+            // Field of View (FOV): the switch keeps the full row (its track
+            // aligns with the other toggles) and the gear sits right next to
+            // the name, like the gear of the Dynamic Island. The gear click is
+            // handled before DrawToggle, so pressing it never flips the switch.
+            Rect fovRow = new Rect(
+                cameraCard.x + 12f,
+                cameraCard.y + 81f,
+                cameraCard.width - 24f,
+                20f
             );
+
+            float fovLabelWidth = bodyStyle != null
+                ? Mathf.Ceil(bodyStyle.CalcSize(FovLabelContent).x)
+                : 112f;
+            DrawFovGear(new Rect(
+                fovRow.x + 12f + fovLabelWidth + 8f,
+                Mathf.Round(fovRow.center.y - 10f),
+                20f,
+                20f));
+
+            DrawToggle(fovRow, "Field of View (FOV)", ref customFov);
 
             DrawToggle(
                 new Rect(
@@ -8456,32 +8505,44 @@ namespace RepoInsighware
                 ref fullbright
             );
 
-            Rect fovInner = new Rect(
-                cameraCard.x + 12f,
-                cameraCard.y + 127f,
-                cameraCard.width - 24f,
-                22f
-            );
+            // FOV drawer: the card itself grows (its glass surface is drawn
+            // from the expanded rect) and the slider slides in underneath a
+            // hairline divider - same liquid-glass language as the rest of the
+            // menu. While the FOV function is off the slider is dimmed but
+            // stays usable, exactly like dependent controls on the ESP tab.
+            if (drawerT > 0.004f)
+            {
+                Color previousDrawerColor = GUI.color;
+                GUI.BeginGroup(new Rect(
+                    cameraCard.x,
+                    cameraCard.y + OverviewCameraCardHeight - 4f,
+                    cameraCard.width,
+                    (OverviewFovDrawerHeight + 4f) * drawerT));
+                try
+                {
+                    float contentAlpha = drawerT * Mathf.Lerp(0.45f, 1f, customFov ? 1f : 0f);
+                    float slide = (1f - drawerT) * 7f;
 
-            DrawSlider(fovInner, 0f, "FOV", ref customFovValue, 50f, 120f, "0");
+                    DrawDivider(new Rect(12f, 2f + slide * 0.5f, cameraCard.width - 24f, 1f));
 
-            GUI.Label(
-                new Rect(
-                    fovInner.xMax - 54f,
-                    fovInner.y - 1f,
-                    50f,
-                    20f
-                ),
-                Mathf.RoundToInt(customFovValue) + "°",
-                featureStatusStyle
-            );
+                    GUI.color = new Color(1f, 1f, 1f, contentAlpha);
+                    DrawSlider(
+                        new Rect(12f, 9f + slide, cameraCard.width - 24f, 22f),
+                        0f, "FOV", ref customFovValue, 50f, 120f, "0°");
+                }
+                finally
+                {
+                    GUI.EndGroup();
+                    GUI.color = previousDrawerColor;
+                }
+            }
 
             // FLASHLIGHT TOGGLES
             Rect flashCard = new Rect(
-                area.x + columnWidth + gap,
+                area.x + columnWidth + OverviewCardGap,
                 cardTop,
                 columnWidth,
-                153f
+                OverviewFlashCardHeight
             );
 
             DrawCard(flashCard, "FLASHLIGHT");
@@ -8529,14 +8590,18 @@ namespace RepoInsighware
                 "Configure values below."
             );
 
-            // FLASHLIGHT VALUES
-            float flashValuesY = cardTop + 165f;
+            // FLASHLIGHT VALUES (pushed down smoothly while the FOV drawer opens)
+            float flashValuesY = cardTop +
+                                 Mathf.Max(
+                                     OverviewCameraCardHeight + drawerExtra,
+                                     OverviewFlashCardHeight) +
+                                 OverviewCardGap;
 
             Rect flashValuesCard = new Rect(
                 area.x,
                 flashValuesY,
                 area.width,
-                105f
+                OverviewFlashValuesCardHeight
             );
 
             DrawCard(flashValuesCard, "FLASHLIGHT VALUES");
@@ -8552,14 +8617,64 @@ namespace RepoInsighware
             DrawSlider(flashValuesInner, 28f, "Angle", ref flashlightAngle, 10f, 179f, "0°");
 
             // WORLD VISUALS moved to VISUAL -> Visualizer.
-            Rect modesCard = new Rect(area.x, flashValuesY + 117f, area.width, 172f);
+            Rect modesCard = new Rect(
+                area.x,
+                flashValuesY + OverviewFlashValuesCardHeight + OverviewCardGap,
+                area.width,
+                OverviewModesCardHeight);
             DrawCameraModesCard(modesCard);
 
-            // SHOP KEYCARD: spawn only (backend in ShopKeycardMenu.cs).
-            Rect keycardCard = new Rect(area.x, modesCard.yMax + 12f, area.width, 84f);
-            DrawShopKeycardCard(keycardCard);
+            DrawStatus(area, modesCard.yMax - area.y + 8f);
+        }
 
-            DrawStatus(area, keycardCard.yMax - area.y + 8f);
+        // Gear next to "Field of View (FOV)": opens and closes the FOV drawer.
+        // Same visuals and motion as the Dynamic Island gear - a soft disc on
+        // hover, half a turn when open - in the active theme colours.
+        private void DrawFovGear(Rect rect)
+        {
+            Event e = Event.current;
+            bool hover = e != null && rect.Contains(e.mousePosition);
+
+            if (e != null && e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                e.Use();
+                fovDrawerOpen = !fovDrawerOpen;
+                featureStatus = fovDrawerOpen ? "FOV settings opened." : "FOV settings closed.";
+            }
+
+            if (e == null || e.type != EventType.Repaint)
+                return;
+
+            fovGearHover = Approach(fovGearHover, hover ? 1f : 0f, 14f, Mathf.Min(Time.unscaledDeltaTime, 0.05f));
+
+            Color previous = GUI.color;
+
+            float glow = Mathf.Max(fovGearHover * 0.10f, fovGearAngle * 0.08f);
+            if (glow > 0.003f && surfaceFillControl != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, glow);
+                DrawRoundedSurface(rect, surfaceFillControl);
+            }
+
+            // Rolls a quarter turn when hovered and half a turn while open.
+            float turn = fovGearAngle * 180f + fovGearHover * 25f;
+            const float size = 13f;
+            Color tint = Color.Lerp(
+                UIThemeStyleRender.TextMuted,
+                UIThemeStyleRender.TextHeader,
+                Mathf.Max(fovGearHover, fovGearAngle));
+            GUI.color = tint;
+            GUI.DrawTexture(
+                new Rect(
+                    rect.center.x - size * 0.5f,
+                    rect.center.y - size * 0.5f,
+                    size,
+                    size),
+                IslandGearTexture(turn),
+                ScaleMode.StretchToFill,
+                true);
+
+            GUI.color = previous;
         }
 
         // ============================================================

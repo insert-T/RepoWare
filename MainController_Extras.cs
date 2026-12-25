@@ -498,7 +498,7 @@ namespace RepoInsighware
             AddFav("vision", "Enhanced Vision", () => betterVision, v => betterVision = v);
             AddFav("vision", "Fullbright", () => fullbright, v => fullbright = v);
             AddFav("deadhead", "Infinite Dead Head", () => infiniteDeadHeadBattery, v => infiniteDeadHeadBattery = v);
-            AddFav("customfov", "Field of View", () => customFov, v => customFov = v);
+            AddFav("customfov", "Field of View (FOV)", () => customFov, v => customFov = v);
             AddFav("valuablenodmg", "Invulnerable", () => valuableNoDamage, v => valuableNoDamage = v);
             AddFav("freeshop", "Free Shop (all items are free)", () => freeShop, v => freeShop = v);
             AddFav("buynofunds", "Buy Without Funds (keep current balance)", () => shopBuyWithoutFunds, v => shopBuyWithoutFunds = v);

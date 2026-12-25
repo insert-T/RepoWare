@@ -1,16 +1,12 @@
 // Visualizer.cs — partial class extension for MainController
-// VISUAL → Visualizer tab: Cart HUD over the physical cart, world-space rings
-// under valuables, a small translucent session-stats plaque, and the
-// (moved here) World Visuals card.
+// VISUAL → Visualizer tab: Cart HUD over the physical cart, a small
+// translucent session-stats plaque, and the (moved here) World Visuals card.
 //
 // Everything here is client-side drawing only. Cart discovery and values are
-// cached (search ~0.8 s, value reads ~0.2 s); valuable rings use fresh
-// renderer bounds on Repaint, filtered to the renderers that surround the
-// object's live transform centre (the pose the camera renders), so each ring
-// hugs that object's real support height (floor / shelf / tabletop / mid-air)
-// instead of pinning every ring to one fixed height. Rings are drawn through
-// the WorldVisuals pipeline (VisualPrepareFrame + VisualSegmentW/VisualDiscFill)
-// - the same drawing the rollback's ground rings use.
+// cached (search ~0.8 s, value reads ~0.2 s). The ring-bounds helpers at the
+// bottom (IsRingRendererUsable / RingBoundsContainPoint / TryGetValuableRingBounds)
+// remain because the ESP tab's item ground rings (espItemRing) measure each
+// item's renderer bounds with them.
 
 using HarmonyLib;
 using Insightware.Styles;
@@ -33,17 +29,10 @@ namespace RepoInsighware
         private bool cartHudDangerBar = true;
         private float cartHudMaxDistance = 35f;
 
-        private bool valuableRingEnabled = true;
-        private float valuableRingMaxDistance = 30f;
-        private float valuableRingMinValue = 250f;
-        private int valuableRingStyle;
-        private static readonly string[] ValuableRingStyleLabels = { "Mono", "Orbit", "Pulse" };
-
         private bool sessionStatsEnabled = true;
         private bool sessionStatsAnimate = true;
 
         private const float VisualizerCartCardHeight = 118f;
-        private const float VisualizerRingCardHeight = 164f;
         private const float VisualizerStatsCardHeight = 104f;
         private const float VisualizerIslandCardHeight = 82f;
 
@@ -75,29 +64,6 @@ namespace RepoInsighware
         private string statsPingText = "0";
         private string statsCartText = "$0";
 
-        private readonly Vector3[] valuableRingScratchCenters = new Vector3[24];
-        private readonly float[] valuableRingScratchRadii = new float[24];
-        private readonly float[] valuableRingScratchAlphas = new float[24];
-
-        // Per-item ring fade state: every ring eases in when it comes into view
-        // and eases out when it leaves it (out of range, grabbed, loaded into the
-        // cart, despawned), so rings never pop in or out abruptly.
-        private sealed class ValuableRingFadeState
-        {
-            public float Fade;              // 0..1 progress
-            public bool SeenThisFrame;
-            public Vector3 Center;          // last trusted world position
-            public float Radius;
-            public float Alpha;             // distance-based base alpha
-            public float Distance;          // last distance to the player (nearest-first cut)
-        }
-
-        private readonly Dictionary<int, ValuableRingFadeState> valuableRingFades =
-            new Dictionary<int, ValuableRingFadeState>(32);
-        private readonly List<int> valuableRingFadeKeyScratch = new List<int>(32);
-        private readonly List<KeyValuePair<int, ValuableRingFadeState>> valuableRingDrawScratch =
-            new List<KeyValuePair<int, ValuableRingFadeState>>(32);
-
         private GUIStyle visualizerHudStyle;
         private GUIStyle statsLabelStyle;
         private GUIStyle statsValueStyle;
@@ -107,14 +73,10 @@ namespace RepoInsighware
         private static readonly Color VisualizerDangerMid = new Color(0.98f, 0.74f, 0.32f, 1f);
         private static readonly Color VisualizerDangerBad = new Color(0.96f, 0.38f, 0.34f, 1f);
         private static readonly Color VisualizerMoneyGold = new Color(0.96f, 0.80f, 0.45f, 1f);
-        // Strict monochrome ring palette: pure grayscale, shimmering white <-> black.
-        private static readonly Color VisualizerRingWhite = new Color(0.96f, 0.96f, 0.96f, 1f);
-        private static readonly Color VisualizerRingBlack = new Color(0.02f, 0.02f, 0.02f, 1f);
 
         private float GetVisualizerContentHeight()
         {
             return 49f + VisualizerCartCardHeight + 12f +
-                   VisualizerRingCardHeight + 12f +
                    VisualizerStatsCardHeight + 12f +
                    VisualizerIslandCardHeight + 12f +
                    EspWorldVisualCardHeight + 8f + 39f;
@@ -191,7 +153,7 @@ namespace RepoInsighware
             if (!sessionStatsEnabled)
                 statsWasEnabled = false;
 
-            if (!visualizerCartHud && !valuableRingEnabled && !sessionStatsEnabled &&
+            if (!visualizerCartHud && !sessionStatsEnabled &&
                 !IslandWants(IslandCart))
                 return;
 
@@ -340,28 +302,6 @@ namespace RepoInsighware
             visualizerCartHudValue = Mathf.RoundToInt(total);
         }
 
-        private bool IsInsideVisualizerCart(Vector3 worldPosition)
-        {
-            Transform[] carts = visualizerCartTransforms;
-            if (carts == null)
-                return false;
-
-            for (int i = 0; i < carts.Length; i++)
-            {
-                Transform cart = carts[i];
-                if (cart == null)
-                    continue;
-
-                float dx = worldPosition.x - cart.position.x;
-                float dz = worldPosition.z - cart.position.z;
-                if (dx * dx + dz * dz < 2.9f &&
-                    Mathf.Abs(worldPosition.y - cart.position.y) < 2.2f)
-                    return true;
-            }
-
-            return false;
-        }
-
         // ============================================================
         // VISUALIZER — TAB
         // ============================================================
@@ -371,7 +311,7 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Visualizer",
-                "Cart HUD, valuable rings, session stats and world-space indicators.");
+                "Cart HUD, session stats and world-space indicators.");
 
             float y = area.y + 49f;
 
@@ -385,31 +325,6 @@ namespace RepoInsighware
                 new Rect(cartCard.x + 12f, cartCard.y + 82f, cartCard.width - 24f, 22f),
                 0f, "Range", ref cartHudMaxDistance, 8f, 60f, "0m");
             y += VisualizerCartCardHeight + 12f;
-
-            Rect ringCard = new Rect(area.x, y, area.width, VisualizerRingCardHeight);
-            DrawCard(ringCard, "VALUABLE RINGS");
-            // Тёмно-жёлтая подпись "временно не работает"
-            Color oldColor = GUI.color;
-            GUI.color = new Color(0.7f, 0.6f, 0.1f);
-            GUI.Label(new Rect(ringCard.x + 12f, ringCard.y + 35f + 22f, ringCard.width - 24f, 20f),
-                "Temporarily not working, please wait for a fix");
-            GUI.color = oldColor;
-
-            // Тогл отключён — не реагирует на клики
-            GUI.enabled = false;
-            DrawToggle(new Rect(ringCard.x + 12f, ringCard.y + 35f, ringCard.width - 24f, 20f),
-                "Ground Rings Under Valuables", ref valuableRingEnabled);
-            GUI.enabled = true;
-
-            valuableRingEnabled = false;
-
-            Rect ringSliders = new Rect(ringCard.x + 12f, ringCard.y + 60f, ringCard.width - 24f, 52f);
-            DrawSlider(ringSliders, 0f, "Range", ref valuableRingMaxDistance, 10f, 60f, "0m");
-            DrawSlider(ringSliders, 26f, "Min Value", ref valuableRingMinValue, 0f, 5000f, "$#,##0");
-            valuableRingStyle = DrawSegmented(
-                new Rect(ringCard.x + 12f, ringCard.y + 118f, ringCard.width - 24f, 26f),
-                ValuableRingStyleLabels, valuableRingStyle);
-            y += VisualizerRingCardHeight + 12f;
 
             Rect statsCard = new Rect(area.x, y, area.width, VisualizerStatsCardHeight);
             DrawCard(statsCard, "SESSION STATS");
@@ -563,7 +478,11 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // VISUALIZER — VALUABLE GROUND RINGS
+        // VISUALIZER — RENDERER BOUNDS FOR GROUND RINGS
+        // Shared measurement helpers: the ESP tab's item ground rings
+        // (Items -> Ground -> 3D Ring) fit every ring to the renderers that
+        // surround the object's live centre. The old standalone Valuable ring
+        // feature that also used these helpers was removed on request.
         // ============================================================
 
         private static bool IsRingRendererUsable(Renderer renderer, bool meshOnly)
@@ -662,398 +581,6 @@ namespace RepoInsighware
             return false;
         }
 
-        // Ring placement: PINNED to the item's live world point.
-        // The ring centre is exactly the point the item label is anchored to
-        // (GetItemLiveCenter) - no renderer-bounds offset of any kind. The old
-        // bounds-based shift (centre XZ + floor height Y from renderer bounds)
-        // was the last thing that could detach the ring from the object: bounds
-        // come from renderer state (LOD levels, animation/physics timing) and
-        // drifted away from the item's world point while the player moved, so
-        // the ring floated while the label stayed glued. Only the RADIUS still
-        // comes from the renderers - a scalar, it cannot make the ring wander.
-        private static bool TryGetValuableRingPlacement(
-            ItemEspTarget target, Vector3 liveCenter, out Vector3 ringCenter, out float radius)
-        {
-            ringCenter = Vector3.zero;
-            radius = 0.55f;
-            if (target == null || target.Root == null)
-                return false;
-
-            // Exactly the item's world point - the same one the label uses.
-            ringCenter = liveCenter;
-
-            Bounds bounds;
-            if (TryGetPrimaryRingBounds(target, liveCenter, out bounds))
-            {
-                radius = Mathf.Clamp(
-                    Mathf.Max(bounds.size.x, bounds.size.z) * 0.56f + 0.06f, 0.30f, 1.8f);
-            }
-            else
-            {
-                radius = 0.55f;
-            }
-            return true;
-        }
-
-        private static bool TryGetPrimaryRingBounds(
-            ItemEspTarget target, Vector3 com, out Bounds bounds)
-        {
-            bounds = default(Bounds);
-            if (target == null || target.Renderers == null)
-                return false;
-
-            Renderer[] renderers = target.Renderers;
-
-            for (int mode = 0; mode < 2; mode++)
-            {
-                bool meshOnly = mode == 0;
-
-                // Smallest mesh whose bounds contain the centre of mass.
-                float bestVolume = float.MaxValue;
-                bool found = false;
-                for (int i = 0; i < renderers.Length; i++)
-                {
-                    Renderer renderer = renderers[i];
-                    if (!IsRingRendererUsable(renderer, meshOnly))
-                        continue;
-
-                    Bounds rendererBounds = renderer.bounds;
-                    if (!RingBoundsContainPoint(rendererBounds, com, 0.12f))
-                        continue;
-
-                    float volume = Mathf.Max(
-                        rendererBounds.size.x * rendererBounds.size.y * rendererBounds.size.z,
-                        0.0001f);
-                    if (volume >= bestVolume)
-                        continue;
-
-                    bestVolume = volume;
-                    bounds = rendererBounds;
-                    found = true;
-                }
-
-                if (found)
-                    return true;
-
-                // Odd shapes: the single nearest mesh within 1.25 m of the centre.
-                float bestSqr = 1.25f * 1.25f;
-                for (int i = 0; i < renderers.Length; i++)
-                {
-                    Renderer renderer = renderers[i];
-                    if (!IsRingRendererUsable(renderer, meshOnly))
-                        continue;
-
-                    Bounds rendererBounds = renderer.bounds;
-                    Vector3 delta = rendererBounds.center - com;
-                    float sqr = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-                    if (sqr >= bestSqr)
-                        continue;
-
-                    bestSqr = sqr;
-                    bounds = rendererBounds;
-                    found = true;
-                }
-
-                if (found)
-                    return true;
-            }
-
-            return false;
-        }
-
-        // Monochrome shimmer travelling around the ring: smooth white <-> black
-        // wave, biased bright so the black phase still reads on dark floors.
-        private static Color GetValuableRingMonoColor(float phase, float alpha)
-        {
-            float p = phase - Mathf.Floor(phase);
-            float s = 0.5f + 0.5f * Mathf.Sin((p * 2f - 0.5f) * Mathf.PI);
-            float b = 0.30f + 0.70f * s;
-            return new Color(b, b, b, Mathf.Clamp01(alpha));
-        }
-
-        // The rings draw through the shared WorldVisuals pipeline instead of a
-        // ring-local projection: VisualPrepareFrame builds the view-projection
-        // once per frame and every ring point goes through VisualSegmentW /
-        // VisualDiscFill - the same drawing the rollback's ground rings use.
-
-        private void DrawValuableRingCircle(
-            Vector3 center, float radius, float alpha, float now,
-            float phaseOffset, float halfMeters, int dashPeriod, int dashOn, int dashOffset)
-        {
-            const int segments = 48;
-            float phaseShift = now * 0.14f + phaseOffset;
-
-            Vector3 prev = center + new Vector3(radius, 0f, 0f);
-            Color prevColor = GetValuableRingMonoColor(phaseShift, alpha);
-            for (int s = 1; s <= segments; s++)
-            {
-                float angle = (s / (float)segments) * Mathf.PI * 2f;
-                Vector3 next = center + new Vector3(
-                    Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-                Color nextColor = GetValuableRingMonoColor(
-                    phaseShift + s / (float)segments, alpha);
-
-                if (dashPeriod <= 0 || (s + dashOffset) % dashPeriod < dashOn)
-                    VisualSegmentW(prev, next, halfMeters, 1.0f, 3.0f, prevColor, nextColor);
-
-                prev = next;
-                prevColor = nextColor;
-            }
-        }
-
-        private void DrawValuableRingFill3D(Vector3 baseCenter, float radius, float alpha, float now)
-        {
-            // Only the Pulse variant has a fill: a faint disc that breathes slowly.
-            if (valuableRingStyle != 2 || radius < 0.05f || alpha <= 0.004f)
-                return;
-
-            float pulse = 0.5f + 0.5f * Mathf.Sin(now * 1.8f);
-            Color fillCenter = VisualizerRingBlack;
-            fillCenter.a = alpha * (0.10f + 0.04f * pulse);
-            Color fillRim = VisualizerRingWhite;
-            fillRim.a = alpha * (0.05f + 0.03f * pulse);
-            VisualDiscFill(baseCenter, radius * 0.98f, fillCenter, fillRim);
-        }
-
-        private void DrawValuableRingStroke3D(Vector3 baseCenter, float radius, float alpha, float now)
-        {
-            if (radius < 0.05f || alpha <= 0.004f)
-                return;
-
-            float halfMeters = 0.022f;
-
-            switch (valuableRingStyle)
-            {
-                case 1:
-                    // Orbit: strict outer line + slowly counter-rotating dashed inner line.
-                    DrawValuableRingCircle(
-                        baseCenter, radius, alpha, now, 0f, halfMeters, 0, 0, 0);
-                    int dashOffset = Mathf.FloorToInt(now * 1.5f) & 3;
-                    DrawValuableRingCircle(
-                        baseCenter + new Vector3(0f, 0.012f, 0f), radius * 0.62f,
-                        alpha * 0.85f, now, 0.5f, halfMeters * 0.7f, 4, 2, dashOffset);
-                    break;
-
-                case 2:
-                    // Pulse: dim base line + one bright comet sweeping the circumference.
-                    DrawValuableRingCircle(
-                        baseCenter, radius, alpha * 0.45f, now, 0f, halfMeters, 0, 0, 0);
-                    {
-                        const int segments = 48;
-                        float head = now * 0.22f;
-                        head -= Mathf.Floor(head);
-                        Vector3 prev = baseCenter + new Vector3(radius, 0f, 0f);
-                        for (int s = 1; s <= segments; s++)
-                        {
-                            float frac = s / (float)segments;
-                            float angle = frac * Mathf.PI * 2f;
-                            Vector3 next = baseCenter + new Vector3(
-                                Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-
-                            float d = Mathf.Abs(frac - head);
-                            if (d > 0.5f) d = 1f - d;
-                            float glow = Mathf.Clamp01(1f - d / 0.18f);
-                            float b = 0.35f + 0.65f * glow;
-                            Color c = new Color(b, b, b, alpha * (0.45f + 0.55f * glow));
-                            VisualSegmentW(prev, next, halfMeters, 1.0f, 3.0f, c, c);
-                            prev = next;
-                        }
-                    }
-                    break;
-
-                default:
-                    // Mono: one strict line with the white <-> black shimmer travelling around it.
-                    DrawValuableRingCircle(
-                        baseCenter, radius, alpha, now, 0f, halfMeters, 0, 0, 0);
-                    break;
-            }
-        }
-
-        private void DrawValuableRingOverlay()
-        {
-            if (!EspShouldDraw())
-                return;
-
-            if (!valuableRingEnabled)
-            {
-                // Drop fade state while the feature is off so re-enabling eases
-                // every ring back in instead of snapping to full opacity.
-                if (valuableRingFades.Count > 0)
-                    valuableRingFades.Clear();
-                return;
-            }
-
-            Camera cam = GetEspCamera();
-            if (cam == null || !cam.isActiveAndEnabled)
-                return;
-
-            if (!VisualEnsureLineMaterial())
-                return;
-
-            float now = Time.unscaledTime;
-            float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
-            // Rings draw through the same per-frame pipeline as the other world
-            // visuals (paths, cones, spheres): VisualPrepareFrame builds the
-            // view-projection once and every ring point is projected with it -
-            // the drawing the rollback's ground rings use.
-            if (visualFrameCam != cam || !Mathf.Approximately(visualFrameTime, now))
-                VisualPrepareFrame(cam);
-
-            Vector3 origin = localPlayer != null
-                ? localPlayer.transform.position
-                : cam.transform.position;
-
-            for (int i = 0; i < itemEspTargets.Count; i++)
-            {
-                ItemEspTarget target = itemEspTargets[i];
-                if (target == null || target.Valuable == null ||
-                    target.Root == null || !target.Root.activeInHierarchy)
-                    continue;
-                if (target.Value < valuableRingMinValue)
-                    continue;
-
-                // The ring hangs off the SAME live centre the item label uses
-                // (GetItemLiveCenter) - the ESP's own world point - with no eased
-                // offset, so it is welded to the object exactly like the label.
-                Vector3 liveCenter = GetItemLiveCenter(target, GetItemLabelCache(target));
-                Vector3 baseCenter;
-                float radius;
-                if (!TryGetValuableRingPlacement(target, liveCenter, out baseCenter, out radius))
-                    continue;
-
-                float distance = Vector3.Distance(origin, baseCenter);
-                if (distance > valuableRingMaxDistance || distance < 0.1f)
-                    continue;
-                if (IsInsideVisualizerCart(baseCenter))
-                    continue;
-                if (VisualDepth(baseCenter) < 0.05f)
-                    continue;
-
-                float fadeStart = valuableRingMaxDistance * 0.72f;
-                float distanceFade = 1f - Mathf.Clamp01(
-                    (distance - fadeStart) / Mathf.Max(0.01f, valuableRingMaxDistance - fadeStart));
-
-                // Remember this item for the smooth fade pass below.
-                int key = target.Root.GetInstanceID();
-                ValuableRingFadeState state;
-                if (!valuableRingFades.TryGetValue(key, out state))
-                {
-                    state = new ValuableRingFadeState();
-                    valuableRingFades[key] = state;
-                }
-                state.SeenThisFrame = true;
-                state.Center = baseCenter;
-                state.Radius = radius;
-                state.Alpha = Mathf.Lerp(0.25f, 0.85f, distanceFade);
-                state.Distance = distance;
-            }
-
-            // --- smooth appearance / disappearance -------------------------
-            // Visible rings ease to full opacity (~0.35 s); rings that stopped
-            // being visible ease out at their last position and are dropped.
-            valuableRingFadeKeyScratch.Clear();
-            foreach (KeyValuePair<int, ValuableRingFadeState> pair in valuableRingFades)
-            {
-                ValuableRingFadeState state = pair.Value;
-                if (state.SeenThisFrame)
-                {
-                    state.Fade = Mathf.MoveTowards(state.Fade, 1f, dt * 3.0f);
-                    state.SeenThisFrame = false;
-                }
-                else
-                {
-                    state.Fade = Mathf.MoveTowards(state.Fade, 0f, dt * 3.6f);
-                    if (state.Fade <= 0.0001f)
-                        valuableRingFadeKeyScratch.Add(pair.Key);
-                }
-            }
-            for (int i = 0; i < valuableRingFadeKeyScratch.Count; i++)
-                valuableRingFades.Remove(valuableRingFadeKeyScratch[i]);
-
-            // Fill the draw list deterministically. The dictionary's enumeration
-            // order shifts whenever an entry is added or removed, so taking the
-            // first 24 as-is made a random subset blink around the screen when
-            // more rings were in range than the buffers hold: nearest now wins.
-            valuableRingDrawScratch.Clear();
-            foreach (KeyValuePair<int, ValuableRingFadeState> pair in valuableRingFades)
-                valuableRingDrawScratch.Add(pair);
-            if (valuableRingDrawScratch.Count > valuableRingScratchCenters.Length)
-                valuableRingDrawScratch.Sort(RingFadeDistanceComparison);
-
-            int ringCount = 0;
-            for (int i = 0; i < valuableRingDrawScratch.Count; i++)
-            {
-                if (ringCount >= valuableRingScratchCenters.Length)
-                    break;
-
-                ValuableRingFadeState state = valuableRingDrawScratch[i].Value;
-                if (state.Fade <= 0.004f)
-                    continue;
-
-                // Smoothstep the progress; the radius also grows a little as the
-                // ring fades in so the entrance reads as one motion.
-                float eased = state.Fade * state.Fade * (3f - 2f * state.Fade);
-                valuableRingScratchCenters[ringCount] = state.Center;
-                valuableRingScratchRadii[ringCount] = state.Radius * (0.87f + 0.13f * eased);
-                valuableRingScratchAlphas[ringCount] = state.Alpha * eased;
-                ringCount++;
-            }
-
-            if (ringCount <= 0)
-                return;
-
-            visualLineMaterial.SetPass(0);
-            GL.PushMatrix();
-            GL.LoadPixelMatrix();
-            try
-            {
-                GL.Begin(GL.TRIANGLES);
-                try
-                {
-                    for (int i = 0; i < ringCount; i++)
-                    {
-                        DrawValuableRingFill3D(
-                            valuableRingScratchCenters[i],
-                            valuableRingScratchRadii[i],
-                            valuableRingScratchAlphas[i],
-                            now);
-                    }
-                }
-                finally
-                {
-                    GL.End();
-                }
-
-                GL.Begin(GL.QUADS);
-                try
-                {
-                    for (int i = 0; i < ringCount; i++)
-                    {
-                        DrawValuableRingStroke3D(
-                            valuableRingScratchCenters[i],
-                            valuableRingScratchRadii[i],
-                            valuableRingScratchAlphas[i],
-                            now);
-                    }
-                }
-                finally
-                {
-                    GL.End();
-                }
-            }
-            finally
-            {
-                GL.PopMatrix();
-            }
-        }
-
-        // Nearest first when more rings are in range than the scratch buffers hold.
-        private static int RingFadeDistanceComparison(
-            KeyValuePair<int, ValuableRingFadeState> a,
-            KeyValuePair<int, ValuableRingFadeState> b)
-        {
-            return a.Value.Distance.CompareTo(b.Value.Distance);
-        }
 
         // ============================================================
         // VISUALIZER — SESSION STATS PLAQUE

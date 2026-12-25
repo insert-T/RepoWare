@@ -341,11 +341,17 @@ namespace RepoInsighware
             if (invincible && health != null)
                 health.InvincibleSet(1f);
 
-            if (unlimitedGrabDistance && grabber != null)
-            {
-                grabber.OverrideGrabDistance(999999f);
-                grabber.OverrideMinimumGrabDistance(0f);
-            }
+            // Unlimited Range is implemented purely by the grab patches below
+            // (IW_PhysGrabLogicPatch / IW_PhysGrabRayCheckPatch extend grabRange
+            // and IW_PhysicsRaycastPatch extends every Physics.Raycast), so the
+            // reach is already unlimited. This method must NOT touch
+            // OverrideGrabDistance / OverrideMinimumGrabDistance any more:
+            // overriding the HOLD distance to 999999 parked the hold point far
+            // in front of the camera, so every grabbed (or just touched) item
+            // was pushed forward forever, and a minimum hold distance of 0 let
+            // point-blank items clip into the player and get shoved by the
+            // collision solver. With the overrides gone, reach stays unlimited
+            // while holding and dropping items behave exactly like vanilla.
 
             if (highStrength)
             {
@@ -6065,7 +6071,13 @@ namespace RepoInsighware
         // the eyes; goes through the ESP mask like every other overlay element.
         private static void DrawEspSnapline(Vector2 target, Color color)
         {
-            Vector2 origin = new Vector2(Screen.width * 0.5f, Screen.height + 2f);
+            DrawEspSnapline(new Vector2(Screen.width * 0.5f, Screen.height + 2f), target, color);
+        }
+
+        // Same gradient line between two arbitrary points; the ESP tab preview
+        // starts it at the bottom of its stage instead of the screen edge.
+        private static void DrawEspSnapline(Vector2 origin, Vector2 target, Color color)
+        {
             const int segments = 14;
 
             Rect bbox = Rect.MinMaxRect(
@@ -7297,7 +7309,7 @@ namespace RepoInsighware
                 // or neither category can be shown.
                 if (valuable != null)
                 {
-                    if (!espItemShowValuables && !valuableRingEnabled)
+                    if (!espItemShowValuables)
                         continue;
                 }
                 else
@@ -7311,10 +7323,7 @@ namespace RepoInsighware
 
                 Vector3 basePosition = root.transform.position;
                 float distance = Vector3.Distance(playerPosition, basePosition);
-                float maxTargetDistance = Mathf.Max(
-                    espItemMaxDistance,
-                    valuableRingEnabled ? valuableRingMaxDistance : 0f);
-                if (distance > maxTargetDistance)
+                if (distance > espItemMaxDistance)
                     continue;
 
                 Rigidbody body = rootCache.Body;
@@ -7419,9 +7428,9 @@ namespace RepoInsighware
 
         // ---- Item 3D rings ------------------------------------------------
         // One true-3D blood-red/white ring lying on the ground under every
-        // item of the items list - same WorldVisuals GL pipeline as the
-        // valuable rings: perspective-correct, near-plane clipped, cut
-        // around open menu windows. Runs standalone of the item labels.
+        // item of the items list, drawn through the WorldVisuals GL pipeline:
+        // perspective-correct, near-plane clipped, cut around open menu
+        // windows. Runs standalone of the item labels.
         private void DrawItemEspRingOverlay()
         {
             if (!EspShouldDraw())
@@ -9133,6 +9142,60 @@ namespace RepoInsighware
             return value is bool b && b;
         }
 
+        // Field OR property, walked up the hierarchy; null when missing. For
+        // game members that may be implemented either way (e.g. the player's
+        // "tumble" object).
+        internal static object GetMemberValue(object instance, Type type, string memberName)
+        {
+            if (instance == null)
+                return null;
+
+            MemberInfo member = InsightwareReflectionCache.MemberDeclaredWalk(type, memberName);
+            if (member == null)
+                return null;
+
+            try
+            {
+                FieldInfo field = member as FieldInfo;
+                if (field != null)
+                    return field.GetValue(instance);
+
+                return ((PropertyInfo)member).GetValue(instance, null);
+            }
+            catch { return null; }
+        }
+
+        internal static bool GetBoolMember(object instance, Type type, string memberName)
+        {
+            object value = GetMemberValue(instance, type, memberName);
+            return value is bool b && b;
+        }
+
+        internal static void SetMemberValue(object instance, Type type, string memberName, object value)
+        {
+            if (instance == null)
+                return;
+
+            MemberInfo member = InsightwareReflectionCache.MemberDeclaredWalk(type, memberName);
+            if (member == null)
+                return;
+
+            try
+            {
+                FieldInfo field = member as FieldInfo;
+                if (field != null)
+                {
+                    field.SetValue(instance, value);
+                    return;
+                }
+
+                PropertyInfo property = member as PropertyInfo;
+                if (property != null && property.CanWrite)
+                    property.SetValue(instance, value, null);
+            }
+            catch { }
+        }
+
         internal static int GetIntField(object instance, Type type, string fieldName)
         {
             object value = GetField(instance, type, fieldName);
@@ -10219,16 +10282,55 @@ namespace RepoInsighware
         }
     }
 
+    // "Works While Crawling" - keeps the local player's flashlight on through
+    // crouching, crawling, sliding and falling. Built directly against the
+    // game's FlashlightController source (0.5.4):
+    //
+    //   * Update computes: active = !(isDisabled || isCrouching || isTumbling)
+    //     from the PlayerAvatar state flags, and the state machine
+    //     (Hidden -> Intro -> LightOn -> Idle -> LightOff -> Outro) switches the
+    //     spotlight off whenever active is false. isSliding additionally
+    //     fast-forwards the off animation.
+    //   * So during the local flashlight's Update exactly those flags are
+    //     cleared and restored right after: the game itself computes
+    //     active = true and its own state machine keeps the light on - or
+    //     brings it back through the normal Intro/LightOn path when it was
+    //     already off (e.g. the player crouched before enabling the toggle, or
+    //     a fall set isTumbling). No forcing of spotlight.enabled - that would
+    //     fight the state machine, whose LightOff() writes enabled = false
+    //     every frame (the reason earlier patch versions flickered).
+    //   * The avatar comes from the flashlight's own public PlayerAvatar field.
+    //     The transform hierarchy cannot be used: Start() reparents the
+    //     flashlight to FollowTransformLocal, so GetComponentsInParent found no
+    //     owner and the old patch silently did nothing.
+    //   * Covered: the local real flashlight AND its mirror-reflection copy
+    //     (both belong to the local avatar, isLocal == true). Untouched on
+    //     purpose: isDisabled (death/spectate - the light must go out) and
+    //     hideFlashlight / lobby / shop / menu gating in Update - all of that
+    //     keeps vanilla behaviour. Manually hiding the flashlight therefore
+    //     still works.
     [HarmonyPatch]
     internal static class IW_FlashlightCrawlPatch
     {
         private struct State
         {
             public bool Active;
+            public PlayerAvatar Avatar;
             public bool OriginalCrouch;
+            public bool OriginalCrawl;
+            public bool OriginalTumble;
+            public bool OriginalSlide;
         }
 
-        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(FlashlightController), "Update", 0);
+        static MethodBase TargetMethod() =>
+            InsightwarePatchUtil.FindMethod(typeof(FlashlightController), "Update", 0);
+
+        static bool Prepare()
+        {
+            // Skipped (never crashes the other patches) if a game update
+            // renames the method.
+            return TargetMethod() != null;
+        }
 
         static void Prefix(FlashlightController __instance, out State __state)
         {
@@ -10237,25 +10339,42 @@ namespace RepoInsighware
             if (controller == null || !controller.FlashlightCrawlEnabled || __instance == null)
                 return;
 
-            PlayerAvatar[] avatars = __instance.GetComponentsInParent<PlayerAvatar>(true);
-            PlayerAvatar owner = avatars != null && avatars.Length > 0 ? avatars[0] : null;
-            if (owner == null || !controller.IsLocalPlayer(owner))
+            // The flashlight's own avatar reference (public field). Falls back
+            // to the avatar's own isLocal flag, so both the real flashlight and
+            // its mirror copy are covered while other players' flashlights are
+            // never touched.
+            PlayerAvatar avatar = __instance.PlayerAvatar;
+            if (avatar == null)
+                return;
+            if (!controller.IsLocalPlayer(avatar) &&
+                !InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isLocal"))
                 return;
 
             __state.Active = true;
-            __state.OriginalCrouch = InsightwarePatchUtil.GetBoolField(owner, typeof(PlayerAvatar), "isCrouching");
-            InsightwarePatchUtil.SetField(owner, typeof(PlayerAvatar), "isCrouching", false);
+            __state.Avatar = avatar;
+
+            // Member access goes through reflection that accepts fields AND
+            // properties, whatever visibility the game assembly gave them.
+            __state.OriginalCrouch = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isCrouching");
+            __state.OriginalCrawl = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isCrawling");
+            __state.OriginalTumble = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isTumbling");
+            __state.OriginalSlide = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isSliding");
+
+            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrouching", false);
+            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrawling", false);
+            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isTumbling", false);
+            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isSliding", false);
         }
 
         static void Postfix(FlashlightController __instance, State __state)
         {
-            if (!__state.Active || __instance == null)
+            if (!__state.Active || __state.Avatar == null)
                 return;
 
-            PlayerAvatar[] avatars = __instance.GetComponentsInParent<PlayerAvatar>(true);
-            PlayerAvatar owner = avatars != null && avatars.Length > 0 ? avatars[0] : null;
-            if (owner != null)
-                InsightwarePatchUtil.SetField(owner, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
         }
     }
 

@@ -268,11 +268,13 @@ namespace RepoInsighware
         // ============================================================
 
         // Vertical rhythm of the settings card. It is computed for the tallest target
-        // (Items), so shared rows keep their position when the target changes.
+        // (Items: three master-height rows, seven control rows, eleven gaps), so
+        // shared rows keep their position when the target changes and the page still
+        // fits the menu's minimum size without scrolling.
         private static float EspRowGap(float innerHeight)
         {
-            const float rows = EspMasterRowHeight * 3f + EspRowHeight * 6f;
-            const float gapCount = 10f;
+            const float rows = EspMasterRowHeight * 3f + EspRowHeight * 7f;
+            const float gapCount = 11f;
             return Mathf.Clamp((innerHeight - rows) / gapCount, 6f, 12f);
         }
 
@@ -349,13 +351,14 @@ namespace RepoInsighware
             float maxLabels = espItemMaxLabels;
             DrawEspSlider(inner, ref y, gap, "Max labels", "item.max", ref maxLabels, 10f, 80f, 1f, "0");
             espItemMaxLabels = Mathf.RoundToInt(maxLabels);
-            espUiAlpha = restore;
 
-            // Ground rings are a standalone 3D feature of the items tab and
-            // stay available even when the item labels themselves are off.
+            // The 3D ground ring belongs to the item-labels master like every other
+            // chip of this tab: it is dimmed while "Labels" is off and only shows
+            // up (in the preview and in the world) when the master switch is on.
             x = BeginEspChipRow(inner, ref y, gap, "Ground");
             DrawEspChip(ref x, y, "3D Ring", "Item 3D Ring", ref espItemRing);
             y += EspRowHeight;
+            espUiAlpha = restore;
 
             // Valuable chams are restricted to ValuableDirector's valuableList, rather
             // than every physics-tagged prop.
@@ -819,8 +822,8 @@ namespace RepoInsighware
 
                 switch (espTarget)
                 {
-                    case EspTargetMonsters: DrawEspMonsterPreview(map); break;
-                    case EspTargetPlayers: DrawEspPlayerPreview(map); break;
+                    case EspTargetMonsters: DrawEspMonsterPreview(map, stage); break;
+                    case EspTargetPlayers: DrawEspPlayerPreview(map, stage); break;
                     case EspTargetItems: DrawEspItemPreview(map, stage.width); break;
                     default: DrawEspWorldPreview(map, stage); break;
                 }
@@ -840,8 +843,21 @@ namespace RepoInsighware
             return Anim.ValueProgress(new Rect(0f, 0f, 1f, 1f), key, visible, KindEspPreview, 0.09f);
         }
 
-        private void DrawEspMonsterPreview(EspStageTransform map)
+        private void DrawEspMonsterPreview(EspStageTransform map, Rect stage)
         {
+            // Snapline first, so the figure, box and labels sit on top of it.
+            // Like every other monster feature it only appears while the
+            // "Labels" master switch is on - exactly as in game.
+            float lineFade = EspPreviewFade("monster.lines", espMonsters && espMonsterSnaplines);
+            if (lineFade > 0.002f)
+            {
+                DrawEspSnapline(
+                    new Vector2(stage.width * 0.5f, stage.height + 2f),
+                    map.Point(160f, 214f),
+                    ApplyEspDistanceFade(
+                        new Color(0.82f, 0.65f, 0.62f, lineFade), EspPreviewFarDistance));
+            }
+
             DrawEspFigure(
                 map, EspPreviewArt.Monster,
                 EspPreviewFade("monster.chams", monsterChams),
@@ -859,14 +875,17 @@ namespace RepoInsighware
             Color previewBoxColor = ApplyEspDistanceFade(
                 new Color(0.72f, 0.80f, 0.75f, 0.85f), EspPreviewFarDistance);
 
-            float boxFade = EspPreviewFade("monster.box", espMonsterBox);
+            // Box, ring and health are parts of the monster overlay in game, so
+            // they follow the "Labels" master here as well: flipping the chip
+            // while the master is off changes nothing on the stage.
+            float boxFade = EspPreviewFade("monster.box", espMonsters && espMonsterBox);
             if (boxFade > 0.002f)
             {
                 GUI.color = EspTint(new Color(1f, 1f, 1f, boxFade));
                 DrawEspScreenBox(figureRect, previewBoxColor, previewBoxColor);
             }
 
-            float ringFade = EspPreviewFade("monster.ring", espMonsterRing);
+            float ringFade = EspPreviewFade("monster.ring", espMonsters && espMonsterRing);
             if (ringFade > 0.002f)
             {
                 // Same shimmering blood-red/white tube as in game (with the
@@ -898,7 +917,7 @@ namespace RepoInsighware
                     ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
             }
 
-            float healthFade = EspPreviewFade("monster.health", espMonsterHealth);
+            float healthFade = EspPreviewFade("monster.health", espMonsters && espMonsterHealth);
             if (healthFade > 0.002f)
             {
                 Rect track = new Rect(figureRect.xMax + 5f, figureRect.y, 3.5f, figureRect.height);
@@ -956,8 +975,21 @@ namespace RepoInsighware
             }
         }
 
-        private void DrawEspPlayerPreview(EspStageTransform map)
+        private void DrawEspPlayerPreview(EspStageTransform map, Rect stage)
         {
+            // Snapline first, drawn from the bottom of the stage to the head -
+            // the same line as in game and, like every other player feature,
+            // only while the "Labels" master switch is on.
+            float lineFade = EspPreviewFade("player.lines", espPlayers && espPlayerSnaplines);
+            if (lineFade > 0.002f)
+            {
+                DrawEspSnapline(
+                    new Vector2(stage.width * 0.5f, stage.height + 2f),
+                    map.Point(160f, 139f),
+                    ApplyEspDistanceFade(
+                        new Color(0.58f, 0.76f, 0.88f, lineFade), EspPreviewFarDistance));
+            }
+
             DrawEspFigure(
                 map, EspPreviewArt.Player,
                 EspPreviewFade("player.chams", playerChams),
@@ -1007,8 +1039,10 @@ namespace RepoInsighware
                 itemChamsOpacity, itemChamsHiddenColor, itemChamsVisibleColor);
 
             // 3D ring sample under the valuable: in game every item can wear
-            // one of these (true world-space rings on the ground plane).
-            float itemRingFade = EspPreviewFade("item.ring", espItemRing);
+            // one of these (true world-space rings on the ground plane). The
+            // ring is part of the item-labels master, so it only shows while
+            // that master switch is on - same as the labels above.
+            float itemRingFade = EspPreviewFade("item.ring", espItems && espItemRing);
             if (itemRingFade > 0.002f)
             {
                 Rect valuableBounds = EspPreviewArt.FigureBounds(EspPreviewArt.Valuable);

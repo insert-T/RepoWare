@@ -7,10 +7,10 @@ using Insightware.Styles;
 
 namespace RepoInsighware
 {
-    // SHOP KEYCARD: spawn backend for the secret shop door keycard. The
-    // Overview card and the ESP row both expose a spawn button; every other
-    // keycard function (teleports to crosshair/door, visibility, destroy,
-    // door spawn/unlock, auto-deliver) was removed on request.
+    // SHOP KEYCARD: spawn backend for the secret shop door keycard, used by the
+    // ESP tab's World row ("To me" / "Spawn"). The Overview card was removed
+    // on request; every other keycard function (teleports to crosshair/door,
+    // visibility, destroy, door spawn/unlock, auto-deliver) was removed earlier.
     //
     // A Harmony prefix on ShopKeycard.Start makes spawning reliable:
     //   - the game's LateStart would destroy the card when no shop door
@@ -276,19 +276,6 @@ namespace RepoInsighware
         private void ShopKeycardTick()
         {
             TickForceSpawn();
-        }
-
-        // ------------------------------------------------------------
-        // Overview card: spawn only (everything else was removed).
-        // ------------------------------------------------------------
-        private void DrawShopKeycardCard(Rect card)
-        {
-            DrawCard(card, "SHOP KEYCARD");
-
-            if (DrawActionButton(
-                    new Rect(card.x + 12f, card.y + 42f, card.width - 24f, 28f),
-                    "Spawn Card", UIThemeStyleRender.Accent))
-                ForceSpawnKeycard();
         }
     }
 }
