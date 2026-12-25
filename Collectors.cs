@@ -221,9 +221,9 @@ namespace RepoInsighware
             float y = Mathf.Round(rect.center.y - 42f);
             GUI.color = EspTint(UIThemeStyleRender.TextMuted);
             NavIcons.Draw(new Rect(Mathf.Round(rect.center.x - 15f), y, 30f, 30f), NavIcons.Collectors);
-            GUI.Label(new Rect(rect.x, y + 60f, rect.width, 18f), "They appear once a level is loaded.", espChipStyle);
+            GUI.Label(new Rect(rect.x, y + 60f, rect.width, 18f), Loc.T("They appear once a level is loaded."), espChipStyle);
             GUI.color = EspTint(UIThemeStyleRender.TextHeader);
-            GUI.Label(new Rect(rect.x, y + 40f, rect.width, 18f), "No collection points found", espChipStyle);
+            GUI.Label(new Rect(rect.x, y + 40f, rect.width, 18f), Loc.T("No collection points found"), espChipStyle);
         }
 
         // ------------------------------------------------------------
@@ -434,7 +434,7 @@ namespace RepoInsighware
                 if (captionWidth + placedWidth + 5f + goalWidth <= rect.width)
                 {
                     GUI.color = muted;
-                    GUI.Label(new Rect(x, rect.y, captionWidth, rect.height), caption, espTextStyle);
+                    GUI.Label(new Rect(x, rect.y, captionWidth, rect.height), Loc.T(caption), espTextStyle);
                     x += captionWidth;
                 }
 
@@ -507,7 +507,7 @@ namespace RepoInsighware
             GUI.color = EspTint(hovered >= 0 ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted);
             GUI.Label(
                 new Rect(strip.x, strip.y - 14f, strip.width, 15f),
-                hovered >= 0 ? collectorStateHints[hovered] : (host ? "Set state" : "State"),
+                hovered >= 0 ? collectorStateHints[hovered] : (host ? Loc.T("Set state") : Loc.T("State")),
                 espSmallStyle);
 
             bool inFlow = current >= 0 && current < CollectorFlowStates;
@@ -587,7 +587,7 @@ namespace RepoInsighware
             DrawRoundedSurface(tip, popupBackground);
             Color text = UIThemeStyleRender.TextHeader;
             GUI.color = EspTint(new Color(text.r, text.g, text.b, collectorTipAlpha));
-            GUI.Label(tip, collectorTip, espChipStyle);
+            GUI.Label(tip, Loc.T(collectorTip), espChipStyle);
         }
 
         // ------------------------------------------------------------
@@ -645,7 +645,7 @@ namespace RepoInsighware
             if (Event.current.type == EventType.Repaint)
             {
                 GUI.color = EspTint(UIThemeStyleRender.TextHeader);
-                GUI.Label(new Rect(inner.x, y, inner.width, 20f), text, espTitleStyle);
+                GUI.Label(new Rect(inner.x, y, inner.width, 20f), Loc.T(text), espTitleStyle);
             }
 
             y += 26f;
@@ -721,7 +721,7 @@ namespace RepoInsighware
                 GUI.color = EspTint(new Color(1f, 1f, 1f, 0.45f));
                 DrawRoundedSurface(rect, buttonBackground);
                 GUI.color = EspTint(new Color(text.r, text.g, text.b, 0.38f));
-                GUI.Label(rect, label, collectorButtonStyle);
+                GUI.Label(rect, Loc.T(label), collectorButtonStyle);
                 return false;
             }
 

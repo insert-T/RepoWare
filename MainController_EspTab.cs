@@ -403,9 +403,9 @@ namespace RepoInsighware
             if (Event.current.type == EventType.Repaint)
             {
                 GUI.color = EspTint(UIThemeStyleRender.TextHeader);
-                GUI.Label(new Rect(inner.x, inner.y, inner.width, 20f), "World markers", espTitleStyle);
+                GUI.Label(new Rect(inner.x, inner.y, inner.width, 20f), Loc.T("World markers"), espTitleStyle);
                 GUI.color = EspTint(UIThemeStyleRender.TextMuted);
-                GUI.Label(new Rect(inner.x, inner.y + 20f, inner.width, 18f), "Icons shown through walls.", espSmallStyle);
+                GUI.Label(new Rect(inner.x, inner.y + 20f, inner.width, 18f), Loc.T("Icons shown through walls."), espSmallStyle);
             }
 
             const float listTop = 46f;
@@ -601,7 +601,7 @@ namespace RepoInsighware
                     UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, Mathf.Max(on, hovered)));
             GUI.Label(
                 new Rect(row.x, row.y, row.width - 44f, row.height),
-                label, master ? espTitleStyle : espTextStyle);
+                Loc.T(label), master ? espTitleStyle : espTextStyle);
 
             DrawEspSwitchTrack(row.xMax - 34f, row.center.y, on);
         }
@@ -637,7 +637,7 @@ namespace RepoInsighware
             if (Event.current.type == EventType.Repaint)
             {
                 GUI.color = EspTint(UIThemeStyleRender.TextMuted);
-                GUI.Label(new Rect(inner.x, y, EspLabelColumn, EspRowHeight), caption, espTextStyle);
+                GUI.Label(new Rect(inner.x, y, EspLabelColumn, EspRowHeight), Loc.T(caption), espTextStyle);
             }
 
             return inner.x + EspLabelColumn;
@@ -645,7 +645,7 @@ namespace RepoInsighware
 
         private void DrawEspChip(ref float x, float y, string label, string statusName, ref bool value)
         {
-            Rect rect = new Rect(x, y, EspTextWidth(label) + 22f, EspRowHeight);
+            Rect rect = new Rect(x, y, EspTextWidth(Loc.T(label)) + 22f, EspRowHeight);
             x = rect.xMax + 6f;
 
             bool hover = HandleEspSwitchInput(rect, statusName, ref value);
@@ -664,7 +664,7 @@ namespace RepoInsighware
 
             GUI.color = EspTint(Color.Lerp(
                 UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, Mathf.Max(on, hovered)));
-            GUI.Label(rect, label, espChipStyle);
+            GUI.Label(rect, Loc.T(label), espChipStyle);
         }
 
         // Caption, track with a filled part and the current value. Pressing anywhere on
@@ -739,7 +739,7 @@ namespace RepoInsighware
 
             GUI.color = EspTint(Color.Lerp(
                 UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, active * 0.7f));
-            GUI.Label(new Rect(row.x, row.y, EspLabelColumn, row.height), label, espTextStyle);
+            GUI.Label(new Rect(row.x, row.y, EspLabelColumn, row.height), Loc.T(label), espTextStyle);
 
             // Leave a small ring of the card around the thumb, so the track never shows
             // through it when the row is dimmed.
@@ -1110,7 +1110,7 @@ namespace RepoInsighware
                 DrawEspFill(plate, new Color(0f, 0f, 0f, 0.42f * empty));
                 Color text = UIThemeStyleRender.TextMuted;
                 GUI.color = EspTint(new Color(text.r, text.g, text.b, empty));
-                GUI.Label(plate, hint, espChipStyle);
+                GUI.Label(plate, Loc.T(hint), espChipStyle);
             }
         }
 

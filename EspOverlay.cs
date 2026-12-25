@@ -77,7 +77,18 @@ namespace RepoInsighware
 
         private static Vector2 EspViewportToScreen(Vector3 viewport)
         {
-            return new Vector2(viewport.x * Screen.width, (1f - viewport.y) * Screen.height);
+            // The game does not draw the world fullscreen: it shows its rendered
+            // picture inside the "Render Texture Main" UI rect, letterboxed and
+            // scaled by its own camera look (see GetVisualDisplayRect). Mapping
+            // the viewport onto the full screen therefore slides every label and
+            // box against the real image. Map into that display rect instead.
+            // The rect is in GL screen pixels (bottom-left origin); IMGUI works
+            // with a top-left origin, so y is flipped here. When the rect is the
+            // full screen this is identical to the old formula.
+            Rect display = GetVisualDisplayRect();
+            return new Vector2(
+                display.x + viewport.x * display.width,
+                Screen.height - (display.y + viewport.y * display.height));
         }
 
         // Frame-rate independent approach of a value to its target; rate is in 1/s.
@@ -159,22 +170,17 @@ namespace RepoInsighware
         private Rect GetAnimatedMenuRect(out float alpha)
         {
             float progress = Mathf.Clamp01(menuTargetVisible ? Anim.MenuProgress : menuCloseProgress);
-            float ease = Anim.EaseOutCubic(progress);
 
-            // Entrance gets a whisper of overshoot so the window settles into place instead of
-            // decelerating flat; alpha stays on the cubic. Closing fades quickly in place.
-            float openEase = menuTargetVisible && progress < 1f
-                ? Anim.EaseOutBack(progress, 1.25f)
-                : ease;
+            // Glass Rise: the window settles upward from slightly below with a
+            // long quint ease and no overshoot - like a pane of glass being set
+            // down. Closing keeps the quick fade in place.
+            float rise = Anim.EaseOutQuint(progress);
 
             Rect rect = mainWindowRect;
             if (menuTargetVisible)
-            {
-                rect.x += Mathf.Lerp(-10f, 0f, openEase);
-                rect.y += Mathf.Lerp(16f, 0f, openEase);
-            }
+                rect.y += Mathf.Lerp(22f, 0f, rise);
 
-            alpha = menuTargetVisible ? ease : progress;
+            alpha = menuTargetVisible ? rise : progress;
             return rect;
         }
 
@@ -297,7 +303,8 @@ namespace RepoInsighware
         }
 
         // ------------------------------------------------------------
-        // GL primitives (pixel matrix, origin at the bottom left)
+        // GL primitives (GUI pixel space: origin at the top left, y down -
+        // the same space the IMGUI labels and the world-visual GL lines use)
         // ------------------------------------------------------------
 
         private const int MaxVertices = 16;
@@ -355,8 +362,8 @@ namespace RepoInsighware
                 Rect hole = holes[index];
                 x0 = hole.xMin;
                 x1 = hole.xMax;
-                y0 = Screen.height - hole.yMax;
-                y1 = Screen.height - hole.yMin;
+                y0 = hole.yMin;
+                y1 = hole.yMax;
                 if (maxX > x0 && minX < x1 && maxY > y0 && minY < y1)
                     break;
             }

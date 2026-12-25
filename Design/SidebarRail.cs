@@ -56,6 +56,7 @@ namespace RepoInsighware
         private Texture2D schemeDotTexture;
 
         private GUIStyle railLabelStyle;
+        private GUIStyle railChipCenteredStyle;
         private GUIStyle railCategoryStyle;
         private GUIStyle railHintStyle;
         private GUIStyle railTipStyle;
@@ -422,7 +423,7 @@ namespace RepoInsighware
                 GUI.color = new Color(muted.r, muted.g, muted.b, 0.85f * a * labelAlpha);
                 GUI.Label(
                     new Rect(rect.x + 12f, rect.y, textWidth + 4f, rect.height),
-                    category,
+                    Loc.T(category),
                     railCategoryStyle);
 
                 float lineX = rect.x + 12f + textWidth + 10f;
@@ -514,7 +515,7 @@ namespace RepoInsighware
                 GUI.color = new Color(tint.r, tint.g, tint.b, a * labelAlpha);
                 GUI.Label(
                     new Rect(rect.x + RailLabelX, rect.y, Mathf.Max(0f, rect.width - RailLabelX - 6f), rect.height),
-                    label,
+                    Loc.T(label),
                     railLabelStyle);
             }
 
@@ -574,7 +575,7 @@ namespace RepoInsighware
                 GUI.color = new Color(tint.r, tint.g, tint.b, a * labelAlpha);
                 GUI.Label(
                     new Rect(rect.x + RailLabelX, rect.y, 70f, rect.height),
-                    "Collapse",
+                    Loc.T("Collapse"),
                     railLabelStyle);
 
                 Color muted = UIThemeStyleRender.TextMuted;
@@ -604,7 +605,8 @@ namespace RepoInsighware
             if (panelBackground == null || railTipStyle == null)
                 return;
 
-            float textWidth = railTipStyle.CalcSize(new GUIContent(railTipText)).x;
+            string tipText = Loc.T(railTipText);
+            float textWidth = railTipStyle.CalcSize(new GUIContent(tipText)).x;
             Rect tip = new Rect(
                 railTipRect.xMax + 8f,
                 railTipRect.y + (railTipRect.height - 24f) * 0.5f,
@@ -621,7 +623,7 @@ namespace RepoInsighware
 
             Color header = UIThemeStyleRender.TextHeader;
             GUI.color = new Color(header.r, header.g, header.b, railUiAlpha);
-            GUI.Label(tip, railTipText, railTipStyle);
+            GUI.Label(tip, tipText, railTipStyle);
 
             GUI.color = previous;
         }
@@ -637,7 +639,7 @@ namespace RepoInsighware
 
             Event e = Event.current;
 
-            GUI.Label(new Rect(row.x, row.y, 112f, row.height), "Color scheme", bodyStyle);
+            GUI.Label(new Rect(row.x, row.y, 112f, row.height), Loc.T("Color scheme"), bodyStyle);
 
             float chipsX = row.x + 108f;
             float gap = 6f;
@@ -702,6 +704,87 @@ namespace RepoInsighware
                     railLabelStyle);
 
                 GUI.color = previous; //
+            }
+        }
+
+        // One row: label on the left, two language chips on the right - the
+        // same quiet look as the colour scheme picker right above it. The
+        // names of the languages are always written in their own language.
+        private void DrawLanguagePicker(Rect row)
+        {
+            EnsureRailResources();
+
+            Event e = Event.current;
+
+            GUI.Label(new Rect(row.x, row.y, 112f, row.height), Loc.T("Language"), bodyStyle);
+
+            float chipsX = row.x + 108f;
+            float gap = 6f;
+            float chipW = Mathf.Min(110f, (row.xMax - chipsX - gap) * 0.5f);
+
+            for (int i = 0; i < 2; i++)
+            {
+                Rect chip = new Rect(chipsX + i * (chipW + gap), row.y, chipW, row.height);
+                bool selected = (int)Loc.Language == i;
+                bool hover = e != null && chip.Contains(e.mousePosition);
+                string name = i == 0 ? "English" : "Русский";
+
+                if (e != null && e.type == EventType.MouseDown && hover && e.button == 0)
+                {
+                    e.Use();
+                    if (Loc.SetLanguage((MenuLanguage)i))
+                        MarkUiCfgDirty();
+                }
+
+                if (e == null || e.type != EventType.Repaint)
+                    continue;
+
+                float hoverEase = Anim.EaseOutCubic(
+                    Anim.HoverProgress(chip, name, hover, Anim.KindSchemeSelect + 200));
+                float sel = Anim.EaseOutCubic(
+                    Anim.ValueProgress(chip, name, selected, Anim.KindSchemeSelect + 300, 0.14f));
+
+                Color previous = GUI.color;
+
+                GUI.color = Color.white;
+                DrawRoundedSurface(chip, buttonBackground);
+
+                if (hoverEase > 0.003f)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hoverEase * 0.8f);
+                    DrawRoundedSurface(chip, buttonHoverBackground);
+                }
+
+                Color accent = UIThemeStyleRender.Accent;
+                float ringAlpha = Mathf.Max(0.10f * hoverEase, 0.80f * sel);
+                if (ringAlpha > 0.003f)
+                {
+                    GUI.color = new Color(accent.r, accent.g, accent.b, ringAlpha);
+                    DrawRoundedSurface(chip, surfaceRingControl);
+                }
+
+                Color text = Color.Lerp(
+                    UIThemeStyleRender.TextMuted,
+                    UIThemeStyleRender.TextHeader,
+                    Mathf.Max(hoverEase, sel));
+                GUI.color = new Color(text.r, text.g, text.b, 1f);
+
+                // The language names sit centred in their chips (the scheme
+                // chips keep their left-aligned text next to the colour dot).
+                if (railChipCenteredStyle == null)
+                {
+                    railChipCenteredStyle = new GUIStyle(railLabelStyle)
+                    {
+                        alignment = TextAnchor.MiddleCenter
+                    };
+                }
+
+                GUI.Label(
+                    new Rect(chip.x, chip.y, chip.width, chip.height),
+                    name,
+                    railChipCenteredStyle);
+
+                GUI.color = previous;
             }
         }
     }

@@ -349,7 +349,7 @@ namespace RepoInsighware
             Color label = Color.Lerp(UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader,
                 Mathf.Max(hoverEase, select));
             GUI.color = new Color(label.r, label.g, label.b, 1f);
-            GUI.Label(new Rect(rect.x + 25f, rect.y, rect.width - 29f, rect.height), "On start", configInfoStyle);
+            GUI.Label(new Rect(rect.x + 25f, rect.y, rect.width - 29f, rect.height), Loc.T("On start"), configInfoStyle);
 
             GUI.color = previous;
             return false;
@@ -423,7 +423,7 @@ namespace RepoInsighware
 
             Color previous = GUI.color;
             GUI.color = new Color(color.r, color.g, color.b, alpha);
-            GUI.Label(rect, text, style);
+            GUI.Label(rect, Loc.T(text), style);
             GUI.color = previous;
         }
     }

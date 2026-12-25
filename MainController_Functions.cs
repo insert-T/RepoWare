@@ -1,4 +1,4 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using Insightware;
 using Photon.Pun;
 using RepoInsighware.Design;
@@ -67,6 +67,9 @@ namespace RepoInsighware
         private static int camBasisFrame = -1;
         private static Vector3 camBasisPos, camBasisFwd, camBasisRight, camBasisUp;
         private static float camBasisTanH, camBasisTanV, camBasisNormH, camBasisNormV;
+        // The camera's REAL projection matrix, the same one the GL world visuals
+        // project with. Labels and lines must never disagree.
+        private static Matrix4x4 camProj = Matrix4x4.identity;
 
         private static void EnsureCameraBasis(Camera cam)
         {
@@ -83,6 +86,7 @@ namespace RepoInsighware
             camBasisFwd = rotation * Vector3.forward;
             camBasisRight = rotation * Vector3.right;
             camBasisUp = rotation * Vector3.up;
+            camProj = cam.projectionMatrix;
 
             float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             float tanH = tanV * cam.aspect;
@@ -103,18 +107,36 @@ namespace RepoInsighware
 
         // Managed equivalent of Camera.WorldToViewportPoint (perspective camera):
         // z <= 0 means behind the camera.
+        //
+        // Built from the camera's ACTUAL projectionMatrix - the very same matrix
+        // the GL world visuals use (VisualRefreshProjection) - instead of being
+        // rebuilt from fieldOfView * aspect. R.E.P.O. renders the world into a
+        // render texture and may hand the camera a custom projection matrix
+        // (its own aspect handling, lens offsets, per-frame jitter); the old
+        // FOV-based rebuild silently assumed a plain centred frustum and drifted
+        // against the real picture whenever that assumption did not hold. For a
+        // standard perspective camera this computes exactly the same numbers as
+        // before, plus it now reproduces a custom matrix exactly, so every label
+        // and every world line agree with each other AND with the rendered image.
         private static Vector3 EspWorldToViewport(Camera cam, Vector3 w)
         {
             EnsureCameraBasis(cam);
 
             Vector3 d = w - camBasisPos;
-            float z = Vector3.Dot(d, camBasisFwd);
-            if (z <= 0.0001f)
+            float zv = Vector3.Dot(d, camBasisFwd);
+            if (zv <= 0.0001f)
                 return new Vector3(0f, 0f, -1f);
 
-            float x = Vector3.Dot(d, camBasisRight) / (z * camBasisTanH);
-            float y = Vector3.Dot(d, camBasisUp) / (z * camBasisTanV);
-            return new Vector3(x * 0.5f + 0.5f, y * 0.5f + 0.5f, z);
+            // Unity camera space looks down -Z: the point is (xv, yv, -zv).
+            float xv = Vector3.Dot(d, camBasisRight);
+            float yv = Vector3.Dot(d, camBasisUp);
+            float cx = camProj.m00 * xv + camProj.m01 * yv - camProj.m02 * zv + camProj.m03;
+            float cy = camProj.m10 * xv + camProj.m11 * yv - camProj.m12 * zv + camProj.m13;
+            float cw = camProj.m30 * xv + camProj.m31 * yv - camProj.m32 * zv + camProj.m33;
+            if (cw <= 0.0001f)
+                return new Vector3(0f, 0f, -1f);
+
+            return new Vector3((cx / cw) * 0.5f + 0.5f, (cy / cw) * 0.5f + 0.5f, zv);
         }
 
         // IMGUI calls OnGUI for Layout, input and Repaint events. The overlays only
@@ -393,7 +415,8 @@ namespace RepoInsighware
             }
 
             ApplyCameraFeatures();
-            ApplyFlashlightSettings();
+            // ApplyFlashlightSettings() runs from LateUpdate, after the game's own
+            // FlashlightController.Update has written its intensity for this frame.
         }
 
         private void RestoreContinuousFeatures()
@@ -2397,129 +2420,97 @@ namespace RepoInsighware
         // FLASHLIGHT
         // ============================================================
 
+        // The game rewrites spotlight.intensity in its own Update every frame and
+        // never touches spotAngle or innerSpotAngle. That asymmetry is the
+        // whole design:
+        //
+        //   INTENSITY - while the switch is on we multiply the value the game
+        //     itself wrote this very frame (its Update ran before LateUpdate,
+        //     so spotlight.intensity IS the game's live value). When the switch
+        //     goes off we write NOTHING: the game's next Update puts its own
+        //     value back by itself. (The old code overwrote the game's value
+        //     with a stale captured one every single frame, which froze the
+        //     flashlight and made "off" change nothing at all.)
+        //
+        //   ANGLE - the game never writes it, so we remember the game's own value
+        //     immediately before our very first write and hand it back exactly
+        //     once when the switch is turned off. Nothing else ever touches it,
+        //     so the remembered value cannot go stale.
+        //
+        // Runs in LateUpdate, after every game Update, so the values written
+        // here are exactly the ones the frame is rendered with. Sliders apply
+        // instantly - what you drag is what the light gets the next frame.
         private void ApplyFlashlightSettings()
         {
-            bool any = flashlightIntensityEnabled || flashlightAngleEnabled;
-            flashlightRefreshTimer -= Time.unscaledDeltaTime;
+            List<FlashlightController> found = sceneFlashlights.Get();
 
-            if (!any)
+            for (int i = 0; i < found.Count; i++)
             {
-                if (flashlightStates.Count > 0)
-                    RestoreFlashlightStates();
-                return;
-            }
-
-            if (flashlightRefreshTimer <= 0f)
-            {
-                flashlightRefreshTimer = 0.75f;
-                flashlightControllers.Clear();
-                List<FlashlightController> found = sceneFlashlights.Get();
-                for (int i = 0; i < found.Count; i++)
-                {
-                    FlashlightController controller = found[i];
-                    if (controller == null || controller.spotlight == null ||
-                        !controller.gameObject.activeInHierarchy)
-                        continue;
-
-                    flashlightControllers.Add(controller);
-                    if (!flashlightStates.ContainsKey(controller))
-                    {
-                        flashlightStates[controller] = new FlashlightState
-                        {
-                            Intensity = controller.spotlight.intensity,
-                            Angle = controller.spotlight.spotAngle,
-                            CurrentIntensity = controller.spotlight.intensity,
-                            CurrentAngle = controller.spotlight.spotAngle
-                        };
-                    }
-                }
-            }
-
-            float dt = Time.unscaledDeltaTime;
-            float intensitySmooth = Mathf.Clamp01(flashlightIntensitySmoothness);
-            float angleSmooth = Mathf.Clamp01(flashlightAngleSmoothness);
-            // 0 = write instantly, 1 = glide very softly towards the target.
-            float intensityBlend = intensitySmooth <= 0.001f
-                ? 1f
-                : 1f - Mathf.Exp(-dt * Mathf.Lerp(40f, 3f, intensitySmooth));
-            float angleBlend = angleSmooth <= 0.001f
-                ? 1f
-                : 1f - Mathf.Exp(-dt * Mathf.Lerp(40f, 3f, angleSmooth));
-
-            for (int i = 0; i < flashlightControllers.Count; i++)
-            {
-                FlashlightController controller = flashlightControllers[i];
-                if (controller == null || controller.spotlight == null)
+                FlashlightController controller = found[i];
+                if (controller == null || !controller.enabled || controller.spotlight == null ||
+                    !controller.gameObject.activeInHierarchy)
                     continue;
 
-                FlashlightState state;
-                if (!flashlightStates.TryGetValue(controller, out state))
-                    continue;
+                // A skipped object does not run its Update, so its intensity
+                // would be our own last write - never multiply that again.
 
-                // Gear setting "Other Players' Flashlights": when off, only the
-                // local player's flashlights (the real one and its mirror copy,
-                // both owned by the local avatar) are adjusted; everyone else
-                // is restored to their captured values.
-                bool affectsThis = flashlightAffectOthers ||
-                    (controller.PlayerAvatar != null && IsLocalPlayer(controller.PlayerAvatar));
-                if (!affectsThis)
-                {
-                    controller.spotlight.intensity = state.Intensity;
-                    controller.spotlight.spotAngle = state.Angle;
-                    state.CurrentIntensity = state.Intensity;
-                    state.CurrentAngle = state.Angle;
-                    continue;
-                }
+                Light spotlight = controller.spotlight;
 
+                // ---- Intensity: multiply the game's own live value ----
                 if (flashlightIntensityEnabled)
                 {
-                    float reflectedBaseIntensity = GetFlashlightBaseIntensity(controller);
-                    float baseIntensity = reflectedBaseIntensity > 0.01f
-                        ? reflectedBaseIntensity
-                        : state.Intensity;
-                    float targetIntensity = baseIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
-                    state.CurrentIntensity = Mathf.Lerp(state.CurrentIntensity, targetIntensity, intensityBlend);
-                    controller.spotlight.intensity = state.CurrentIntensity;
+                    float gameIntensity = spotlight.intensity;
+                    spotlight.intensity = gameIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
                 }
-                else
-                {
-                    controller.spotlight.intensity = state.Intensity;
-                    state.CurrentIntensity = state.Intensity;
-                }
+
+                // ---- Angle: the game never writes it ----
+                FlashlightState state;
+                bool hasState = flashlightStates.TryGetValue(controller, out state);
 
                 if (flashlightAngleEnabled)
                 {
-                    float targetAngle = Mathf.Clamp(flashlightAngle, 10f, 179f);
-                    state.CurrentAngle = Mathf.Lerp(state.CurrentAngle, targetAngle, angleBlend);
-                    controller.spotlight.spotAngle = state.CurrentAngle;
+                    if (!hasState)
+                    {
+                        state = new FlashlightState();
+                        flashlightStates[controller] = state;
+                        hasState = true;
+                    }
+
+                    if (!state.WroteAngle)
+                    {
+                        // First touch: remember the game's own angle exactly once.
+                        state.RestAngle = spotlight.spotAngle;
+                        state.WroteAngle = true;
+                    }
+
+                    spotlight.spotAngle = Mathf.Clamp(flashlightAngle, 1f, 180f);
                 }
-                else
+                else if (hasState && state.WroteAngle)
                 {
-                    controller.spotlight.spotAngle = state.Angle;
-                    state.CurrentAngle = state.Angle;
+                    // Switched off: hand the game's own angle back, exactly once.
+                    spotlight.spotAngle = state.RestAngle;
+                    state.WroteAngle = false;
                 }
             }
-        }
 
-        private static Func<FlashlightController, float> flashlightBaseIntensityGetter;
-        private static bool flashlightBaseIntensityGetterBuilt;
-
-        private static float GetFlashlightBaseIntensity(FlashlightController controller)
-        {
-            if (!flashlightBaseIntensityGetterBuilt)
+            // Forget flashlights that no longer exist (level change, respawn).
+            if (flashlightStates.Count > 0 && Time.frameCount % 300 == 0)
             {
-                flashlightBaseIntensityGetterBuilt = true;
-                flashlightBaseIntensityGetter = FastAccess.Getter<FlashlightController, float>(
-                    CollectorGetCachedField(typeof(FlashlightController), "baseIntensity"));
-            }
+                List<FlashlightController> dead = null;
+                foreach (KeyValuePair<FlashlightController, FlashlightState> pair in flashlightStates)
+                {
+                    if (pair.Key == null)
+                    {
+                        if (dead == null)
+                            dead = new List<FlashlightController>();
+                        dead.Add(pair.Key);
+                    }
+                }
 
-            if (flashlightBaseIntensityGetter != null)
-            {
-                try { return flashlightBaseIntensityGetter(controller); }
-                catch { }
+                if (dead != null)
+                    for (int i = 0; i < dead.Count; i++)
+                        flashlightStates.Remove(dead[i]);
             }
-
-            return GetMemberFloat(controller, typeof(FlashlightController), "baseIntensity");
         }
 
         private void RestoreFlashlightStates()
@@ -2531,12 +2522,15 @@ namespace RepoInsighware
                 if (controller == null || controller.spotlight == null || state == null)
                     continue;
 
-                controller.spotlight.intensity = state.Intensity;
-                controller.spotlight.spotAngle = state.Angle;
+                // Only the values we actually changed are handed back, each of
+                // them exactly once. Intensity is never restored here: the game
+                // rewrites it in its own Update every frame, so simply not
+                // writing it restores it by itself.
+                if (state.WroteAngle)
+                    controller.spotlight.spotAngle = state.RestAngle;
             }
 
             flashlightStates.Clear();
-            flashlightControllers.Clear();
         }
 
         private void CleanupFlashlights()
@@ -10362,7 +10356,6 @@ namespace RepoInsighware
             public bool OriginalCrawl;
             public bool OriginalTumble;
             public bool OriginalSlide;
-            public bool SuppressFlicker;
         }
 
         static MethodBase TargetMethod() =>
@@ -10383,13 +10376,12 @@ namespace RepoInsighware
                 return;
 
             // Gear settings: which states keep the light on (all four by
-            // default) and whether the vanilla flicker is left alone.
+            // default).
             bool keepCrouch = controller.FlashlightKeepCrouchEnabled;
             bool keepCrawl = controller.FlashlightKeepCrawlEnabled;
             bool keepFall = controller.FlashlightKeepFallEnabled;
             bool keepSlide = controller.FlashlightKeepSlideEnabled;
-            bool keepFlicker = controller.FlashlightKeepFlickerEnabled;
-            if (!(keepCrouch || keepCrawl || keepFall || keepSlide) && keepFlicker)
+            if (!(keepCrouch || keepCrawl || keepFall || keepSlide))
                 return;   // the gear switched every state protection off
 
             // The flashlight's own avatar reference (public field). Falls back
@@ -10405,7 +10397,6 @@ namespace RepoInsighware
 
             __state.Active = true;
             __state.Avatar = avatar;
-            __state.SuppressFlicker = !keepFlicker;
 
             // Member access goes through reflection that accepts fields AND
             // properties, whatever visibility the game assembly gave them.
@@ -10426,27 +10417,13 @@ namespace RepoInsighware
 
         static void Postfix(FlashlightController __instance, State __state)
         {
-            if (!__state.Active)
+            if (!__state.Active || __state.Avatar == null)
                 return;
 
-            if (__state.Avatar != null)
-            {
-                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
-                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
-                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
-                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
-            }
-
-            // "Keep Low-Battery Flicker" off: flatten the flicker state the
-            // Update just wrote, so the light burns steady (the flicker lives in
-            // private fields the game reads again next frame).
-            if (__state.SuppressFlicker && __instance != null)
-            {
-                Type flashlightType = typeof(FlashlightController);
-                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerMultiplier", 1f);
-                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerMultiplierTarget", 1f);
-                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerIntensity", 0f);
-            }
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
+            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
         }
     }
 

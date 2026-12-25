@@ -117,7 +117,10 @@ namespace RepoInsighware
 
             visualLineMaterial.SetPass(0);
             GL.PushMatrix();
-            GL.LoadPixelMatrix();
+            // Same GUI-space pixel matrix as the world visuals (see
+            // DrawVisualWorldOverlay): (0,0) at the top-left, y growing down -
+            // the space the 2D ESP labels draw in.
+            GL.LoadPixelMatrix(0f, Screen.width, Screen.height, 0f);
             return true;
         }
 

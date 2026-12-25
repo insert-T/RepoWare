@@ -137,7 +137,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(row.x, row.y, Mathf.Max(40f, row.width - 196f), row.height),
-                label,
+                Loc.T(label),
                 bodyStyle);
 
             Rect keyRect = new Rect(row.xMax - 190f, row.y, 128f, row.height);
@@ -392,7 +392,7 @@ namespace RepoInsighware
                 if (age >= t.Life)
                     continue;
 
-                string text = t.Count > 1 ? t.Text + "  x" + t.Count : t.Text;
+                string text = t.Count > 1 ? Loc.T(t.Text) + "  x" + t.Count : Loc.T(t.Text);
                 float th = Mathf.Max(30f, toastStyle.CalcHeight(new GUIContent(text), w - 30f) + 12f);
 
                 float inT = Anim.EaseOutCubic(Mathf.Clamp01(age / 0.18f));
@@ -679,7 +679,7 @@ namespace RepoInsighware
             {
                 GUI.Label(
                     new Rect(card.x + 14f, card.y + 38f, card.width - 28f, 44f),
-                    "Nothing pinned yet.\nOpen Self, Movement, ESP... and click the diamond next to a toggle.",
+                    Loc.T("Nothing pinned yet.\nOpen Self, Movement, ESP... and click the diamond next to a toggle."),
                     bodyStyle
                 );
             }
@@ -731,7 +731,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(kb.x + 14f, kb.y + 128f, kb.width - 28f, 34f),
-                "Click a key button, then press the new key.\nEsc cancels, Backspace / Delete unbinds.",
+                Loc.T("Click a key button, then press the new key.\nEsc cancels, Backspace / Delete unbinds."),
                 bodyStyle
             );
 
@@ -748,7 +748,7 @@ namespace RepoInsighware
             int prevMax = toastMax;
             DrawSliderInt(new Rect(nt.x + 14f, nt.y + 96f, nt.width - 28f, 22f), 0f, "Max visible", ref toastMax, 1, 8);
 
-            GUI.Label(new Rect(nt.x + 14f, nt.y + 128f, 112f, 22f), "Position", bodyStyle);
+            GUI.Label(new Rect(nt.x + 14f, nt.y + 128f, 112f, 22f), Loc.T("Position"), bodyStyle);
 
             string[] corners = { "Top Left", "Top Right", "Bottom Left", "Bottom Right" };
             float bx = nt.x + 14f + 108f;
@@ -886,6 +886,7 @@ namespace RepoInsighware
                                     toastCorner = Mathf.Clamp(n, 0, 3);
                                 break;
                             }
+                        case "language": Loc.SetLanguage(v == "ru" ? MenuLanguage.Russian : MenuLanguage.English); break;
                         // "island" is intentionally not loaded: it must always start
                         // disabled (the field default) and only the in-UI toggle changes it.
                         case "island_blocks":
@@ -961,6 +962,7 @@ namespace RepoInsighware
                 sb.AppendLine("island_pos=" + islandPlace.Save());
                 sb.AppendLine("plaque_pos=" + plaquePlace.Save());
                 sb.AppendLine("favorites=" + string.Join(",", favOrder.ToArray()));
+                sb.AppendLine("language=" + (Loc.Language == MenuLanguage.Russian ? "ru" : "en"));
 
                 File.WriteAllText(UiCfgPath(), sb.ToString());
             }

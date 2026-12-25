@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using System.Text;
+using RepoInsighware;
 
 
 namespace Insightware.Styles
@@ -11,18 +12,20 @@ namespace Insightware.Styles
         // ============================================================
         // COLOUR SCHEMES
         // ============================================================
-        // Three brand colourways share one palette structure. Everything that is
+        // Five brand colourways share one palette structure. Everything that is
         // colour dependent (surfaces, controls, accents, text) is read from
         // Palette, so switching a scheme is: SetScheme -> rebuild textures.
 
         public const int SchemeFrost = 0;
         public const int SchemeMono = 1;
         public const int SchemeViolet = 2;
+        public const int SchemeEmber = 3;
+        public const int SchemeOcean = 4;
         // Aurora was removed from the picker: the constant stays so the dormant
         // palette code keeps compiling, but SchemeCount excludes it, so the
         // theme can never be switched to Aurora any more.
-        public const int SchemeAurora = 3;
-        public const int SchemeCount = 3;
+        public const int SchemeAurora = 5;
+        public const int SchemeCount = 5;
 
         public sealed class ThemePalette
         {
@@ -75,7 +78,7 @@ namespace Insightware.Styles
             public Color ScrollThumbHover;
         }
 
-        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet" };
+        private static readonly string[] schemeNames = { "Frost", "Mono", "Violet", "Ember", "Ocean" };
 
         private static Color Rgba(float r, float g, float b, float a = 1f)
         {
@@ -218,6 +221,88 @@ namespace Insightware.Styles
                     p.ScrollThumbHover = Color.Lerp(auroraBase, Color.white, 0.25f);
                     break;
                 }
+
+                case SchemeEmber:
+                    // Warm ember accent over deep warm blacks.
+                    p.Name = "Ember";
+                    p.Accent = Rgba(1.00f, 0.58f, 0.24f);
+                    p.AccentGlow = Rgba(1.00f, 0.72f, 0.42f);
+                    p.AccentDim = Rgba(0.27f, 0.17f, 0.11f);
+                    p.AccentActive = Rgba(1.00f, 0.66f, 0.32f);
+                    p.BrandFrom = Rgba(1.00f, 0.97f, 0.94f);
+                    p.BrandTo = Rgba(1.00f, 0.66f, 0.36f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
+                    p.TileBorder = Rgba(0.72f, 0.40f, 0.20f, 0.50f);
+                    p.TextHeader = Rgba(0.98f, 0.96f, 0.94f);
+                    p.TextMuted = Rgba(0.70f, 0.62f, 0.57f);
+                    p.ExpiryText = Rgba(0.92f, 0.82f, 0.74f);
+                    p.BgTop = Rgba(0.082f, 0.062f, 0.050f, 0.97f);
+                    p.BgBottom = Rgba(0.052f, 0.039f, 0.032f, 0.97f);
+                    p.Keyline = Rgba(0.95f, 0.55f, 0.26f);
+                    p.WindowA = Rgba(0.052f, 0.038f, 0.030f, 0.66f);
+                    p.WindowB = Rgba(0.036f, 0.026f, 0.021f, 0.98f);
+                    p.PanelA = Rgba(0.082f, 0.060f, 0.047f, 0.99f);
+                    p.PanelB = Rgba(0.062f, 0.045f, 0.036f, 0.99f);
+                    p.HoverA = Rgba(0.120f, 0.086f, 0.066f, 0.99f);
+                    p.FieldA = Rgba(0.044f, 0.032f, 0.026f);
+                    p.FieldFocus = Rgba(0.078f, 0.056f, 0.044f);
+                    p.ButtonA = Rgba(0.084f, 0.061f, 0.048f, 0.99f);
+                    p.ButtonHover = Rgba(0.128f, 0.092f, 0.070f);
+                    p.ButtonActive = Rgba(0.185f, 0.128f, 0.094f);
+                    p.ToggleA = Rgba(0.056f, 0.041f, 0.032f);
+                    p.ToggleOnBg = Rgba(0.118f, 0.078f, 0.052f);
+                    p.StatusA = Rgba(0.060f, 0.043f, 0.034f, 0.96f);
+                    p.SwitchOff = Rgba(0.27f, 0.20f, 0.16f);
+                    p.SwitchOn = Rgba(1.00f, 0.58f, 0.24f, 0.96f);
+                    p.SwitchKnob = Rgba(0.98f, 0.94f, 0.90f);
+                    p.SwitchKnobOn = Rgba(0.10f, 0.06f, 0.03f);
+                    p.SliderTrack = Rgba(0.24f, 0.18f, 0.14f);
+                    p.SliderTrackEdge = Rgba(0.19f, 0.14f, 0.11f);
+                    p.ScrollTrack = Rgba(0.10f, 0.07f, 0.05f, 0.60f);
+                    p.ScrollThumb = Rgba(0.72f, 0.45f, 0.26f, 0.90f);
+                    p.ScrollThumbHover = Rgba(1.00f, 0.62f, 0.32f, 0.98f);
+                    break;
+
+                case SchemeOcean:
+                    // Deep sea glass: blue-green blacks with a clear cyan accent.
+                    p.Name = "Ocean";
+                    p.Accent = Rgba(0.22f, 0.78f, 0.86f);
+                    p.AccentGlow = Rgba(0.42f, 0.90f, 0.96f);
+                    p.AccentDim = Rgba(0.10f, 0.22f, 0.25f);
+                    p.AccentActive = Rgba(0.34f, 0.88f, 0.94f);
+                    p.BrandFrom = Rgba(0.94f, 0.99f, 1.00f);
+                    p.BrandTo = Rgba(0.40f, 0.84f, 0.92f);
+                    p.TileFill = Rgba(1.00f, 1.00f, 1.00f, 0.07f);
+                    p.TileBorder = Rgba(0.18f, 0.50f, 0.58f, 0.50f);
+                    p.TextHeader = Rgba(0.93f, 0.98f, 0.99f);
+                    p.TextMuted = Rgba(0.55f, 0.66f, 0.70f);
+                    p.ExpiryText = Rgba(0.78f, 0.90f, 0.93f);
+                    p.BgTop = Rgba(0.042f, 0.070f, 0.078f, 0.97f);
+                    p.BgBottom = Rgba(0.026f, 0.046f, 0.052f, 0.97f);
+                    p.Keyline = Rgba(0.24f, 0.72f, 0.80f);
+                    p.WindowA = Rgba(0.028f, 0.052f, 0.060f, 0.66f);
+                    p.WindowB = Rgba(0.019f, 0.036f, 0.042f, 0.98f);
+                    p.PanelA = Rgba(0.046f, 0.076f, 0.086f, 0.99f);
+                    p.PanelB = Rgba(0.034f, 0.056f, 0.064f, 0.99f);
+                    p.HoverA = Rgba(0.066f, 0.108f, 0.120f, 0.99f);
+                    p.FieldA = Rgba(0.030f, 0.052f, 0.060f);
+                    p.FieldFocus = Rgba(0.052f, 0.088f, 0.100f);
+                    p.ButtonA = Rgba(0.048f, 0.080f, 0.090f, 0.99f);
+                    p.ButtonHover = Rgba(0.070f, 0.118f, 0.132f);
+                    p.ButtonActive = Rgba(0.098f, 0.164f, 0.184f);
+                    p.ToggleA = Rgba(0.034f, 0.058f, 0.066f);
+                    p.ToggleOnBg = Rgba(0.048f, 0.104f, 0.116f);
+                    p.StatusA = Rgba(0.036f, 0.062f, 0.070f, 0.96f);
+                    p.SwitchOff = Rgba(0.16f, 0.26f, 0.29f);
+                    p.SwitchOn = Rgba(0.22f, 0.78f, 0.86f, 0.96f);
+                    p.SwitchKnob = Rgba(0.92f, 0.98f, 0.99f);
+                    p.SwitchKnobOn = Rgba(0.04f, 0.08f, 0.09f);
+                    p.SliderTrack = Rgba(0.15f, 0.23f, 0.26f);
+                    p.SliderTrackEdge = Rgba(0.12f, 0.19f, 0.21f);
+                    p.ScrollTrack = Rgba(0.03f, 0.07f, 0.08f, 0.60f);
+                    p.ScrollThumb = Rgba(0.16f, 0.50f, 0.56f, 0.90f);
+                    p.ScrollThumbHover = Rgba(0.30f, 0.74f, 0.82f, 0.98f);
+                    break;
 
                 default:
                     // Frost: the original graphite + cool blue scheme.
@@ -408,7 +493,7 @@ namespace Insightware.Styles
             GUI.color = Color.white;
             GUI.Label(
                 new Rect(row.x, row.y, 112f, row.height),
-                "Aurora accent",
+                Loc.T("Aurora accent"),
                 labelStyle ?? GUI.skin.label);
 
             const float baseSize = 24f;
@@ -574,8 +659,10 @@ namespace Insightware.Styles
                 if (PlayerPrefs.HasKey(SchemePrefKey))
                 {
                     int savedScheme = PlayerPrefs.GetInt(SchemePrefKey, SchemeMono);
-                    // The Aurora switch was removed from the picker; an old
-                    // saved Aurora selection falls back to the default scheme.
+                    // The Aurora switch was removed from the picker; a saved
+                    // index outside the picker range falls back to the default.
+                    // (Very old builds saved Aurora as index 3, which is Ember
+                    // now - re-select the scheme once if that ever shows up.)
                     if (savedScheme == SchemeAurora)
                         savedScheme = SchemeMono;
                     SetScheme(savedScheme, false);
@@ -2787,7 +2874,7 @@ namespace Insightware.Styles
                         rect.width - 8f,
                         rect.height
                     ),
-                    label,
+                    Loc.T(label),
                     buttonLabelStyle
                 );
 
@@ -2953,7 +3040,7 @@ namespace Insightware.Styles
                         labelWidth,
                         rect.height
                     ),
-                    text,
+                    Loc.T(text),
                     checkboxLabelStyle
                 );
 
@@ -3327,7 +3414,7 @@ namespace Insightware.Styles
                     sidebarChevronStyle.normal.textColor = chevron;
                     GUI.Label(
                         new Rect(rect.xMax - 19f, rect.y, 12f, rect.height),
-                        "\u203A",
+                        Loc.T("\u203A"),
                         sidebarChevronStyle
                     );
                 }
@@ -4114,7 +4201,8 @@ namespace Insightware.Styles
         {
             Texture2D productIcon = ProductIconAsset.Get();
             Color old = GUI.color;
-            GUI.color = Color.white;
+            // Keep the inherited alpha so the icon joins the opening cascade.
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(old.a));
 
             if (productIcon != null)
             {

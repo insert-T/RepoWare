@@ -921,7 +921,7 @@ namespace RepoInsighware
                 if (logo != null)
                     GUI.DrawTexture(new Rect(0f, middle - 11f, 22f, 22f), logo, ScaleMode.StretchToFill, true);
                 else
-                    GUI.Label(new Rect(0f, 0f, 22f, height), "IW", islandValueStyle);
+                    GUI.Label(new Rect(0f, 0f, 22f, height), Loc.T("IW"), islandValueStyle);
                 return;
             }
 
@@ -936,12 +936,12 @@ namespace RepoInsighware
             if (block.Label != null)
             {
                 GUI.color = new Color(IslandMuted.r, IslandMuted.g, IslandMuted.b, alpha);
-                GUI.Label(new Rect(x, 0f, 120f, height), block.Label, islandLabelStyle);
-                x += Measure(islandLabelStyle, block.Label) + 5f;
+                GUI.Label(new Rect(x, 0f, 120f, height), Loc.T(block.Label), islandLabelStyle);
+                x += Measure(islandLabelStyle, Loc.T(block.Label)) + 5f;
             }
 
             GUI.color = new Color(block.Color.r, block.Color.g, block.Color.b, alpha);
-            GUI.Label(new Rect(x, 0f, 400f, height), block.Text, islandValueStyle);
+            GUI.Label(new Rect(x, 0f, 400f, height), Loc.T(block.Text), islandValueStyle);
 
             if (block.Bar >= 0f)
             {
@@ -978,9 +978,9 @@ namespace RepoInsighware
                 : NavIcons.Self);
 
             GUI.color = new Color(1f, 1f, 1f, alpha);
-            GUI.Label(new Rect(58f + slide, middle - 18f, width, 18f), item.Title, islandTitleStyle);
+            GUI.Label(new Rect(58f + slide, middle - 18f, width, 18f), Loc.T(item.Title), islandTitleStyle);
             GUI.color = new Color(IslandMuted.r, IslandMuted.g, IslandMuted.b, alpha);
-            GUI.Label(new Rect(58f + slide, middle, width, 16f), item.Text, islandLabelStyle);
+            GUI.Label(new Rect(58f + slide, middle, width, 16f), Loc.T(item.Text), islandLabelStyle);
 
             float valueWidth = Measure(islandTitleStyle, item.Value);
             GUI.color = new Color(item.Color.r, item.Color.g, item.Color.b, alpha);
@@ -1080,7 +1080,7 @@ namespace RepoInsighware
                 GUI.DrawTexture(new Rect(14f, 11f, 22f, 22f), logo, ScaleMode.StretchToFill, true);
             }
             GUI.color = new Color(1f, 1f, 1f, a);
-            GUI.Label(new Rect(logo != null ? 44f : 16f, 11f, 180f, 22f), "Island", islandTitleStyle);
+            GUI.Label(new Rect(logo != null ? 44f : 16f, 11f, 180f, 22f), Loc.T("Island"), islandTitleStyle);
 
             PanelCaption("SHOW", 47f, PanelRow(t, 1) * alpha);
             for (int i = 0; i < islandBlocks.Length; i++)
@@ -1094,7 +1094,7 @@ namespace RepoInsighware
 
             a = PanelRow(t, 5) * alpha;
             GUI.color = new Color(IslandMuted.r, IslandMuted.g, IslandMuted.b, 0.8f * a);
-            GUI.Label(new Rect(16f, 222f, 186f, IslandChipHeight), "Open the menu and drag to move", islandLabelStyle);
+            GUI.Label(new Rect(16f, 222f, 186f, IslandChipHeight), Loc.T("Open the menu and drag to move"), islandLabelStyle);
             DrawIslandChip(IslandResetChip, "Reset positions", false, mouse, PanelRow(t, 5), alpha);
         }
 

@@ -391,7 +391,7 @@ namespace RepoInsighware
             DrawKeybindRow(new Rect(x, card.y + 116f, width, 22f), BindFreeCamera, "Free Camera key", KeyCode.F4, true);
 
             GUI.Label(new Rect(x, card.y + 143f, width, 20f),
-                "Free camera: close the menu, then WASD, mouse, Space / Ctrl, Shift = fast.", bodyStyle);
+                Loc.T("Free camera: close the menu, then WASD, mouse, Space / Ctrl, Shift = fast."), bodyStyle);
         }
 
         // ============================================================
@@ -701,15 +701,15 @@ namespace RepoInsighware
             float width = card.width - 24f;
 
             GUI.Label(new Rect(x, card.y + 33f, width, 20f),
-                "On level: $" + lootLevelValue.ToString("N0") + "  (" + lootLevelCount + " items)", bodyStyle);
+                Loc.T("On level: $") + lootLevelValue.ToString(Loc.T("N0")) + Loc.T("  (") + lootLevelCount + Loc.T(" items)"), bodyStyle);
             GUI.Label(new Rect(x, card.y + 53f, width, 20f),
-                "In carts: $" + lootCartValue.ToString("N0") + "  (carts: " + lootCartCount + ")", bodyStyle);
+                Loc.T("In carts: $") + lootCartValue.ToString(Loc.T("N0")) + Loc.T("  (carts: ") + lootCartCount + Loc.T(")"), bodyStyle);
 
             bool active = TryGetActiveQuota(out _, out int goal, out int placed, out _);
             GUI.Label(new Rect(x, card.y + 73f, width, 20f),
                 active
-                    ? "Extraction: $" + placed.ToString("N0") + " of $" + goal.ToString("N0")
-                    : "Extraction: no active point",
+                    ? Loc.T("Extraction: $") + placed.ToString(Loc.T("N0")) + Loc.T(" of $") + goal.ToString(Loc.T("N0"))
+                    : Loc.T("Extraction: no active point"),
                 bodyStyle);
 
             // The quota loot action moved to the Collectors tab (Spawn Loot For Quota).

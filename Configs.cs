@@ -177,7 +177,7 @@ namespace RepoInsighware
             ConfigBool(vision, "FlashlightIntensity", () => ref flashlightIntensityEnabled);
             ConfigFloat(vision, "FlashlightIntensityValue", () => ref flashlightIntensityMultiplier, 0.5f, 10f);
             ConfigBool(vision, "FlashlightAngle", () => ref flashlightAngleEnabled);
-            ConfigFloat(vision, "FlashlightAngleValue", () => ref flashlightAngle, 10f, 179f);
+            ConfigFloat(vision, "FlashlightAngleValue", () => ref flashlightAngle, 1f, 180f);
             ConfigBool(vision, "FlashlightCrawl", () => ref flashlightCrawl);
             ConfigFloat(vision, "VisionContrast", () => ref visionContrast, 0f, 50f);
             ConfigFloat(vision, "VisionSaturation", () => ref visionSaturation, 0f, 50f);
@@ -185,14 +185,10 @@ namespace RepoInsighware
             ConfigBool(vision, "VisionNoBlindBright", () => ref visionNoBlindBright);
             ConfigFloat(vision, "FullbrightBrightness", () => ref fullbrightBrightness, 0.3f, 1.5f);
             ConfigBool(vision, "FullbrightOnlyDark", () => ref fullbrightOnlyDark);
-            ConfigFloat(vision, "FlashlightIntensitySmooth", () => ref flashlightIntensitySmoothness, 0f, 1f);
-            ConfigFloat(vision, "FlashlightAngleSmooth", () => ref flashlightAngleSmoothness, 0f, 1f);
-            ConfigBool(vision, "FlashlightAffectOthers", () => ref flashlightAffectOthers);
             ConfigBool(vision, "FlashlightKeepCrouch", () => ref flashlightKeepCrouch);
             ConfigBool(vision, "FlashlightKeepCrawl", () => ref flashlightKeepCrawl);
             ConfigBool(vision, "FlashlightKeepFall", () => ref flashlightKeepFall);
             ConfigBool(vision, "FlashlightKeepSlide", () => ref flashlightKeepSlide);
-            ConfigBool(vision, "FlashlightKeepFlicker", () => ref flashlightKeepFlicker);
             ConfigBool(vision, "ThirdPerson", () => ref thirdPersonEnabled);
             ConfigFloat(vision, "ThirdPersonDistance", () => ref thirdPersonDistance, 1f, 6f);
             ConfigFlag(vision, "FreeCamera", () => freeCameraEnabled || configWaitFreeCamera, v =>

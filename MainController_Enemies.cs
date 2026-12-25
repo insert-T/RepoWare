@@ -1269,7 +1269,7 @@ namespace RepoInsighware
 
             DrawEnemyMapView(new Rect(x, toolY + 32f, inner, EnemyMapViewHeight));
             GUI.Label(new Rect(x, card.yMax - 24f, inner, 16f),
-                "Click a dot for actions. Drag to move, wheel to zoom. Red: chasing · Yellow: stunned · Blue: frozen.",
+                Loc.T("Click a dot for actions. Drag to move, wheel to zoom. Red: chasing · Yellow: stunned · Blue: frozen."),
                 featureStatusStyle);
 
             y += card.height + 10f;
@@ -1278,7 +1278,7 @@ namespace RepoInsighware
             DrawCard(list, "MONSTERS ON THE MAP");
 
             if (enemyInfos.Count == 0)
-                GUI.Label(new Rect(list.x + 12f, list.y + 38f, list.width - 24f, 24f), "No active monsters right now.", bodyStyle);
+                GUI.Label(new Rect(list.x + 12f, list.y + 38f, list.width - 24f, 24f), Loc.T("No active monsters right now."), bodyStyle);
 
             for (int i = 0; i < enemyInfos.Count; i++)
             {
@@ -1301,8 +1301,8 @@ namespace RepoInsighware
                 {
                     GUI.Label(nameRect, info.Name, bodyStyle);
                     GUI.Label(new Rect(nameRect.xMax, row.y, textWidth * 0.62f, row.height),
-                        (info.Health >= 0 ? info.Health + " HP · " : string.Empty) +
-                        EnemyDistanceText(info) + " · " + info.State,
+                        (info.Health >= 0 ? info.Health + Loc.T(" HP · ") : string.Empty) +
+                        EnemyDistanceText(info) + Loc.T(" · ") + info.State,
                         featureStatusStyle);
                 }
 
@@ -1371,7 +1371,7 @@ namespace RepoInsighware
 
             if (spawnFilterBuffer.Count == 0)
                 GUI.Label(new Rect(card.x + 12f, listTop, card.width - 24f, 24f),
-                    enemySpawnEntries.Count == 0 ? "EnemySetup not found." : "Nothing found.", bodyStyle);
+                    enemySpawnEntries.Count == 0 ? Loc.T("EnemySetup not found.") : Loc.T("Nothing found."), bodyStyle);
 
             for (int v = 0; v < spawnFilterBuffer.Count; v++)
             {
@@ -1547,8 +1547,8 @@ namespace RepoInsighware
 
         private void DrawEnemyFact(string label, string value, ref float y)
         {
-            GUI.Label(new Rect(14f, y, 80f, 17f), label, featureStatusStyle);
-            GUI.Label(new Rect(94f, y, enemyPopupRect.width - 108f, 17f), value, bodyStyle);
+            GUI.Label(new Rect(14f, y, 80f, 17f), Loc.T(label), featureStatusStyle);
+            GUI.Label(new Rect(94f, y, enemyPopupRect.width - 108f, 17f), Loc.T(value), bodyStyle);
             y += 17f;
         }
 

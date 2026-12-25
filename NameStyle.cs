@@ -345,14 +345,14 @@ namespace RepoInsighware
         // Small muted caps label above a group of controls.
         private void DrawSpoofCaption(Rect rect, string text)
         {
-            GUI.Label(rect, text, featureStatusStyle ?? bodyStyle);
+            GUI.Label(rect, Loc.T(text), featureStatusStyle ?? bodyStyle);
         }
 
         // "Label ........ [text field]" row.
         private string DrawLabeledField(Rect row, string label, string value)
         {
             const float labelW = 100f;
-            GUI.Label(new Rect(row.x, row.y, labelW, row.height), label, bodyStyle);
+            GUI.Label(new Rect(row.x, row.y, labelW, row.height), Loc.T(label), bodyStyle);
             return DrawModernTextField(
                 new Rect(row.x + labelW, row.y, row.width - labelW, row.height),
                 value
@@ -412,7 +412,7 @@ namespace RepoInsighware
                 }
 
                 GUI.color = on ? Color.white : new Color(1f, 1f, 1f, 0.60f + 0.35f * blend);
-                GUI.Label(r, labels[i], buttonStyle);
+                GUI.Label(r, Loc.T(labels[i]), buttonStyle);
                 GUI.color = previous;
             }
 
@@ -431,7 +431,7 @@ namespace RepoInsighware
             float b0 = c.b * 255f;
             float rr = r0, gg = g0, bb = b0;
 
-            GUI.Label(new Rect(r.x, r.y, 140f, 18f), title, bodyStyle);
+            GUI.Label(new Rect(r.x, r.y, 140f, 18f), Loc.T(title), bodyStyle);
 
             Rect swatch = new Rect(r.xMax - 40f, r.y + 1f, 40f, 16f);
             Color previous = GUI.color;
@@ -441,7 +441,7 @@ namespace RepoInsighware
             GUI.DrawTexture(swatch, Texture2D.whiteTexture);
             GUI.color = previous;
 
-            GUI.Label(new Rect(swatch.x - 76f, r.y, 70f, 18f), "#" + Hex(c), spoofValueStyle);
+            GUI.Label(new Rect(swatch.x - 76f, r.y, 70f, 18f), Loc.T("#") + Hex(c), spoofValueStyle);
 
             Rect inner = new Rect(r.x, r.y + 22f, r.width, 72f);
             DrawSlider(inner, 0f, "Red", ref rr, 0f, 255f, "0");

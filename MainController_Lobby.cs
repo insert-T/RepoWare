@@ -346,10 +346,10 @@ namespace RepoInsighware
             float tx = r.x + 9f;
             float tw = Mathf.Max(20f, r.width - 11f);
             GUI.color = UIThemeStyleRender.TextMuted;
-            GUI.Label(new Rect(tx, r.y + 6f, tw, 12f), caption, featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(tx, r.y + 6f, tw, 12f), Loc.T(caption), featureStatusStyle ?? bodyStyle);
 
             GUI.color = valueColor;
-            GUI.Label(new Rect(tx, r.y + 19f, tw, 20f), value, lobbyValueStyle ?? bodyStyle);
+            GUI.Label(new Rect(tx, r.y + 19f, tw, 20f), Loc.T(value), lobbyValueStyle ?? bodyStyle);
             GUI.color = previous;
         }
 
@@ -365,16 +365,16 @@ namespace RepoInsighware
             float y = card.y + SpoofHeaderH;
             LobbyColumns cap = GetLobbyColumns(new Rect(x, y, w, LobbyRowH));
             GUI.color = new Color(1f, 1f, 1f, 0.75f);
-            GUI.Label(new Rect(cap.BadgeX, y, 44f, 14f), "ACTOR", featureStatusStyle ?? bodyStyle);
-            GUI.Label(new Rect(cap.NameX, y, 80f, 14f), "NAME", featureStatusStyle ?? bodyStyle);
-            GUI.Label(new Rect(cap.RoleX, y, LobbyRoleW, 14f), "ROLE", featureStatusStyle ?? bodyStyle);
-            GUI.Label(new Rect(cap.SteamX, y, 100f, 14f), "STEAM ID", featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.BadgeX, y, 44f, 14f), Loc.T("ACTOR"), featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.NameX, y, 80f, 14f), Loc.T("NAME"), featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.RoleX, y, LobbyRoleW, 14f), Loc.T("ROLE"), featureStatusStyle ?? bodyStyle);
+            GUI.Label(new Rect(cap.SteamX, y, 100f, 14f), Loc.T("STEAM ID"), featureStatusStyle ?? bodyStyle);
             GUI.color = Color.white;
             y += 18f;
 
             if (lobbyRows.Count == 0)
             {
-                GUI.Label(new Rect(x + 8f, y, w - 16f, 20f), "No players found.", featureStatusStyle ?? bodyStyle);
+                GUI.Label(new Rect(x + 8f, y, w - 16f, 20f), Loc.T("No players found."), featureStatusStyle ?? bodyStyle);
                 return;
             }
 
@@ -443,7 +443,7 @@ namespace RepoInsighware
                     : new Color(1f, 1f, 1f, 0.42f);
                 DrawRoundedSurface(badge, row.Host ? buttonActiveBackground : buttonBackground);
                 GUI.color = Color.white;
-                GUI.Label(badge, row.Actor > 0 ? "#" + row.Actor : "-", lobbyBadgeStyle);
+                GUI.Label(badge, row.Actor > 0 ? Loc.T("#") + row.Actor : Loc.T("-"), lobbyBadgeStyle);
 
                 // Name.
                 GUI.color = UIThemeStyleRender.TextHeader;
@@ -462,12 +462,12 @@ namespace RepoInsighware
                         DrawRoundedSurface(chip, surfaceRingControl);
                     }
                     GUI.color = row.Host ? Color.white : UIThemeStyleRender.TextMuted;
-                    GUI.Label(chip, role, lobbyBadgeStyle);
+                    GUI.Label(chip, Loc.T(role), lobbyBadgeStyle);
                 }
 
                 // SteamID.
                 GUI.color = new Color(1f, 1f, 1f, hasId ? 0.80f : 0.40f);
-                GUI.Label(new Rect(c.SteamX, r.y, LobbySteamW, r.height), hasId ? row.SteamId : "-", lobbyTextStyle ?? bodyStyle);
+                GUI.Label(new Rect(c.SteamX, r.y, LobbySteamW, r.height), hasId ? row.SteamId : Loc.T("-"), lobbyTextStyle ?? bodyStyle);
 
                 GUI.color = previous;
             }
@@ -568,7 +568,7 @@ namespace RepoInsighware
                 GUI.DrawTexture(new Rect(rect.x + 5f, rect.yMax - 2f, Mathf.Max(0f, rect.width - 10f), 1f), Texture2D.whiteTexture);
 
                 GUI.color = enabled ? Color.white : new Color(1f, 1f, 1f, 0.45f);
-                GUI.Label(new Rect(rect.x, rect.y, rect.width, rect.height - 1f), label, lobbyBadgeStyle);
+                GUI.Label(new Rect(rect.x, rect.y, rect.width, rect.height - 1f), Loc.T(label), lobbyBadgeStyle);
                 GUI.color = previous;
             }
 

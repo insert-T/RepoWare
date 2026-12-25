@@ -132,7 +132,7 @@ namespace RepoInsighware
                 Color header = UIThemeStyleRender.TextHeader;
                 wmBadgeStyle.normal.textColor = new Color(header.r, header.g, header.b, WmBadgeTextAlpha * opacity);
                 GUI.color = Color.white;
-                GUI.Label(badge, "IW", wmBadgeStyle);
+                GUI.Label(badge, Loc.T("IW"), wmBadgeStyle);
             }
 
             // Brand name.

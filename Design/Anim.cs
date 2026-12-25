@@ -79,6 +79,7 @@ namespace RepoInsighware.Design
         private static float menuProgress;
         private static float menuVelocity;
         private static float menuTarget;
+        private static float menuOpenStart = -100f;
         private static float tabProgress = 1f;
         private static float tabVelocity;
         private static float tabDirection = 1f;
@@ -97,6 +98,7 @@ namespace RepoInsighware.Design
             menuProgress = 0f;
             menuVelocity = 0f;
             menuTarget = 0f;
+            menuOpenStart = -100f;
             tabProgress = 1f;
             tabVelocity = 0f;
             tabDirection = 1f;
@@ -109,6 +111,11 @@ namespace RepoInsighware.Design
         /// <summary>Retargets the menu spring without restarting it mid-flight.</summary>
         public static void SetMenuTarget(bool open)
         {
+            // Stamp the moment the menu starts opening (closed -> open edge
+            // only), so the opening cascade can run on its own timeline.
+            if (open && menuTarget < 0.5f)
+                menuOpenStart = Time.unscaledTime;
+
             menuTarget = open ? 1f : 0f;
         }
 
@@ -121,6 +128,7 @@ namespace RepoInsighware.Design
             menuTarget = 0f;
             menuProgress = 0f;
             menuVelocity = 0f;
+            menuOpenStart = -100f;
         }
 
         /// <summary>Starts a short content transition when the user changes tabs.</summary>
@@ -253,6 +261,48 @@ namespace RepoInsighware.Design
             float t = Mathf.Clamp01(value);
             float inv = 1f - t;
             return 1f - inv * inv * inv;
+        }
+
+        /// <summary>Long, soft ease-out with no overshoot: fast start, silent landing.</summary>
+        public static float EaseOutQuint(float value)
+        {
+            float t = Mathf.Clamp01(value);
+            float inv = 1f - t;
+            return 1f - inv * inv * inv * inv * inv;
+        }
+
+        /// <summary>
+        /// 0..1 reveal of the liquid-glass backdrop while the menu opens. The blur
+        /// starts fading in slightly after the window surface and settles with it,
+        /// so the glass looks like it materialises instead of sliding in.
+        /// </summary>
+        public static float GlassRevealEase()
+        {
+            float t = Mathf.InverseLerp(0.10f, 0.92f, menuProgress);
+            return EaseOutCubic(t);
+        }
+
+        /// <summary>
+        /// Cascade step for one tier of menu content while the menu opens:
+        /// 0 when the tier has not started, 1 once it has risen into place.
+        /// Exactly 1 while the menu is closing or fully open, so callers can
+        /// skip all offset and alpha work on the normal hot path.
+        /// </summary>
+        public static float MenuCascadeEase(float delay, float duration)
+        {
+            if (menuTarget < 0.5f)
+                return 1f;
+
+            if (duration <= 0.001f)
+                return 1f;
+
+            float t = (Time.unscaledTime - menuOpenStart - delay) / duration;
+            if (!(t < 1f))
+                return 1f;
+            if (t <= 0f || float.IsNaN(t))
+                return 0f;
+
+            return EaseOutQuint(t);
         }
 
         /// <summary>Classic smoothstep (0 at both ends' slopes, raised-cosine feel).</summary>

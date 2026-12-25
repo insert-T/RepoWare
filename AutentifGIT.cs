@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using Insightware.Styles;
+using RepoInsighware;
 using RepoInsighware.Design;
 using S = Sentinel_Cicada_Cerbe.SCC;
 using C = Sentinel_Cicada_Cerbe.SccCheckpointState;
@@ -1698,7 +1699,7 @@ namespace Insightware
                 UIThemeStyleRender.DrawNineSliceAuto(rect, tex);
                 GUI.color = previous;
 
-                GUI.Label(rect, label, AuthLabel(
+                GUI.Label(rect, Loc.T(label), AuthLabel(
                     11, FontStyle.Normal, TextAnchor.MiddleCenter,
                     enabled ? UIThemeStyleRender.TextHeader : UIThemeStyleRender.TextMuted, false));
             }
@@ -1932,9 +1933,9 @@ namespace Insightware
                 "IW",
                 UIThemeStyleRender.TextHeader);
 
-            GUI.Label(new Rect(58f, 13f, 300f, 20f), "Authorize",
+            GUI.Label(new Rect(58f, 13f, 300f, 20f), Loc.T("Authorize"),
                 AuthLabel(15, FontStyle.Bold, TextAnchor.MiddleLeft, UIThemeStyleRender.TextHeader, false));
-            GUI.Label(new Rect(58f, 31f, 300f, 14f), "Insightware License Access",
+            GUI.Label(new Rect(58f, 31f, 300f, 14f), Loc.T("Insightware License Access"),
                 AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, UIThemeStyleRender.TextMuted, false));
 
             // Разделитель + акцентный рельс под шапкой.
@@ -1948,7 +1949,7 @@ namespace Insightware
 
             // 4. Описание.
             GUI.Label(new Rect(20f, 62f, Mathf.Max(0f, w - 40f), 30f),
-                "Lifetime and timed keys are supported. A timed key starts counting down when you activate it.",
+                Loc.T("Lifetime and timed keys are supported. A timed key starts counting down when you activate it."),
                 AuthLabel(10, FontStyle.Normal, TextAnchor.UpperLeft, UIThemeStyleRender.TextMuted, true));
 
             // 5. HWID в стеклянном чипе.
@@ -1961,7 +1962,7 @@ namespace Insightware
                 ? "..."
                 : hwid.Substring(0, 12) + "..." + hwid.Substring(hwid.Length - 6);
             GUI.Label(new Rect(chip.x + 10f, chip.y, chip.width - 20f, chip.height),
-                "HWID  " + shownHwid,
+                Loc.T("HWID  ") + shownHwid,
                 AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleLeft, UIThemeStyleRender.TextMuted, false));
 
             // 6. Поле ввода ключа.
@@ -1977,7 +1978,7 @@ namespace Insightware
                 Color c = statusError
                     ? new Color(0.90f, 0.42f, 0.46f, 0.95f)
                     : UIThemeStyleRender.TextMuted;
-                GUI.Label(new Rect(20f, 172f, Mathf.Max(0f, w - 40f), 40f), statusMessage,
+                GUI.Label(new Rect(20f, 172f, Mathf.Max(0f, w - 40f), 40f), Loc.T(statusMessage),
                     AuthLabel(10, FontStyle.Normal, TextAnchor.MiddleCenter, c, true));
             }
 

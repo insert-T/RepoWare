@@ -112,9 +112,7 @@ namespace RepoInsighware
         private Camera watermarkGlassCamera;
         private bool ownsWatermarkGlass;
         // The Rapid Fire settings popup gets its own glass surface while open.
-        private LiquidGlassBlur rapidGlassBlur;
-        private Camera rapidGlassCamera;
-        private bool ownsRapidGlass;
+
         // Corner radius of the Island pill, mirrored from IslandWindow each frame
         // so the glass mask matches the panel's rounded corners.
         private float islandGlassRadius = 24f;
@@ -187,7 +185,7 @@ namespace RepoInsighware
         // ============================================================
 
         private bool unlimitedGrabDistance;
-        private bool unlimitedCosmeticBoxes = true;
+        private bool unlimitedCosmeticBoxes;
         private bool highStrength;
         private bool noOverload;
 
@@ -238,8 +236,8 @@ namespace RepoInsighware
         private bool espPlayers;
         // Player label elements are chosen independently: names, distance and the
         // soft bracket box each get their own toggle in the ESP subtab.
-        private bool espPlayerShowName = true;
-        private bool espPlayerShowDistance = true;
+        private bool espPlayerShowName;
+        private bool espPlayerShowDistance;
         private bool espPlayerShowBox;
         private bool playerChams;
         private int selectedPlayerIndex;
@@ -248,7 +246,7 @@ namespace RepoInsighware
         private Vector2 playerListScroll;
 
         // Chams settings (logic lives in RepoFunctions.cs -> CHAMS).
-        private bool playerChamsShowVisible = true;
+        private bool playerChamsShowVisible;
         private float playerChamsOpacity = 0.55f;
         // Maximum world-space distance for remote-player chams. Kept independent
         // from monster/item ESP ranges so their controls never affect one another.
@@ -259,14 +257,14 @@ namespace RepoInsighware
         // Independent world chams. Defaults are deliberately disabled so existing
         // users retain the same visuals and performance until they enable the features.
         private bool monsterChams;
-        private bool monsterChamsShowVisible = true;
+        private bool monsterChamsShowVisible;
         private float monsterChamsOpacity = 0.72f;
         private float monsterChamsMaxDistance = 1500f;
         private Color monsterChamsHiddenColor = new Color(1f, 0.20f, 0.10f, 1f);
         private Color monsterChamsVisibleColor = new Color(1f, 0.68f, 0.16f, 1f);
 
         private bool itemChams;
-        private bool itemChamsShowVisible = true;
+        private bool itemChamsShowVisible;
         private float itemChamsOpacity = 0.68f;
         private float itemChamsMaxDistance = 1000f;
         private Color itemChamsHiddenColor = new Color(0.70f, 0.25f, 1f, 1f);
@@ -282,8 +280,8 @@ namespace RepoInsighware
         // VISUAL / ESP
         // ============================================================
 
-        private bool espShowName = true;
-        private bool espShowDistance = true;
+        private bool espShowName;
+        private bool espShowDistance;
         private float espMaxDistance = 250f;
         // Fixed label metrics: no longer user-adjustable (the Text Size and Height
         // sliders were removed from the ESP tab).
@@ -291,13 +289,13 @@ namespace RepoInsighware
         private const int EspLabelFontSize = 14;
 
         private bool espItems;
-        private bool espItemShowName = true;
-        private bool espItemShowValue = true;
+        private bool espItemShowName;
+        private bool espItemShowValue;
         private bool espItemShowDistance;
         // Item categories are filtered independently so both, either or neither
         // can be highlighted (two toggles instead of a single valuables-only mode).
-        private bool espItemShowRegular = true;
-        private bool espItemShowValuables = true;
+        private bool espItemShowRegular;
+        private bool espItemShowValuables;
         private bool espItemRing;
         private bool espPlayerRing;
         private float espItemMaxDistance = 25f;
@@ -394,15 +392,9 @@ namespace RepoInsighware
         private bool flashlightCrawl;
         private float flashlightIntensityMultiplier = 2f;
         private float flashlightAngle = 70f;
-        private float flashlightRefreshTimer;
 
-        // Adjust Intensity / Adjust Angle gear settings: how smoothly the
-        // value glides to its target (0 = instantly, 1 = very softly) and
-        // whether other players' flashlights are adjusted too (on by default,
-        // which matches the behaviour before the gear existed).
-        private float flashlightIntensitySmoothness = 0.35f;
-        private float flashlightAngleSmoothness = 0.35f;
-        private bool flashlightAffectOthers = true;
+        // Every flashlight function carries its own gear drawer with the value
+        // slider of THAT function - no shared sliders, no extra cards.
         private bool flashlightIntensityDrawerOpen;
         private float flashlightIntensityDrawerT;
         private float flashlightIntensityGearHover;
@@ -412,30 +404,28 @@ namespace RepoInsighware
 
         // Works While Crawling gear settings: which movement states are
         // allowed to switch the light off (none by default - it stays on
-        // through all of them) and whether the vanilla low-battery /
-        // extraction flicker is kept.
-        private bool flashlightKeepCrouch = true;
-        private bool flashlightKeepCrawl = true;
-        private bool flashlightKeepFall = true;
-        private bool flashlightKeepSlide = true;
-        private bool flashlightKeepFlicker = true;
+        // through all of them).
+        private bool flashlightKeepCrouch;
+        private bool flashlightKeepCrawl;
+        private bool flashlightKeepFall;
+        private bool flashlightKeepSlide;
         private bool flashlightCrawlDrawerOpen;
         private float flashlightCrawlDrawerT;
         private float flashlightCrawlGearHover;
 
+        // What we owe each flashlight. The game rewrites spotlight.intensity in
+        // its own Update every frame but never touches spotAngle, so only the
+        // angle needs a remembered original: the game's own value is captured
+        // immediately before our very first write and handed back exactly once
+        // when the switch is turned off.
         private sealed class FlashlightState
         {
-            public float Intensity;
-            public float Angle;
-            public float CurrentIntensity;   // smoothed value we last wrote
-            public float CurrentAngle;
+            public float RestAngle;          // the game's own spotAngle
+            public bool WroteAngle;          // we changed spotAngle, restore owed
         }
 
         private readonly Dictionary<FlashlightController, FlashlightState> flashlightStates =
             new Dictionary<FlashlightController, FlashlightState>();
-
-        private readonly List<FlashlightController> flashlightControllers =
-            new List<FlashlightController>(8);
 
         // ============================================================
         // VALUABLES
@@ -499,14 +489,11 @@ namespace RepoInsighware
         private bool gunNoRecoil;
         private bool gunNoEffects;
 
-        // Rapid Fire settings popup - opened with the animated gear next to the
-        // Rapid Fire toggle; its own GUI.Window, drawn above the menu.
-        // rapidGearAngle is an eased 0..1 open amount now (half a turn while
-        // open) - the old version spun the gear without end.
-        private const int RapidFirePopupId = 4714;
-        private Rect rapidFirePopupRect = new Rect(0f, 0f, 280f, 120f);
-        private bool rapidFirePopupOpen;
-        private float rapidGearAngle;
+        // Rapid Fire gear drawer (SELF -> WEAPONS): the same sliding in-menu
+        // drawer every other gear uses. Holds "Hold to Fire" and the fire-rate
+        // slider that used to live in a separate popup window.
+        private bool rapidFireDrawerOpen;
+        private float rapidFireDrawerT;
         private float rapidGearHover;
 
         // ============================================================
@@ -736,7 +723,7 @@ namespace RepoInsighware
 
         private bool freeShop;
         private bool shopBuyWithoutFunds;
-        private bool fastTokenSpend = true;
+        private bool fastTokenSpend;
 
         // "Spend All Tokens" (gear of Fast Token Spend): every Tax Token is
         // spent through the machine's own reward logic, split into three small
@@ -1098,7 +1085,7 @@ namespace RepoInsighware
 
             // Gear drawers: same eased approach as the Island gear, so every
             // expansion and every gear turn stays smooth and frame-rate
-            // independent. rapidGearAngle is the Rapid Fire gear's open amount.
+            // independent.
             float fovDt = Mathf.Clamp(dt, 0f, 0.05f);
             fovDrawerT = Approach(fovDrawerT, fovDrawerOpen ? 1f : 0f, 11f, fovDt);
             visionDrawerT = Approach(visionDrawerT, visionDrawerOpen ? 1f : 0f, 11f, fovDt);
@@ -1108,7 +1095,7 @@ namespace RepoInsighware
             flashlightCrawlDrawerT = Approach(flashlightCrawlDrawerT, flashlightCrawlDrawerOpen ? 1f : 0f, 11f, fovDt);
             priceDrawerT = Approach(priceDrawerT, priceDrawerOpen ? 1f : 0f, 11f, fovDt);
             tokenDrawerT = Approach(tokenDrawerT, tokenDrawerOpen ? 1f : 0f, 11f, fovDt);
-            rapidGearAngle = Approach(rapidGearAngle, rapidFirePopupOpen ? 1f : 0f, 8f, fovDt);
+            rapidFireDrawerT = Approach(rapidFireDrawerT, rapidFireDrawerOpen ? 1f : 0f, 11f, fovDt);
 
             if (HotkeyAllowed(bindMenuKey) && Input.GetKeyDown(bindMenuKey))
             {
@@ -1396,6 +1383,13 @@ namespace RepoInsighware
                 monsterChams || itemChams || mapViewOutside)
                 ApplyCameraFeatures();
 
+            // Flashlight intensity / angle: the game's FlashlightController.Update
+            // rewrites spotlight.intensity EVERY frame, so these settings must be
+            // applied here, in LateUpdate - after every Update - or they are
+            // overwritten again before the frame renders (the reason Adjust
+            // Intensity appeared to do nothing at all).
+            ApplyFlashlightSettings();
+
             // Re-record chams after the game has animated characters this frame.
             if (playerChams || monsterChams || itemChams)
             {
@@ -1623,7 +1617,9 @@ namespace RepoInsighware
             {
                 // Supply the current screen-space bounds; the capture is cropped
                 // to this window and drawn from MainWindow before its controls.
-                liquidGlassBlur.Configure(animatedRect, true, menuOpacity);
+                // The blur runs on its own slightly delayed reveal curve, so the
+                // glass backdrop materialises just after the window surface.
+                liquidGlassBlur.Configure(animatedRect, true, menuOpacity * Anim.GlassRevealEase());
 
                 if (!liquidGlassWarningLogged &&
                     liquidGlassRequestedAt >= 0f &&
@@ -1653,7 +1649,6 @@ namespace RepoInsighware
             ClampWindowToScreen();
 
             DrawEnemyPopup();
-            DrawRapidFirePopup();
             DrawIsland();
 
             // Toasts stay above the menu; the custom cursor is the final overlay.
@@ -1661,6 +1656,55 @@ namespace RepoInsighware
             if (loadingScreenStarted && loadingAlpha > 0f)
                 DrawLoadingScreen();
             DrawCustomCursor();
+        }
+
+        // ============================================================
+        // OPENING CASCADE (Glass Rise)
+        // ============================================================
+        // While the menu opens, its content appears in tiers right after the
+        // glass surface: the brand header, then the navigation rail, then the
+        // page itself. Each tier rises a few pixels and fades in. The fade is
+        // applied through GUI.contentColor (text) and GUI.backgroundColor
+        // (plates), so it also reaches controls that assign their own absolute
+        // GUI.color internally; GUI.color itself carries the tier alpha for
+        // everything drawn without an explicit override.
+
+        private const float CascadeHeaderDelay = 0.08f;
+        private const float CascadeSidebarDelay = 0.13f;
+        private const float CascadeContentDelay = 0.18f;
+        private const float CascadeTierDuration = 0.26f;
+
+        private bool cascadeTierActive;
+        private Color cascadePrevColor;
+        private Color cascadePrevContentColor;
+        private Color cascadePrevBackgroundColor;
+
+        private void BeginCascadeTier(float ease, float rise, float width, float height)
+        {
+            cascadePrevColor = GUI.color;
+            cascadePrevContentColor = GUI.contentColor;
+            cascadePrevBackgroundColor = GUI.backgroundColor;
+
+            cascadeTierActive = ease < 0.999f;
+            if (!cascadeTierActive)
+                return;
+
+            float a = Mathf.Clamp01(ease);
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(cascadePrevColor.a * a));
+            GUI.contentColor = new Color(1f, 1f, 1f, a);
+            GUI.backgroundColor = new Color(1f, 1f, 1f, a);
+            GUI.BeginGroup(new Rect(0f, (1f - a) * rise, width, height));
+        }
+
+        private void EndCascadeTier()
+        {
+            if (!cascadeTierActive)
+                return;
+
+            GUI.EndGroup();
+            GUI.color = cascadePrevColor;
+            GUI.contentColor = cascadePrevContentColor;
+            GUI.backgroundColor = cascadePrevBackgroundColor;
         }
 
         // ============================================================
@@ -2005,13 +2049,13 @@ namespace RepoInsighware
             GUI.color = new Color(1f, 1f, 1f, alpha);
             GUI.Label(
                 new Rect(card.x, card.y + 22f, card.width, 24f),
-                "INSIGHTWARE",
+                Loc.T("INSIGHTWARE"),
                 loadingTitleStyle);
 
             GUI.color = new Color(0.72f, 0.78f, 0.88f, 0.92f * alpha);
             GUI.Label(
                 new Rect(card.x, card.y + 50f, card.width, 18f),
-                loadingStepsFinished ? "Ready" : loadingCurrentLabel,
+                loadingStepsFinished ? Loc.T("Ready") : loadingCurrentLabel,
                 loadingCaptionStyle);
 
             float trackWidth = card.width - 76f;
@@ -2039,7 +2083,7 @@ namespace RepoInsighware
             GUI.color = new Color(0.62f, 0.70f, 0.82f, 0.85f * alpha);
             GUI.Label(
                 new Rect(card.x, card.y + 106f, card.width, 18f),
-                Mathf.RoundToInt(progress * 100f) + "%",
+                Mathf.RoundToInt(progress * 100f) + Loc.T("%"),
                 loadingPercentStyle);
 
             GUI.color = previousColor;
@@ -2117,7 +2161,6 @@ namespace RepoInsighware
             // Island + Watermark liquid-glass surfaces, each on its own instance.
             UpdateIslandGlass();
             UpdateWatermarkGlass();
-            UpdateRapidGlass();
         }
 
         // The menu, the Island and the watermark share one Camera.main lookup per frame.
@@ -2206,18 +2249,6 @@ namespace RepoInsighware
                 g.Configure(Watermarkss.WmBox, true, watermarkOpacity, 10f);
                 Watermarkss.WmGlassBlur = g;
             }
-        }
-
-        private void UpdateRapidGlass()
-        {
-            if (!rapidFirePopupOpen || !menuTargetVisible || activeTab != TAB_SELF)
-            {
-                ReleaseGlass(ref rapidGlassBlur, ref rapidGlassCamera, ref ownsRapidGlass);
-                return;
-            }
-            LiquidGlassBlur g = EnsureGlass(ref rapidGlassBlur, ref rapidGlassCamera, ref ownsRapidGlass);
-            if (g != null)
-                g.Configure(rapidFirePopupRect, true, menuOpacity);
         }
 
         private void ReleaseLiquidGlassBlur()
@@ -2402,7 +2433,9 @@ namespace RepoInsighware
             // Draw the crop of the blurred camera underlay first, inside this
             // window callback. Controls and labels are then rendered above it.
             if (liquidGlassBlur != null)
-                liquidGlassBlur.DrawWindow(new Rect(0f, 0f, width, height), inheritedWindowAlpha);
+                liquidGlassBlur.DrawWindow(
+                    new Rect(0f, 0f, width, height),
+                    inheritedWindowAlpha * Anim.GlassRevealEase());
 
             // Window surface: rounded, 9-sliced, tinted by the active colour scheme. The
             // GUI.Window style background is disabled, so Menu Opacity controls this surface.
@@ -2430,6 +2463,11 @@ namespace RepoInsighware
 
             GUI.color = inheritedUiTint;
 
+            // Opening cascade, tier 1: the brand header rises into place just
+            // after the glass surface appears.
+            float headerEase = Anim.MenuCascadeEase(CascadeHeaderDelay, CascadeTierDuration);
+            BeginCascadeTier(headerEase, 8f, width, height);
+
             UIThemeStyleRender.ThemePalette pal = UIThemeStyleRender.Palette;
 
             // Header: transparent iOS-style product mark, gradient wordmark and
@@ -2444,14 +2482,14 @@ namespace RepoInsighware
             GUI.color = Color.white;
             GUI.Label(
                 new Rect(53f, 7f, 235f, 20f),
-                GetHeaderBrandRich(inheritedWindowAlpha),
+                GetHeaderBrandRich(inheritedWindowAlpha * headerEase),
                 brandStyle
             );
             GUI.color = inheritedUiTint;
 
             GUI.Label(
                 new Rect(54f, 25f, 300f, 12f),
-                "R.E.P.O.",
+                Loc.T("R.E.P.O."),
                 sectionStyle
             );
 
@@ -2486,11 +2524,27 @@ namespace RepoInsighware
                 ScaleMode.StretchToFill,
                 true
             );
+            EndCascadeTier();
             GUI.color = inheritedUiTint;
 
             // Collapsible navigation rail (SidebarRail.cs): its width is animated by Anim.Rail().
+            // Opening cascade, tier 2: the rail fades and rises in right after the header.
+            // The rail applies the window alpha to every one of its own draws, so
+            // passing the scaled value fades it perfectly, icons included.
+            float railEase = Anim.MenuCascadeEase(CascadeSidebarDelay, CascadeTierDuration);
+            bool railTier = railEase < 0.999f;
+            Color railTierPrevColor = GUI.color;
+            if (railTier)
+                GUI.BeginGroup(new Rect(0f, (1f - railEase) * 10f, width, height));
+
             float sidebarX = 16f;
-            float sidebarW = DrawNavigationRail(height, inheritedWindowAlpha);
+            float sidebarW = DrawNavigationRail(height, inheritedWindowAlpha * railEase);
+
+            if (railTier)
+            {
+                GUI.EndGroup();
+                GUI.color = railTierPrevColor;
+            }
             GUI.color = inheritedUiTint;
 
             float contentX = sidebarX + sidebarW + 18f;
@@ -2520,6 +2574,10 @@ namespace RepoInsighware
             // Badges scrolled out of the page must not react under the header.
             SetHostBadgeClip(contentArea);
 
+            // Opening cascade, tier 3: the page content rises into place last.
+            float contentEase = Anim.MenuCascadeEase(CascadeContentDelay, CascadeTierDuration);
+            BeginCascadeTier(contentEase, 12f, width, height);
+
             UIThemeStyleRender.BeginRectScrollView(
                 contentArea,
                 ref contentScroll,
@@ -2535,7 +2593,7 @@ namespace RepoInsighware
             float tabOffsetX = Anim.TabDirection * Mathf.Lerp(18f, 0f, tabEase);
 
             Color previousContentColor = GUI.color;
-            GUI.color = new Color(1f, 1f, 1f, Mathf.Lerp(0.82f, 1f, tabEase));
+            GUI.color = new Color(1f, 1f, 1f, Mathf.Lerp(0.82f, 1f, tabEase) * contentEase);
 
             GUI.BeginGroup(new Rect(tabOffsetX, tabOffset, pageWidth, contentHeight + 12f));
             Rect page = new Rect(0f, 0f, pageWidth, contentHeight);
@@ -2574,6 +2632,8 @@ namespace RepoInsighware
                 GUI.color = previousContentColor;
                 GUI.EndScrollView();
             }
+
+            EndCascadeTier();
 
             // Perf probe: always report very slow frames, and report any slow draw during
             // the first frames after a tab switch.
@@ -2640,13 +2700,13 @@ namespace RepoInsighware
             switch (tab)
             {
                 case TAB_SELF:
-                    return 560f;
+                    return GetSelfContentHeight();
 
                 case TAB_UPGRADES:
                     return GetUpgradesContentHeight(width);
 
                 case TAB_MOVEMENT:
-                    return 465f;
+                    return 442f;
 
                 case TAB_PLAYER:
                     return GetPlayerTabContentHeight();
@@ -2703,13 +2763,13 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(area.x, area.y, area.width - 10f, 24f),
-                title.ToUpperInvariant(),
+                Loc.T(title).ToUpperInvariant(),
                 UIThemeStyleRender.Header
             );
 
             GUI.Label(
                 new Rect(area.x, area.y + 25f, area.width - 10f, 18f),
-                subtitle,
+                Loc.T(subtitle),
                 bodyStyle
             );
 
@@ -2740,7 +2800,7 @@ namespace RepoInsighware
                 area.x,
                 cardTop,
                 columnWidth,
-                132f
+                178f
             );
 
             DrawCard(statsCard, "STATS");
@@ -2787,6 +2847,28 @@ namespace RepoInsighware
                 ),
                 "No Tumble",
                 ref noTumble
+            );
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 127f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "Anti-Knockback",
+                ref antiKnockback
+            );
+
+            DrawToggle(
+                new Rect(
+                    statsCard.x + 12f,
+                    statsCard.y + 150f,
+                    statsCard.width - 24f,
+                    20f
+                ),
+                "Infinite Dead Head",
+                ref infiniteDeadHeadBattery
             );
 
             // GRAB
@@ -2839,14 +2921,17 @@ namespace RepoInsighware
             );
 
             // SECOND ROW
-            float secondRowY = cardTop + 144f;
+            float rapidT = Anim.Smooth01(rapidFireDrawerT);
+            float rapidExtra = RapidFireDrawerHeight * rapidT;
+            float secondRowY = cardTop + 190f;
 
             // MEDKITS - picker list; the use button is disabled when none exist.
+            // Grows with the Rapid Fire drawer so both columns stay level.
             Rect medkitCard = new Rect(
                 area.x,
                 secondRowY,
                 columnWidth,
-                328f
+                328f + rapidExtra
             );
 
             DrawMedkitCard(medkitCard);
@@ -2856,7 +2941,7 @@ namespace RepoInsighware
                 area.x + columnWidth + gap,
                 secondRowY,
                 columnWidth,
-                328f
+                328f + rapidExtra
             );
 
             DrawCard(weaponCard, "WEAPONS");
@@ -2927,13 +3012,14 @@ namespace RepoInsighware
                 ref gunRapidFire
             );
             DrawHostBadge(rapidFireRow);
-            DrawRapidFireGear(rapidFireRow);
+            DrawRapidFireGear(rapidFireRow, rapidT);
 
-            // The fire-rate slider lives in the Rapid Fire popup (gear button).
+            if (rapidT > 0.004f)
+                DrawRapidFireDrawer(weaponCard, rapidFireRow.y + 20f, rapidT);
 
             Rect extraBulletsRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 160f,
+                weaponCard.y + 160f + rapidExtra,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2946,7 +3032,7 @@ namespace RepoInsighware
             DrawSliderInt(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 184f,
+                    weaponCard.y + 184f + rapidExtra,
                     weaponCard.width - 24f,
                     22f
                 ),
@@ -2959,7 +3045,7 @@ namespace RepoInsighware
 
             Rect silentShotsRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 210f,
+                weaponCard.y + 210f + rapidExtra,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2971,7 +3057,7 @@ namespace RepoInsighware
 
             Rect noMisfireRow = HostSlot(new Rect(
                 weaponCard.x + 12f,
-                weaponCard.y + 233f,
+                weaponCard.y + 233f + rapidExtra,
                 weaponCard.width - 24f,
                 20f));
             DrawToggle(
@@ -2984,7 +3070,7 @@ namespace RepoInsighware
             DrawToggle(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 257f,
+                    weaponCard.y + 257f + rapidExtra,
                     weaponCard.width - 24f,
                     20f
                 ),
@@ -2995,7 +3081,7 @@ namespace RepoInsighware
             DrawToggle(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 281f,
+                    weaponCard.y + 281f + rapidExtra,
                     weaponCard.width - 24f,
                     20f
                 ),
@@ -3006,182 +3092,65 @@ namespace RepoInsighware
             DrawCardDescription(
                 new Rect(
                     weaponCard.x + 12f,
-                    weaponCard.y + 304f,
+                    weaponCard.y + 304f + rapidExtra,
                     weaponCard.width - 24f,
                     18f
                 ),
                 "Gun tweaks work only for host / solo."
             );
 
-            float statusY = secondRowY - area.y + 328f + 8f;
+            float statusY = secondRowY - area.y + 328f + rapidExtra + 8f;
             DrawStatus(area, statusY);
         }
 
         // ============================================================
-        // RAPID FIRE GEAR + SETTINGS POPUP
+        // RAPID FIRE GEAR + SETTINGS DRAWER
         // ============================================================
-
-        // Animated gear next to the Rapid Fire toggle, in the spirit of the
-        // Dynamic Island gear: brightens on hover and spins while the popup is
-        // open. Clicking it opens a separate settings window above the menu
-        // instead of putting the settings into the main menu.
-        private void DrawRapidFireGear(Rect row)
+        // Rapid Fire gear: same unified gear button and sliding in-menu
+        // drawer as every other gear (the old popup window is gone).
+        private void DrawRapidFireGear(Rect row, float drawerT)
         {
-            Rect gearRect = new Rect(row.xMax - 20f, row.y, 20f, 20f);
-            Event e = Event.current;
-            if (e == null)
-                return;
-
-            bool hover = gearRect.Contains(e.mousePosition);
-
-            if (e.type == EventType.Repaint)
+            if (DrawGearButton(
+                    new Rect(row.xMax - 20f, row.y, 20f, 20f),
+                    ref rapidGearHover, drawerT))
             {
-                float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
-                rapidGearHover = Approach(rapidGearHover, hover ? 1f : 0f, 14f, dt);
-
-                // rapidGearAngle (0..1) is eased in Update: the gear turns half
-                // a rotation while the popup is open and glides back on close -
-                // the endless spin of the old version is gone.
-                Color previous = GUI.color;
-
-                FillRounded(gearRect, 6f, new Color(
-                    1f, 1f, 1f,
-                    0.10f * rapidGearHover + rapidGearAngle * 0.08f));
-
-                float turn = rapidGearAngle * 180f + rapidGearHover * 25f;
-                const float size = 15f;
-                Color tint = Color.Lerp(
-                    UIThemeStyleRender.TextMuted,
-                    Color.white,
-                    Mathf.Max(rapidGearHover, rapidGearAngle));
-                GUI.color = tint;
-                GUI.DrawTexture(
-                    new Rect(
-                        gearRect.center.x - size * 0.5f,
-                        gearRect.center.y - size * 0.5f,
-                        size,
-                        size),
-                    IslandGearTexture(turn),
-                    ScaleMode.StretchToFill,
-                    true);
-                GUI.color = previous;
-            }
-
-            if (e.type == EventType.MouseDown && e.button == 0 && hover)
-            {
-                e.Use();
-                ToggleRapidFirePopup(gearRect);
+                rapidFireDrawerOpen = !rapidFireDrawerOpen;
+                featureStatus = rapidFireDrawerOpen
+                    ? "Rapid Fire settings opened."
+                    : "Rapid Fire settings closed.";
             }
         }
 
-        private void ToggleRapidFirePopup(Rect gearRect)
+        // Rapid Fire gear drawer: "Hold to Fire" and the fire-rate slider that
+        // used to open in a separate floating window.
+        private void DrawRapidFireDrawer(Rect card, float top, float t)
         {
-            rapidFirePopupOpen = !rapidFirePopupOpen;
-            if (!rapidFirePopupOpen)
-                return;
-
-            // Drop the popup just under the gear, clamped to the screen.
-            Vector2 screen = GUIUtility.GUIToScreenPoint(gearRect.center);
-            rapidFirePopupRect.x = Mathf.Clamp(
-                screen.x - rapidFirePopupRect.width * 0.5f,
-                8f,
-                Mathf.Max(8f, Screen.width - rapidFirePopupRect.width - 8f));
-            rapidFirePopupRect.y = Mathf.Clamp(
-                screen.y + 18f,
-                8f,
-                Mathf.Max(8f, Screen.height - rapidFirePopupRect.height - 8f));
-        }
-
-        private void DrawRapidFirePopup()
-        {
-            if (!rapidFirePopupOpen || !menuTargetVisible ||
-                activeTab != TAB_SELF || !stylesInitialized)
-                return;
-
-            rapidFirePopupRect = GUI.Window(
-                RapidFirePopupId,
-                rapidFirePopupRect,
-                RapidFirePopupWindow,
-                GUIContent.none,
-                modernWindowStyle);
-            GUI.BringWindowToFront(RapidFirePopupId);
-        }
-
-        private void RapidFirePopupWindow(int id)
-        {
-            float width = rapidFirePopupRect.width;
-            float height = rapidFirePopupRect.height;
-            Color previous = GUI.color;
-            float inheritedAlpha = Mathf.Clamp01(previous.a);
-
-            // Same order as the main menu window: the liquid-glass crop of the
-            // blurred backdrop first, then the themed surface with its specular
-            // edge and keyline, then every control on top.
-            if (rapidGlassBlur != null)
-                rapidGlassBlur.DrawWindow(new Rect(0f, 0f, width, height), inheritedAlpha);
-
-            GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(menuOpacity / 0.96f) * inheritedAlpha);
-            DrawRoundedSurface(new Rect(0f, 0f, width, height), windowBackground);
-
-            GUI.color = new Color(1f, 1f, 1f, 0.12f * inheritedAlpha);
-            GUI.DrawTexture(
-                new Rect(16f, 1f, Mathf.Max(0f, width - 32f), 1f),
-                Texture2D.whiteTexture,
-                ScaleMode.StretchToFill,
-                true);
-            GUI.color = new Color(1f, 1f, 1f, 0.035f * inheritedAlpha);
-            GUI.DrawTexture(
-                new Rect(1f, 12f, 1f, Mathf.Max(0f, height - 24f)),
-                Texture2D.whiteTexture,
-                ScaleMode.StretchToFill,
-                true);
-
-            GUI.color = Color.white;
-            GUI.Label(new Rect(14f, 10f, width - 54f, 22f), "Rapid Fire", brandStyle);
-
-            if (DrawActionButton(new Rect(width - 36f, 9f, 24f, 24f), "×", UIThemeStyleRender.Accent))
-                rapidFirePopupOpen = false;
-
-            DrawToggle(
-                new Rect(14f, 42f, width - 28f, 20f),
-                "Hold to Fire",
-                ref gunHoldFire
-            );
-
-            GUI.color = Color.white;
-            GUI.Label(
-                new Rect(14f, 66f, width - 28f, 16f),
-                "Hold the shoot key to fire non-stop.",
-                bodyStyle
-            );
-
-            // Fire rate: stored in seconds, shown in milliseconds (1-100 ms).
-            float sliderY = 90f;
-            GUI.Label(new Rect(14f, sliderY, 104f, 22f), "Fire rate", bodyStyle);
-
-            float next = GUI.HorizontalSlider(
-                new Rect(122f, sliderY + 6f, width - 196f, 12f),
-                gunRapidFireCooldown,
-                0.001f,
-                0.1f,
-                modernSliderStyle,
-                modernSliderThumbStyle);
-            gunRapidFireCooldown =
-                Mathf.Round(Mathf.Clamp(next, 0.001f, 0.1f) * 1000f) / 1000f;
-
-            if (IsRepaintEvent())
+            DrawGearDrawerHost(card, top, t, RapidFireDrawerHeight, gunRapidFire, (slide, width) =>
             {
-                DrawSliderValueChip(
-                    new Rect(width - 68f, sliderY + 1f, 56f, 20f),
-                    Mathf.Round(gunRapidFireCooldown * 1000f) + " ms");
-            }
+                DrawToggle(new Rect(12f, 6f + slide, width - 24f, 20f), "Hold to Fire", ref gunHoldFire);
 
-            // "No Gun Effects" moved to the main SELF -> WEAPONS card.
+                // Fire rate: stored in seconds, shown in milliseconds (1-100 ms).
+                float sliderY = 33f + slide;
+                GUI.Label(new Rect(12f, sliderY, 104f, 22f), Loc.T("Fire rate"), bodyStyle);
 
-            GUI.color = previous;
-            GUI.DragWindow(new Rect(0f, 0f, width - 42f, 34f));
+                float next = GUI.HorizontalSlider(
+                    new Rect(116f, sliderY + 6f, width - 196f, 12f),
+                    gunRapidFireCooldown,
+                    0.001f,
+                    0.1f,
+                    modernSliderStyle,
+                    modernSliderThumbStyle);
+                gunRapidFireCooldown =
+                    Mathf.Round(Mathf.Clamp(next, 0.001f, 0.1f) * 1000f) / 1000f;
+
+                if (IsRepaintEvent())
+                {
+                    DrawSliderValueChip(
+                        new Rect(width - 72f, sliderY + 1f, 60f, 20f),
+                        Mathf.Round(gunRapidFireCooldown * 1000f) + " ms");
+                }
+            });
         }
-
         // ============================================================
         // MEDKIT PICKER
         // ============================================================
@@ -3221,7 +3190,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(card.x + 12f, card.y + 34f, card.width - 24f, 16f),
-                hasMedkits ? "Available medkits: " + count : "No medkits available",
+                hasMedkits ? Loc.T("Available medkits: ") + count : Loc.T("No medkits available"),
                 featureStatusStyle ?? bodyStyle
             );
 
@@ -3239,7 +3208,7 @@ namespace RepoInsighware
             if (!hasMedkits)
             {
                 GUI.color = new Color(1f, 1f, 1f, 0.45f);
-                GUI.Label(listArea, "Nothing to use right now.\nMedkits found in the level will appear here.",
+                GUI.Label(listArea, Loc.T("Nothing to use right now.\nMedkits found in the level will appear here."),
                     medkitHintStyle);
                 GUI.color = previous;
             }
@@ -3445,7 +3414,7 @@ namespace RepoInsighware
                 area.x,
                 cardTop,
                 area.width,
-                286f
+                263f
             );
 
             DrawCard(moveCard, "MOVEMENT");
@@ -3475,20 +3444,11 @@ namespace RepoInsighware
                 ref infiniteJumps
             );
 
-            DrawToggle(
-                new Rect(
-                    moveCard.x + 12f,
-                    moveCard.y + 81f,
-                    moveCard.width - 24f,
-                    20f
-                ),
-                "Anti-Knockback",
-                ref antiKnockback
-            );
+            // Anti-Knockback moved to SELF -> STATS on user request.
 
             Rect inner = new Rect(
                 moveCard.x + 12f,
-                moveCard.y + 107f,
+                moveCard.y + 84f,
                 moveCard.width - 24f,
                 174f
             );
@@ -3505,7 +3465,7 @@ namespace RepoInsighware
                 "WASD: move  |  Space/Ctrl: up/down  |  Shift: boost"
             );
 
-            float tumbleY = cardTop + 298f;
+            float tumbleY = cardTop + 275f;
 
             Rect tumbleCard = new Rect(
                 area.x,
@@ -3523,7 +3483,7 @@ namespace RepoInsighware
                     tumbleCard.width - 24f,
                     18f
                 ),
-                "Fall hotkey: G",
+                Loc.T("Fall hotkey: G"),
                 bodyStyle
             );
 
@@ -3874,7 +3834,7 @@ namespace RepoInsighware
             if (IsRepaintEvent())
             {
                 GUI.color = UIThemeStyleRender.TextMuted;
-                GUI.Label(new Rect(x, by, 38f, 28f), "TEAM", featureStatusStyle ?? bodyStyle);
+                GUI.Label(new Rect(x, by, 38f, 28f), Loc.T("TEAM"), featureStatusStyle ?? bodyStyle);
                 GUI.color = Color.white;
             }
             x += 42f;
@@ -3914,11 +3874,11 @@ namespace RepoInsighware
                 if (repaint)
                 {
                     GUI.color = UIThemeStyleRender.TextHeader;
-                    GUI.Label(new Rect(x, top + 10f, w, 18f), "No other players found.", playerSmallStyle ?? bodyStyle);
+                    GUI.Label(new Rect(x, top + 10f, w, 18f), Loc.T("No other players found."), playerSmallStyle ?? bodyStyle);
                     GUI.color = UIThemeStyleRender.TextMuted;
                     GUI.Label(
                         new Rect(x, top + 30f, w, 30f),
-                        "Players appear here once the level has loaded.",
+                        Loc.T("Players appear here once the level has loaded."),
                         featureStatusStyle ?? bodyStyle);
                     GUI.color = Color.white;
                 }
@@ -3938,7 +3898,7 @@ namespace RepoInsighware
                 GUI.color = UIThemeStyleRender.TextMuted;
                 GUI.Label(
                     new Rect(x, top, w, 14f),
-                    playerEntries.Count + " players" + (deadCount > 0 ? " · " + deadCount + " dead" : ""),
+                    playerEntries.Count + Loc.T(" players") + (deadCount > 0 ? Loc.T(" · ") + deadCount + Loc.T(" dead") : Loc.T("")),
                     featureStatusStyle ?? bodyStyle);
                 GUI.color = Color.white;
             }
@@ -4057,7 +4017,7 @@ namespace RepoInsighware
             GUI.color = status;
             GUI.Label(
                 new Rect(row.xMax - statusW - 8f, row.y + 3f, statusW, 16f),
-                dead ? "DEAD" : "Alive",
+                dead ? Loc.T("DEAD") : Loc.T("Alive"),
                 playerValueStyle ?? bodyStyle);
 
             float barW = Mathf.Max(36f, textW * 0.55f);
@@ -4100,13 +4060,13 @@ namespace RepoInsighware
                 if (repaint)
                 {
                     GUI.color = UIThemeStyleRender.TextHeader;
-                    GUI.Label(new Rect(x, y + 8f, w, 18f), "No player selected.", playerNameStyle ?? bodyStyle);
+                    GUI.Label(new Rect(x, y + 8f, w, 18f), Loc.T("No player selected."), playerNameStyle ?? bodyStyle);
                     GUI.color = UIThemeStyleRender.TextMuted;
                     GUI.Label(
                         new Rect(x, y + 30f, w, 30f),
                         playerEntries.Count == 0
-                            ? "No other players found."
-                            : "Select a player on the left to see actions.",
+                            ? Loc.T("No other players found.")
+                            : Loc.T("Select a player on the left to see actions."),
                         playerSmallStyle ?? bodyStyle);
                     GUI.color = Color.white;
                 }
@@ -4135,7 +4095,7 @@ namespace RepoInsighware
 
                 GUI.color = GetPlayerStatusColor(fraction, dead);
                 GUI.Label(new Rect(headX + headW - 72f, y + 1f, 72f, 18f),
-                    dead ? "DEAD" : "Alive", playerValueStyle ?? bodyStyle);
+                    dead ? Loc.T("DEAD") : Loc.T("Alive"), playerValueStyle ?? bodyStyle);
 
                 string meta = FormatPlayerDistance(distance);
                 int actor = 0;
@@ -4161,7 +4121,7 @@ namespace RepoInsighware
             {
                 Color previous = GUI.color;
                 GUI.color = UIThemeStyleRender.TextMuted;
-                GUI.Label(new Rect(x, y, 80f, 15f), "HEALTH", featureStatusStyle ?? bodyStyle);
+                GUI.Label(new Rect(x, y, 80f, 15f), Loc.T("HEALTH"), featureStatusStyle ?? bodyStyle);
                 GUI.color = UIThemeStyleRender.TextHeader;
                 GUI.Label(new Rect(x, y - 1f, w, 16f),
                     FormatPlayerHealthText(fraction, current, max, dead),
@@ -4286,7 +4246,7 @@ namespace RepoInsighware
                     Mathf.Max(100f, actions.width - 300f),
                     26f
                 ),
-                cosmeticCatalogEntries.Count + " / " + cosmeticAllCatalogEntries.Count + " items  |  " + GetCosmeticIconStatus(),
+                cosmeticCatalogEntries.Count + Loc.T(" / ") + cosmeticAllCatalogEntries.Count + Loc.T(" items  |  ") + GetCosmeticIconStatus(),
                 bodyStyle
             );
 
@@ -4294,7 +4254,7 @@ namespace RepoInsighware
             float filterY = cardTop + 42f;
             GUI.Label(
                 new Rect(area.x, filterY, 58f, 24f),
-                "RARITY",
+                Loc.T("RARITY"),
                 sectionStyle
             );
 
@@ -4380,8 +4340,8 @@ namespace RepoInsighware
                 GUI.Label(
                     new Rect(area.x, y + 8f, area.width, 24f),
                     cosmeticRarityFilter == 0
-                        ? "Cosmetics catalog has not been found yet."
-                        : "No cosmetics found for the selected rarity.",
+                        ? Loc.T("Cosmetics catalog has not been found yet.")
+                        : Loc.T("No cosmetics found for the selected rarity."),
                     bodyStyle
                 );
             }
@@ -5003,7 +4963,7 @@ namespace RepoInsighware
             GUI.color = new Color(1f, 1f, 1f, 0.42f);
             GUI.Label(
                 rect,
-                string.IsNullOrEmpty(entry.Name) ? "?" : entry.Name.Substring(0, 1).ToUpperInvariant(),
+                string.IsNullOrEmpty(entry.Name) ? Loc.T("?") : entry.Name.Substring(0, 1).ToUpperInvariant(),
                 buttonStyle
             );
             GUI.color = Color.white;
@@ -7080,7 +7040,7 @@ namespace RepoInsighware
                 GUI.color = Color.white;
                 GUI.Label(
                     new Rect(inner.x + 10f, blockY, Mathf.Max(1f, inner.width - 20f), titleHeight),
-                    "PHOTO UNAVAILABLE",
+                    Loc.T("PHOTO UNAVAILABLE"),
                     spawnPreviewUnavailableTitleStyle ?? bodyStyle);
 
                 GUI.color = Color.white;
@@ -7326,7 +7286,7 @@ namespace RepoInsighware
             {
                 GUI.Label(
                     area,
-                    "No compatible item prefabs are registered yet. Press Refresh after the level has loaded.",
+                    Loc.T("No compatible item prefabs are registered yet. Press Refresh after the level has loaded."),
                     bodyStyle);
                 return;
             }
@@ -7335,7 +7295,7 @@ namespace RepoInsighware
 
             if (rows.Count == 0)
             {
-                GUI.Label(area, "No matching items. Search also checks the game's resource path.", bodyStyle);
+                GUI.Label(area, Loc.T("No matching items. Search also checks the game's resource path."), bodyStyle);
                 return;
             }
 
@@ -7451,7 +7411,7 @@ namespace RepoInsighware
                 GUI.color = UIThemeStyleRender.Accent;
                 GUI.Label(
                     new Rect(rect.xMax - 23f, rect.y + 3f, 16f, 18f),
-                    "✓",
+                    Loc.T("✓"),
                     bodyStyle);
             }
 
@@ -7703,7 +7663,7 @@ namespace RepoInsighware
             {
                 GUI.Label(
                     new Rect(card.x + 12f, card.y + 202f, card.width - 24f, 36f),
-                    "Select an item from the catalog to inspect its game prefab.",
+                    Loc.T("Select an item from the catalog to inspect its game prefab."),
                     featureStatusStyle);
             }
             else
@@ -7740,7 +7700,7 @@ namespace RepoInsighware
                 }
                 GUI.Label(
                     new Rect(card.x + 12f, card.y + 258f, card.width - 24f, 18f),
-                    string.IsNullOrEmpty(record.ResourcePath) ? "No network resource path" : record.ResourcePath,
+                    string.IsNullOrEmpty(record.ResourcePath) ? Loc.T("No network resource path") : record.ResourcePath,
                     itemSpawnPathStyle);
             }
 
@@ -7761,14 +7721,14 @@ namespace RepoInsighware
             GUI.Label(
                 new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
                 !cachedHostOrSolo
-                    ? "SPAWNING REQUIRES HOST / SOLO"
+                    ? Loc.T("SPAWNING REQUIRES HOST / SOLO")
                     : record == null
-                        ? "SELECT AN ITEM"
+                        ? Loc.T("SELECT AN ITEM")
                         : CanSpawnItemRecord(record)
-                            ? "READY TO SPAWN"
+                            ? Loc.T("READY TO SPAWN")
                             : SemiFunc.IsMultiplayer()
-                                ? "NO NETWORK RESOURCE PATH"
-                                : "LOCAL PREFAB NOT AVAILABLE",
+                                ? Loc.T("NO NETWORK RESOURCE PATH")
+                                : Loc.T("LOCAL PREFAB NOT AVAILABLE"),
                 featureStatusStyle);
         }
 
@@ -7898,7 +7858,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(card.x + 12f, card.y + 204f, card.width - 24f, 14f),
-                valuable ? "VALUABLE PREFAB" : "ITEM PREFAB",
+                valuable ? Loc.T("VALUABLE PREFAB") : Loc.T("ITEM PREFAB"),
                 featureStatusStyle);
 
             string selectedName = selectedIndex >= 0
@@ -7961,7 +7921,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(card.x + 12f, card.yMax - 14f, card.width - 24f, 10f),
-                cachedHostOrSolo ? "HOST / SOLO ACCESS" : "SPAWNING REQUIRES HOST / SOLO",
+                cachedHostOrSolo ? Loc.T("HOST / SOLO ACCESS") : Loc.T("SPAWNING REQUIRES HOST / SOLO"),
                 featureStatusStyle);
         }
 
@@ -7977,7 +7937,7 @@ namespace RepoInsighware
         {
             if (labels == null || labels.Count == 0)
             {
-                GUI.Label(area, "Catalog is empty. Press Refresh to try again.", bodyStyle);
+                GUI.Label(area, Loc.T("Catalog is empty. Press Refresh to try again."), bodyStyle);
                 return -1;
             }
 
@@ -7985,7 +7945,7 @@ namespace RepoInsighware
 
             if (rows.Count == 0)
             {
-                GUI.Label(area, "No matching entries. Try a shorter search.", bodyStyle);
+                GUI.Label(area, Loc.T("No matching entries. Try a shorter search."), bodyStyle);
                 return -1;
             }
 
@@ -8107,7 +8067,7 @@ namespace RepoInsighware
                 GUI.color = UIThemeStyleRender.Accent;
                 GUI.Label(
                     new Rect(rect.xMax - 24f, rect.y + 1f, 16f, rect.height - 2f),
-                    "✓",
+                    Loc.T("✓"),
                     bodyStyle);
             }
 
@@ -8129,7 +8089,7 @@ namespace RepoInsighware
             DrawCard(optionsCard, "COSMETIC BOX SPAWNER");
             GUI.Label(
                 new Rect(optionsCard.x + 12f, optionsCard.y + 39f, optionsCard.width - 24f, 28f),
-                "Choose the rarity to preview its actual in-game box prefab.",
+                Loc.T("Choose the rarity to preview its actual in-game box prefab."),
                 bodyStyle);
 
             const float optionGap = 7f;
@@ -8158,12 +8118,12 @@ namespace RepoInsighware
             DrawDivider(new Rect(optionsCard.x + 12f, optionsCard.y + 185f, optionsCard.width - 24f, 1f));
             GUI.Label(
                 new Rect(optionsCard.x + 12f, optionsCard.y + 198f, optionsCard.width - 24f, 35f),
-                "Selected rarity: " + cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] +
-                "\nThe preview uses the box prefab registered by the game.",
+                Loc.T("Selected rarity: ") + cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] +
+                Loc.T("\nThe preview uses the box prefab registered by the game."),
                 bodyStyle);
             GUI.Label(
                 new Rect(optionsCard.x + 12f, optionsCard.y + 239f, optionsCard.width - 24f, 22f),
-                cachedHostOrSolo ? "Spawn access: available" : "Spawn access: host / solo only",
+                cachedHostOrSolo ? Loc.T("Spawn access: available") : Loc.T("Spawn access: host / solo only"),
                 featureStatusStyle);
 
             DrawToggle(
@@ -8186,7 +8146,7 @@ namespace RepoInsighware
             DrawSpawnPreviewImage(imageRect);
             GUI.Label(
                 new Rect(previewCard.x + 12f, previewCard.y + 247f, previewCard.width - 24f, 18f),
-                cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] + " BOX",
+                cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)] + Loc.T(" BOX"),
                 sectionStyle);
             GUI.Label(
                 new Rect(previewCard.x + 12f, previewCard.y + 270f, previewCard.width - 24f, 32f),
@@ -8280,7 +8240,7 @@ namespace RepoInsighware
                 GUI.color = new Color(prev.r, prev.g, prev.b, prev.a * 0.45f);
                 GUI.Label(
                     new Rect(fieldRect.x + 8f, fieldRect.y, fieldRect.width - 12f, fieldRect.height),
-                    "Search by name...",
+                    Loc.T("Search by name..."),
                     spawnSearchHintStyle
                 );
             }
@@ -8292,7 +8252,7 @@ namespace RepoInsighware
             else
                 GUI.color = UIThemeStyleRender.TextMuted;
 
-            GUI.Label(countRect, hasText ? (shown + " / " + total) : total.ToString(), spawnSearchCountStyle);
+            GUI.Label(countRect, hasText ? (shown + Loc.T(" / ") + total) : total.ToString(), spawnSearchCountStyle);
             GUI.color = prev;
 
             return result;
@@ -8309,7 +8269,7 @@ namespace RepoInsighware
             {
                 GUI.Label(
                     area,
-                    "Catalog is empty (start a level).",
+                    Loc.T("Catalog is empty (start a level)."),
                     bodyStyle
                 );
                 return;
@@ -8326,7 +8286,7 @@ namespace RepoInsighware
             {
                 GUI.Label(
                     area,
-                    "Nothing found for \"" + (filter ?? "").Trim() + "\".",
+                    Loc.T("Nothing found for \"") + (filter ?? Loc.T("")).Trim() + Loc.T("\"."),
                     bodyStyle
                 );
                 return;
@@ -8476,18 +8436,18 @@ namespace RepoInsighware
         // DrawOverviewTab must stay in sync (same idea as the Level tab).
         private const float OverviewHeaderHeight = 49f;
         private const float OverviewCardGap = 12f;
-        private const float OverviewCameraCardHeight = 134f;   // without drawers
-        private const float OverviewFlashCardHeight = 134f;    // without drawers
-        private const float OverviewFlashValuesCardHeight = 105f;
+        private const float OverviewCameraCardHeight = 111f;   // without drawers
+        private const float OverviewFlashCardHeight = 118f;    // without drawers
         private const float OverviewModesCardHeight = 172f;
         private const float OverviewStatusHeight = 28f;
         private const float OverviewFovDrawerHeight = 40f;
         private const float OverviewVisionDrawerHeight = 112f;
         private const float OverviewFullbrightDrawerHeight = 66f;
-        private const float OverviewFlashAdjustDrawerHeight = 66f;
-        private const float OverviewCrawlDrawerHeight = 124f;
+        private const float OverviewFlashValueDrawerHeight = 40f;
+        private const float OverviewCrawlDrawerHeight = 100f;
         private const float OverviewPriceDrawerHeight = 66f;   // Economy -> VALUABLES
         private const float OverviewTokenDrawerHeight = 58f;   // Economy -> SHOP
+        private const float RapidFireDrawerHeight = 66f;       // Self -> WEAPONS
 
         // The page grows with every open drawer so nothing is ever clipped; the
         // scroll view only appears on small windows while a drawer is open.
@@ -8498,15 +8458,14 @@ namespace RepoInsighware
                 OverviewFovDrawerHeight * Anim.Smooth01(fovDrawerT) +
                 OverviewFullbrightDrawerHeight * Anim.Smooth01(fullbrightDrawerT);
             float flashExtra =
-                OverviewFlashAdjustDrawerHeight * Anim.Smooth01(flashlightIntensityDrawerT) +
-                OverviewFlashAdjustDrawerHeight * Anim.Smooth01(flashlightAngleDrawerT) +
+                OverviewFlashValueDrawerHeight * Anim.Smooth01(flashlightIntensityDrawerT) +
+                OverviewFlashValueDrawerHeight * Anim.Smooth01(flashlightAngleDrawerT) +
                 OverviewCrawlDrawerHeight * Anim.Smooth01(flashlightCrawlDrawerT);
             return OverviewHeaderHeight +
                    Mathf.Max(
                        OverviewCameraCardHeight + cameraExtra,
                        OverviewFlashCardHeight + flashExtra) +
                    OverviewCardGap +
-                   OverviewFlashValuesCardHeight + OverviewCardGap +
                    OverviewModesCardHeight + 8f +
                    OverviewStatusHeight + 8f;
         }
@@ -8534,8 +8493,8 @@ namespace RepoInsighware
             float visionExtra = OverviewVisionDrawerHeight * visionT;
             float fovExtra = OverviewFovDrawerHeight * fovT;
             float fullbrightExtra = OverviewFullbrightDrawerHeight * fullbrightT;
-            float intensityExtra = OverviewFlashAdjustDrawerHeight * intensityT;
-            float angleExtra = OverviewFlashAdjustDrawerHeight * angleT;
+            float intensityExtra = OverviewFlashValueDrawerHeight * intensityT;
+            float angleExtra = OverviewFlashValueDrawerHeight * angleT;
             float crawlExtra = OverviewCrawlDrawerHeight * crawlT;
 
             // CAMERA
@@ -8562,10 +8521,7 @@ namespace RepoInsighware
             );
             if (DrawGearButton(
                     new Rect(visionRow.xMax - 20f, visionRow.y, 20f, 20f),
-                    ref visionGearHover, visionT,
-                    !Mathf.Approximately(visionContrast, 22f) ||
-                    !Mathf.Approximately(visionSaturation, 28f) ||
-                    visionRemoveDarkness || visionNoBlindBright))
+                    ref visionGearHover, visionT))
             {
                 visionDrawerOpen = !visionDrawerOpen;
                 featureStatus = visionDrawerOpen
@@ -8573,14 +8529,6 @@ namespace RepoInsighware
                     : "Enhanced Vision settings closed.";
             }
             rowY += 23f + visionExtra;
-
-            // Infinite Dead Head
-            DrawToggle(
-                new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f),
-                "Infinite Dead Head",
-                ref infiniteDeadHeadBattery
-            );
-            rowY += 23f;
 
             // Field of View (FOV) (+ gear drawer)
             Rect fovRow = new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f);
@@ -8601,8 +8549,7 @@ namespace RepoInsighware
             );
             if (DrawGearButton(
                     new Rect(fullbrightRow.xMax - 20f, fullbrightRow.y, 20f, 20f),
-                    ref fullbrightGearHover, fullbrightT,
-                    !Mathf.Approximately(fullbrightBrightness, 1f) || fullbrightOnlyDark))
+                    ref fullbrightGearHover, fullbrightT))
             {
                 fullbrightDrawerOpen = !fullbrightDrawerOpen;
                 featureStatus = fullbrightDrawerOpen
@@ -8619,7 +8566,7 @@ namespace RepoInsighware
             if (fullbrightT > 0.004f)
                 DrawFullbrightDrawer(cameraCard, fullbrightRow.y + 20f, fullbrightT);
 
-            // FLASHLIGHT TOGGLES
+            // FLASHLIGHT
             Rect flashCard = new Rect(
                 area.x + columnWidth + OverviewCardGap,
                 cardTop,
@@ -8631,7 +8578,7 @@ namespace RepoInsighware
 
             float flashY = flashCard.y + 35f;
 
-            // Adjust Intensity (+ gear drawer)
+            // Adjust Intensity (+ gear drawer with the Intensity slider)
             Rect intensityRow = new Rect(flashCard.x + 12f, flashY, flashCard.width - 24f, 20f);
             DrawToggle(
                 new Rect(intensityRow.x, intensityRow.y, intensityRow.width - gearGutter, 20f),
@@ -8640,9 +8587,7 @@ namespace RepoInsighware
             );
             if (DrawGearButton(
                     new Rect(intensityRow.xMax - 20f, intensityRow.y, 20f, 20f),
-                    ref flashlightIntensityGearHover, intensityT,
-                    !Mathf.Approximately(flashlightIntensitySmoothness, 0.35f) ||
-                    !flashlightAffectOthers))
+                    ref flashlightIntensityGearHover, intensityT))
             {
                 flashlightIntensityDrawerOpen = !flashlightIntensityDrawerOpen;
                 featureStatus = flashlightIntensityDrawerOpen
@@ -8651,7 +8596,7 @@ namespace RepoInsighware
             }
             flashY += 23f + intensityExtra;
 
-            // Adjust Angle (+ gear drawer)
+            // Adjust Angle (+ gear drawer with the Angle slider, up to 180°)
             Rect angleRow = new Rect(flashCard.x + 12f, flashY, flashCard.width - 24f, 20f);
             DrawToggle(
                 new Rect(angleRow.x, angleRow.y, angleRow.width - gearGutter, 20f),
@@ -8660,9 +8605,7 @@ namespace RepoInsighware
             );
             if (DrawGearButton(
                     new Rect(angleRow.xMax - 20f, angleRow.y, 20f, 20f),
-                    ref flashlightAngleGearHover, angleT,
-                    !Mathf.Approximately(flashlightAngleSmoothness, 0.35f) ||
-                    !flashlightAffectOthers))
+                    ref flashlightAngleGearHover, angleT))
             {
                 flashlightAngleDrawerOpen = !flashlightAngleDrawerOpen;
                 featureStatus = flashlightAngleDrawerOpen
@@ -8680,10 +8623,7 @@ namespace RepoInsighware
             );
             if (DrawGearButton(
                     new Rect(crawlRow.xMax - 20f, crawlRow.y, 20f, 20f),
-                    ref flashlightCrawlGearHover, crawlT,
-                    !flashlightKeepCrouch || !flashlightKeepCrawl ||
-                    !flashlightKeepFall || !flashlightKeepSlide ||
-                    !flashlightKeepFlicker))
+                    ref flashlightCrawlGearHover, crawlT))
             {
                 flashlightCrawlDrawerOpen = !flashlightCrawlDrawerOpen;
                 featureStatus = flashlightCrawlDrawerOpen
@@ -8692,52 +8632,32 @@ namespace RepoInsighware
             }
             flashY += 23f + crawlExtra;
 
-            DrawCardDescription(
-                new Rect(flashCard.x + 12f, flashY + 2f, flashCard.width - 24f, 20f),
-                "Configure values below."
-            );
-
+            // The value of every function lives in ITS OWN gear drawer: no
+            // shared cards, no extra windows.
             if (intensityT > 0.004f)
-                DrawFlashAdjustDrawer(
+                DrawFlashValueDrawer(
                     flashCard, intensityRow.y + 20f, intensityT,
-                    flashlightIntensityEnabled, ref flashlightIntensitySmoothness);
+                    flashlightIntensityEnabled,
+                    "Intensity", ref flashlightIntensityMultiplier, 0.5f, 10f, "0.0x");
             if (angleT > 0.004f)
-                DrawFlashAdjustDrawer(
+                DrawFlashValueDrawer(
                     flashCard, angleRow.y + 20f, angleT,
-                    flashlightAngleEnabled, ref flashlightAngleSmoothness);
+                    flashlightAngleEnabled,
+                    "Angle", ref flashlightAngle, 1f, 180f, "0°");
             if (crawlT > 0.004f)
                 DrawCrawlDrawer(flashCard, crawlRow.y + 20f, crawlT);
 
-            // FLASHLIGHT VALUES (pushed down smoothly while any drawer opens)
-            float flashValuesY = cardTop +
-                                 Mathf.Max(
-                                     OverviewCameraCardHeight + visionExtra + fovExtra + fullbrightExtra,
-                                     OverviewFlashCardHeight + intensityExtra + angleExtra + crawlExtra) +
-                                 OverviewCardGap;
+            // WORLD VISUALS moved to VISUAL -> Visualizer. The flashlight value
+            // sliders live in the gear drawers now, so the card that used to
+            // hold them is gone and the camera modes follow directly.
+            float cardsBottom = cardTop +
+                                Mathf.Max(
+                                    OverviewCameraCardHeight + visionExtra + fovExtra + fullbrightExtra,
+                                    OverviewFlashCardHeight + intensityExtra + angleExtra + crawlExtra);
 
-            Rect flashValuesCard = new Rect(
-                area.x,
-                flashValuesY,
-                area.width,
-                OverviewFlashValuesCardHeight
-            );
-
-            DrawCard(flashValuesCard, "FLASHLIGHT VALUES");
-
-            Rect flashValuesInner = new Rect(
-                flashValuesCard.x + 12f,
-                flashValuesCard.y + 35f,
-                flashValuesCard.width - 24f,
-                60f
-            );
-
-            DrawSlider(flashValuesInner, 0f, "Intensity", ref flashlightIntensityMultiplier, 0.5f, 10f, "0.0x");
-            DrawSlider(flashValuesInner, 28f, "Angle", ref flashlightAngle, 10f, 179f, "0°");
-
-            // WORLD VISUALS moved to VISUAL -> Visualizer.
             Rect modesCard = new Rect(
                 area.x,
-                flashValuesY + OverviewFlashValuesCardHeight + OverviewCardGap,
+                cardsBottom + OverviewCardGap,
                 area.width,
                 OverviewModesCardHeight);
             DrawCameraModesCard(modesCard);
@@ -8814,17 +8734,22 @@ namespace RepoInsighware
         }
 
         // Adjust Intensity / Adjust Angle gear: change smoothness and the
-        // shared "other players' flashlights" switch.
-        private void DrawFlashAdjustDrawer(
-            Rect card, float top, float t, bool featureOn, ref float smoothness)
+        // "other players' flashlights" switch of THIS function - the two
+        // drawers are fully independent of each other.
+        // One flashlight function's gear drawer: the value slider of exactly
+        // that function, sliding in underneath its own row. The slider always
+        // writes the real setting, so what you drag is what the light gets the
+        // very next frame.
+        private void DrawFlashValueDrawer(
+            Rect card, float top, float t, bool featureOn,
+            string label, ref float value, float min, float max, string format)
         {
-            float local = smoothness;
-            DrawGearDrawerHost(card, top, t, OverviewFlashAdjustDrawerHeight, featureOn, (slide, width) =>
+            float localValue = value;
+            DrawGearDrawerHost(card, top, t, OverviewFlashValueDrawerHeight, featureOn, (slide, width) =>
             {
-                DrawSlider(new Rect(12f, 8f + slide, width - 24f, 22f), 0f, "Smoothness", ref local, 0f, 1f, "0.00");
-                DrawToggle(new Rect(12f, 34f + slide, width - 24f, 20f), "Other Players' Flashlights", ref flashlightAffectOthers);
+                DrawSlider(new Rect(12f, 8f + slide, width - 24f, 22f), 0f, label, ref localValue, min, max, format);
             });
-            smoothness = local;
+            value = localValue;
         }
 
         // Works While Crawling gear: which states may switch the light off and
@@ -8837,17 +8762,15 @@ namespace RepoInsighware
                 DrawToggle(new Rect(12f, 27f + slide, width - 24f, 20f), "Keep On While Crawling", ref flashlightKeepCrawl);
                 DrawToggle(new Rect(12f, 49f + slide, width - 24f, 20f), "Keep On While Falling", ref flashlightKeepFall);
                 DrawToggle(new Rect(12f, 71f + slide, width - 24f, 20f), "Keep On While Sliding", ref flashlightKeepSlide);
-                DrawToggle(new Rect(12f, 95f + slide, width - 24f, 20f), "Keep Low-Battery Flicker", ref flashlightKeepFlicker);
             });
         }
 
         // One gear button for the whole menu - Rapid Fire, FOV and every new
         // settings gear share the same visuals and motion: a soft disc on
         // hover, a quarter-turn twitch under the mouse and an eased half turn
-        // while its drawer is open (never an endless spin). The optional accent
-        // dot marks a function whose gear settings differ from their defaults.
+        // while its drawer is open (never an endless spin).
         // Returns true when the gear was clicked.
-        private bool DrawGearButton(Rect rect, ref float hoverT, float openT, bool customized)
+        private bool DrawGearButton(Rect rect, ref float hoverT, float openT)
         {
             Event e = Event.current;
             bool hover = e != null && rect.Contains(e.mousePosition);
@@ -8890,13 +8813,6 @@ namespace RepoInsighware
                 ScaleMode.StretchToFill,
                 true);
 
-            if (customized)
-            {
-                Color dot = UIThemeStyleRender.Accent;
-                dot.a = 0.95f;
-                FillRounded(new Rect(rect.xMax - 5f, rect.y + 1f, 5f, 5f), 2.5f, dot);
-            }
-
             GUI.color = previous;
             return clicked;
         }
@@ -8906,7 +8822,7 @@ namespace RepoInsighware
         // gear in the menu.
         private void DrawFovGear(Rect rect)
         {
-            if (DrawGearButton(rect, ref fovGearHover, Anim.Smooth01(fovDrawerT), false))
+            if (DrawGearButton(rect, ref fovGearHover, Anim.Smooth01(fovDrawerT)))
             {
                 fovDrawerOpen = !fovDrawerOpen;
                 featureStatus = fovDrawerOpen ? "FOV settings opened." : "FOV settings closed.";
@@ -9075,8 +8991,7 @@ namespace RepoInsighware
             // value that is left untouched.
             if (DrawGearButton(
                     new Rect(priceRow.xMax - 20f, priceRow.y, 20f, 20f),
-                    ref priceGearHover, priceT,
-                    priceOnlyCart || priceMinValue > 0f))
+                    ref priceGearHover, priceT))
             {
                 priceDrawerOpen = !priceDrawerOpen;
                 featureStatus = priceDrawerOpen
@@ -9146,7 +9061,7 @@ namespace RepoInsighware
                     valCard.width - 24f,
                     22f
                 ),
-                "Multiplier applies to current prices. Slider: x0.1 to x10.",
+                Loc.T("Multiplier applies to current prices. Slider: x0.1 to x10."),
                 bodyStyle
             );
 
@@ -9169,7 +9084,7 @@ namespace RepoInsighware
                     95f,
                     22f
                 ),
-                "Add amount",
+                Loc.T("Add amount"),
                 bodyStyle
             );
 
@@ -9205,7 +9120,7 @@ namespace RepoInsighware
                     95f,
                     22f
                 ),
-                "Remove amount",
+                Loc.T("Remove amount"),
                 bodyStyle
             );
 
@@ -9236,7 +9151,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(moneyCard.x + 12f, moneyCard.y + 99f, 95f, 22f),
-                "Set balance",
+                Loc.T("Set balance"),
                 bodyStyle
             );
 
@@ -9275,7 +9190,7 @@ namespace RepoInsighware
             float topY = tokenCard.y + 35f;
             GUI.Label(
                 new Rect(tokenCard.x + 12f, topY, 48f, 22f),
-                "Amount",
+                Loc.T("Amount"),
                 bodyStyle
             );
 
@@ -9292,7 +9207,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(tokenCard.x + 12f, tokenCard.y + 62f, labelColW, 24f),
-                "SELF",
+                Loc.T("SELF"),
                 bodyStyle
             );
 
@@ -9353,7 +9268,7 @@ namespace RepoInsighware
             // Fast Token Spend gear: the "Spend All Tokens Now" function.
             if (DrawGearButton(
                     new Rect(fastTokenRow.xMax - 20f, fastTokenRow.y, 20f, 20f),
-                    ref tokenGearHover, tokenT, false))
+                    ref tokenGearHover, tokenT))
             {
                 tokenDrawerOpen = !tokenDrawerOpen;
                 featureStatus = tokenDrawerOpen
@@ -9367,7 +9282,7 @@ namespace RepoInsighware
             GUI.Label(
                 new Rect(shopCard.x + 12f, shopCard.y + 105f + tokenExtra,
                     shopCard.width - 24f, 18f),
-                "Tokens can be inserted into the reward machine without waiting for its animation.",
+                Loc.T("Tokens can be inserted into the reward machine without waiting for its animation."),
                 bodyStyle
             );
 
@@ -9407,9 +9322,16 @@ namespace RepoInsighware
 
                 GUI.Label(
                     new Rect(12f, 34f + slide, width - 24f, 16f),
-                    "Spends every Tax Token in three small steps so the game never freezes.",
+                    Loc.T("Spends every Tax Token in three small steps so the game never freezes."),
                     bodyStyle);
             });
+        }
+
+        // The Self page grows with the Rapid Fire drawer and the taller
+        // STATS card (Anti-Knockback moved here from Movement).
+        private float GetSelfContentHeight()
+        {
+            return 606f + RapidFireDrawerHeight * Anim.Smooth01(rapidFireDrawerT);
         }
 
         // The Economy page grows with its open drawers (same idea as Overview).
@@ -9569,7 +9491,7 @@ namespace RepoInsighware
                 // even on themes where Accent is close to TextHeader.
                 Color prev = GUI.color;
                 GUI.color = UIThemeStyleRender.TextHeader;
-                GUI.Label(rect, label, buttonStyle);
+                GUI.Label(rect, Loc.T(label), buttonStyle);
                 GUI.color = prev;
             }
 
@@ -9720,7 +9642,7 @@ namespace RepoInsighware
                 : "No moon tier";
             GUI.Label(
                 new Rect(moonCard.x + 12f, moonCard.y + 88f, moonCard.width - 24f, 14f),
-                "Current moon tier: " + actualMoonLevel + " — " + currentMoonName,
+                Loc.T("Current moon tier: ") + actualMoonLevel + Loc.T(" — ") + currentMoonName,
                 featureStatusStyle
             );
 
@@ -9749,7 +9671,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(area.x, area.y, labelW, 22f),
-                "Levels Completed",
+                Loc.T("Levels Completed"),
                 bodyStyle
             );
 
@@ -9873,7 +9795,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(selectorCard.x + 12f, selectorCard.y + 30f, selectorCard.width - 24f, 16f),
-                "Levels (horizontal scroll; click to select):",
+                Loc.T("Levels (horizontal scroll; click to select):"),
                 featureStatusStyle
             );
 
@@ -9888,7 +9810,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(selectorCard.x + 12f, selectorCard.y + 90f, selectorCard.width - 24f, 20f),
-                "Selected: " + selectedName,
+                Loc.T("Selected: ") + selectedName,
                 bodyStyle
             );
 
@@ -10020,7 +9942,7 @@ namespace RepoInsighware
         {
             if (levelLabels.Count == 0)
             {
-                GUI.Label(area, "No levels found.", bodyStyle);
+                GUI.Label(area, Loc.T("No levels found."), bodyStyle);
                 return;
             }
 
@@ -10130,7 +10052,7 @@ namespace RepoInsighware
 
             GUI.Label(
                 new Rect(rect.x + 10f, rect.y + 3f, rect.width - 20f, 22f),
-                featureStatus,
+                Loc.T(featureStatus),
                 featureStatusStyle
             );
         }
@@ -10162,7 +10084,7 @@ namespace RepoInsighware
         {
             GUI.Label(
                 new Rect(area.x, area.y + y, 112f, 22f),
-                label,
+                Loc.T(label),
                 bodyStyle
             );
 
@@ -10194,7 +10116,7 @@ namespace RepoInsighware
         {
             GUI.Label(
                 new Rect(area.x, area.y + y, 112f, 22f),
-                label,
+                Loc.T(label),
                 bodyStyle
             );
 
@@ -10248,6 +10170,46 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 if (!cachedHostOrSolo)
                     featureStatus = label + " enabled (works only for host / solo).";
+            }
+
+            // Every function starts switched off in default.cfg, so enabling a
+            // master for the first time must still produce a visible result:
+            // if none of its elements is selected yet, the basic elements are
+            // turned on. The stored defaults themselves stay off.
+            if (value && label == "Show Session Plaque" &&
+                !(plaqueShowTime || plaqueShowFps || plaqueShowPing ||
+                  plaqueShowCart || plaqueShowKills || plaqueShowDeaths))
+            {
+                plaqueShowTime = true;
+                plaqueShowFps = true;
+                plaqueShowPing = true;
+                plaqueShowCart = true;
+            }
+
+            if (value && label == "Monster Labels" &&
+                !(espShowName || espShowDistance || espMonsterSnaplines ||
+                  espMonsterBox || espMonsterRing || espMonsterHealth))
+            {
+                espShowName = true;
+                espShowDistance = true;
+            }
+
+            if (value && label == "Show Players Through Walls" &&
+                !(espPlayerShowName || espPlayerShowDistance || espPlayerShowBox ||
+                  espPlayerSnaplines || espPlayerRing))
+            {
+                espPlayerShowName = true;
+                espPlayerShowDistance = true;
+            }
+
+            if (value && label == "Item Labels" &&
+                !(espItemShowName || espItemShowValue || espItemShowDistance ||
+                  espItemRing || espItemShowRegular || espItemShowValuables))
+            {
+                espItemShowName = true;
+                espItemShowValue = true;
+                espItemShowRegular = true;
+                espItemShowValuables = true;
             }
 
             if (label.StartsWith("Immortality", StringComparison.Ordinal))
@@ -10342,7 +10304,7 @@ namespace RepoInsighware
                 GUI.color = new Color(1f, 1f, 1f, 0.42f);
                 GUI.Label(
                     new Rect(rect.x + 8f, rect.y + 1f, rect.width - 16f, rect.height - 2f),
-                    label,
+                    Loc.T(label),
                     buttonStyle);
 
                 GUI.color = previous;
@@ -10436,7 +10398,7 @@ namespace RepoInsighware
 
                 GUI.Label(
                     new Rect(drawRect.x + 8f, drawRect.y + 1f, Mathf.Max(1f, drawRect.width - 16f), Mathf.Max(1f, drawRect.height - 2f)),
-                    label,
+                    Loc.T(label),
                     buttonStyle
                 );
 
@@ -10491,7 +10453,7 @@ namespace RepoInsighware
 
                 GUI.Label(
                     new Rect(rect.x + 10f, rect.y, rect.width - 64f, rect.height),
-                    label,
+                    Loc.T(label),
                     bodyStyle
                 );
 
@@ -10678,6 +10640,17 @@ namespace RepoInsighware
                 )
             );
 
+            // Language: English (default) or Russian. The choice is stored
+            // with the other interface settings.
+            DrawLanguagePicker(
+                new Rect(
+                    card.x + 14f,
+                    card.y + 172f,
+                    card.width - 28f,
+                    26f
+                )
+            );
+
             GUI.Label(
                 new Rect(
                     card.x + 14f,
@@ -10685,7 +10658,7 @@ namespace RepoInsighware
                     card.width - 28f,
                     52f
                 ),
-                "Watermark controls the small top-left overlay.\nMenu opacity affects the complete menu surface.\nColor scheme recolors the whole interface and is remembered.",
+                Loc.T("Watermark controls the small top-left overlay.\nMenu opacity affects the complete menu surface.\nColor scheme recolors the whole interface. Language switches all menu text. Both are remembered."),
                 bodyStyle
             );
 
@@ -10732,7 +10705,7 @@ namespace RepoInsighware
             GUI.color = UIThemeStyleRender.TextHeader;
             GUI.Label(
                 new Rect(rect.x + 12f, rect.y + 6f, rect.width - 24f, 20f),
-                title,
+                Loc.T(title),
                 UIThemeStyleRender.Section
             );
 
@@ -10766,7 +10739,7 @@ namespace RepoInsighware
 
         private void DrawRestrictionNote(Rect rect, string text)
         {
-            GUI.Label(rect, text, featureStatusStyle ?? bodyStyle);
+            GUI.Label(rect, Loc.T(text), featureStatusStyle ?? bodyStyle);
         }
 
         // ============================================================
@@ -10915,7 +10888,7 @@ namespace RepoInsighware
             }
 
             GUI.color = new Color(0.12f, 0.10f, 0.05f, 0.95f);
-            GUI.Label(badge, "!", hostBadgeMarkStyle);
+            GUI.Label(badge, Loc.T("!"), hostBadgeMarkStyle);
             GUI.color = prev;
         }
 
@@ -10999,14 +10972,14 @@ namespace RepoInsighware
             }
 
             GUI.color = new Color(1f, 1f, 1f, alpha);
-            GUI.Label(box, HostBadgeTip, hostBadgeTipStyle);
+            GUI.Label(box, Loc.T(HostBadgeTip), hostBadgeTipStyle);
 
             GUI.color = prev;
         }
 
         private void DrawCardDescription(Rect rect, string text)
         {
-            GUI.Label(rect, text, bodyStyle);
+            GUI.Label(rect, Loc.T(text), bodyStyle);
         }
 
         private static void DrawDivider(Rect rect)
@@ -11197,7 +11170,6 @@ namespace RepoInsighware
         public bool FlashlightKeepCrawlEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepCrawl;
         public bool FlashlightKeepFallEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepFall;
         public bool FlashlightKeepSlideEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepSlide;
-        public bool FlashlightKeepFlickerEnabled => flashlightKeepFlicker;
 
         // Session Plaque "Deaths" counter: called from the player death patch
         // whenever the local player actually dies (not when Immortality skips it).

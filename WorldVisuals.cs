@@ -148,8 +148,16 @@ namespace RepoInsighware
         private static Vector3 visualCamPos;
         private static float visualFrameTime;
         private static float visualFrameDt;
-        private static float visualPixX, visualPixY, visualPixW, visualPixH;
-        private static float visualProjScaleY;      // proj.m11 * pixelHeight / 2  -> px per metre at depth 1
+        private static float visualProjScaleY;      // proj.m11 * displayHeight / 2 -> px per metre at depth 1
+
+        // Screen rect the game actually displays its rendered picture in - see
+        // GetVisualDisplayRect. The GL lines AND every ESP label/box must land
+        // inside THIS rect, not the full screen, or they slide against the image.
+        private static RectTransform visualDisplayRT;
+        private static Canvas visualDisplayCanvas;
+        private static bool visualDisplaySearched;
+        private static float visualDisplayNextSearch;
+        private static readonly Vector3[] visualDisplayCorners = new Vector3[4];
 
         private enum VisualLayer { Fill, Glow, Core }
 
@@ -407,7 +415,12 @@ namespace RepoInsighware
 
             visualLineMaterial.SetPass(0);
             GL.PushMatrix();
-            GL.LoadPixelMatrix();
+            // EXPLICIT GUI-compatible pixel matrix: (0,0) at the top-left of the
+            // screen, y growing downward - the very same space GUI.DrawTexture
+            // and the 2D ESP labels draw in. The old no-argument
+            // GL.LoadPixelMatrix() did not match that space, which is why the 3D
+            // lines floated off their objects while every 2D label sat still.
+            GL.LoadPixelMatrix(0f, Screen.width, Screen.height, 0f);
             try
             {
                 // 1) soft fills
@@ -451,45 +464,136 @@ namespace RepoInsighware
         // FRAME PREPARATION  (data gathering + projection, no drawing)
         // ============================================================
 
-        // Rebuilds the projection from the camera TRANSFORM, never from the engine's
-        // render-time matrices. projectionMatrix/worldToCameraMatrix are snapshots taken
-        // when the camera last rendered: the frame is first prepared during the Layout
-        // GUI pass, before this frame's render, so those matrices still hold last
-        // frame's pose. Everything projected through them then lags the rendered
-        // picture by one frame and swims while the camera turns - the value rings
-        // were the most visible victims, being thin lines around small objects.
-        // The labels never drifted because EspWorldToViewport already reads the
-        // live transform every Repaint; worldToLocalMatrix + fov/aspect are plain
-        // transform data and always describe the frame being drawn.
+        // Rebuilds the view-projection from the camera's own render matrices.
+        //
+        // This runs during the OnGUI REPAINT pass, which happens AFTER this
+        // frame's camera render - so projectionMatrix / worldToCameraMatrix
+        // describe exactly the picture the lines are being drawn over, with no
+        // lag and no swimming while the camera turns.
+        //
+        // The old rebuild from the camera TRANSFORM was wrong in a fatal way:
+        // cam.transform.worldToLocalMatrix is NOT a view matrix. A Unity camera
+        // looks down its local -Z axis (worldToCameraMatrix negates Z), so
+        // feeding worldToLocalMatrix into the perspective matrix flipped the
+        // sign of clip w: points BEHIND the camera passed the depth test and
+        // points in front failed it. Every world visual then projected mirrored
+        // and drifted across the screen, anchored to nothing - exactly the
+        // "world visuals are broken / floating" report. The correct pair is
+        // projectionMatrix * worldToCameraMatrix, which also handles custom
+        // projection, FOV zoom and orthographic cameras for free.
         private void VisualRefreshProjection(Camera cam)
         {
-            Matrix4x4 proj;
-            if (cam.orthographic)
-            {
-                proj = cam.projectionMatrix;
-            }
-            else
-            {
-                float aspect = cam.aspect;
-                if (!(aspect > 0f) || float.IsNaN(aspect) || float.IsInfinity(aspect))
-                    aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 1f;
-
-                proj = Matrix4x4.Perspective(
-                    cam.fieldOfView, aspect, cam.nearClipPlane, cam.farClipPlane);
-            }
+            Matrix4x4 proj = cam.projectionMatrix;
 
             visualFrameCam = cam;
-            visualVP = proj * cam.transform.worldToLocalMatrix;
+            visualVP = proj * cam.worldToCameraMatrix;
             visualCamPos = cam.transform.position;
-            // The lines are drawn over the finished picture, so they need screen pixels. The
-            // camera's own pixelRect belongs to the texture it renders into, whose size differs.
-            visualPixX = 0f;
-            visualPixY = 0f;
-            visualPixW = Screen.width;
-            visualPixH = Screen.height;
-            visualProjScaleY = proj.m11 * visualPixH * 0.5f;
+            // Pixel scale for line widths and marker sizes: the picture is
+            // displayed inside the game's render-texture rect, not full screen
+            // (see GetVisualDisplayRect).
+            visualProjScaleY = proj.m11 * GetVisualDisplayRect().height * 0.5f;
             visualFrameTime = Time.unscaledTime;
             visualFrameDt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
+        }
+
+        // ============================================================
+        // DISPLAY RECT OF THE GAME'S RENDERED PICTURE
+        //
+        // R.E.P.O. does NOT render the world onto the screen directly. The main
+        // camera renders into a render texture, and the finished picture is shown
+        // by the UI object "Render Texture Main" (a RectTransform on a canvas),
+        // letterboxed / stretched / framed by the game's own camera look and its
+        // "Post Processing Overlay" - this is the game itself distorting the
+        // picture. Camera NDC mapped onto the FULL screen therefore lands beside
+        // the real image, and the mismatch is constant in screen pixels: large
+        // nearby visuals still look anchored while small distant ones visibly
+        // slide off their objects - exactly the "the farther I am, the more the
+        // 3D visuals drift" report.
+        //
+        // Every world-anchored overlay maps camera coordinates into the display
+        // rect of that render texture instead. The picture is shown by a linear
+        // UV mapping of the texture onto the rect, so mapping NDC linearly into
+        // the same rect reproduces EXACTLY however the game scales, stretches
+        // or offsets the image - including its own distortion. Falls back to
+        // the full screen if the object cannot be found, which matches the old
+        // behaviour.
+        //
+        // The rect is returned in screen pixels with a BOTTOM-left origin; its only
+        // consumer, EspViewportToScreen, converts it to GUI space (top-left
+        // origin, y down) - the space every overlay, 2D and 3D, draws in.
+        private static Rect GetVisualDisplayRect()
+        {
+            if (visualDisplayRT == null)
+            {
+                // GameObject.Find is expensive: search at most every 2 seconds.
+                if (!visualDisplaySearched || Time.unscaledTime >= visualDisplayNextSearch)
+                {
+                    visualDisplaySearched = true;
+                    visualDisplayNextSearch = Time.unscaledTime + 2f;
+                    visualDisplayRT = null;
+                    visualDisplayCanvas = null;
+                    try
+                    {
+                        GameObject go = GameObject.Find("Render Texture Main");
+                        if (go != null)
+                        {
+                            visualDisplayRT = go.GetComponent<RectTransform>();
+                            visualDisplayCanvas = go.GetComponentInParent<Canvas>();
+                        }
+                    }
+                    catch
+                    {
+                        visualDisplayRT = null;
+                    }
+                }
+
+                if (visualDisplayRT == null)
+                    return new Rect(0f, 0f, Screen.width, Screen.height);
+            }
+
+            try
+            {
+                if (!visualDisplayRT.gameObject.activeInHierarchy)
+                    return new Rect(0f, 0f, Screen.width, Screen.height);
+
+                visualDisplayRT.GetWorldCorners(visualDisplayCorners);
+
+                // Screen Space - Overlay canvas: world corners are already
+                // screen pixels (bottom-left origin). Other canvas modes need
+                // their camera to convert.
+                Vector3 bl = visualDisplayCorners[0];
+                Vector3 tr = visualDisplayCorners[2];
+                if (visualDisplayCanvas != null &&
+                    visualDisplayCanvas.renderMode != RenderMode.ScreenSpaceOverlay &&
+                    visualDisplayCanvas.worldCamera != null)
+                {
+                    bl = visualDisplayCanvas.worldCamera.WorldToScreenPoint(bl);
+                    tr = visualDisplayCanvas.worldCamera.WorldToScreenPoint(tr);
+                }
+
+                float xMin = Mathf.Min(bl.x, tr.x);
+                float xMax = Mathf.Max(bl.x, tr.x);
+                float yMin = Mathf.Min(bl.y, tr.y);
+                float yMax = Mathf.Max(bl.y, tr.y);
+
+                // Sanity: a collapsed or absurd rect means the UI is not in a
+                // displayable state - use the full screen instead of garbage.
+                float w = xMax - xMin;
+                float h = yMax - yMin;
+                if (w < 16f || h < 16f ||
+                    w > Screen.width * 2f || h > Screen.height * 2f)
+                {
+                    return new Rect(0f, 0f, Screen.width, Screen.height);
+                }
+
+                return new Rect(xMin, yMin, w, h);
+            }
+            catch
+            {
+                visualDisplayRT = null;
+                visualDisplayCanvas = null;
+                return new Rect(0f, 0f, Screen.width, Screen.height);
+            }
         }
 
         private void VisualPrepareFrame(Camera cam)
@@ -2020,8 +2124,9 @@ namespace RepoInsighware
                     continue;
 
                 int meters;
-                Vector2 pin = SnapEsp(l.Id, EspKindWorldTag,
-                    new Vector2(sp.x, Screen.height - sp.y), depth, out meters);
+                // sp is already in GUI screen pixels (see VisualToScreen) - the
+                // same space every ESP label draws in - so no flip is needed.
+                Vector2 pin = SnapEsp(l.Id, EspKindWorldTag, sp, depth, out meters);
                 Rect r = new Rect(pin.x - w * 0.5f, pin.y - h - anchorGap, w, h);
                 if (r.xMax < 0f || r.yMax < 0f || r.x > Screen.width || r.y > Screen.height)
                     continue;
@@ -2321,24 +2426,34 @@ namespace RepoInsighware
             return visualVP.m30 * w.x + visualVP.m31 * w.y + visualVP.m32 * w.z + visualVP.m33;
         }
 
-        // World -> screen pixels (bottom-left origin, same as WorldToScreenPoint).
+        // World -> screen pixels in GUI space: origin at the TOP-LEFT of the
+        // screen, y growing DOWNWARD - the very same point the 2D ESP visuals
+        // (labels, boxes, cart HUD) hand to GUI.DrawTexture / GUI.Label.
+        //
+        // This is deliberately the EXACT anchor chain of the 2D visuals:
+        // EspWorldToViewport, which shares the per-frame camera basis and the
+        // camera's real projection matrix with every label, then
+        // EspViewportToScreen, which maps into the rect the game actually
+        // displays its rendered picture in. The 2D visuals are pixel-perfect on
+        // the game's distorted picture; the 3D visuals now read the same basis,
+        // the same matrix, the same display rect and the same screen mapping,
+        // so they cannot disagree with them or float off their objects.
         // False when the point is behind the near plane.
         private static bool VisualToScreen(Vector3 w, out Vector2 s, out float depth)
         {
-            float cw = visualVP.m30 * w.x + visualVP.m31 * w.y + visualVP.m32 * w.z + visualVP.m33;
-            depth = cw;
-            if (cw < VisualNear * 0.5f)
+            s = default(Vector2);
+            if (visualFrameCam == null)
             {
-                s = default(Vector2);
+                depth = -1f;
                 return false;
             }
 
-            float cx = visualVP.m00 * w.x + visualVP.m01 * w.y + visualVP.m02 * w.z + visualVP.m03;
-            float cy = visualVP.m10 * w.x + visualVP.m11 * w.y + visualVP.m12 * w.z + visualVP.m13;
-            float inv = 1f / cw;
-            s = new Vector2(
-                visualPixX + (cx * inv * 0.5f + 0.5f) * visualPixW,
-                visualPixY + (cy * inv * 0.5f + 0.5f) * visualPixH);
+            Vector3 viewport = EspWorldToViewport(visualFrameCam, w);
+            depth = viewport.z;
+            if (viewport.z <= 0f || viewport.z < VisualNear * 0.5f)
+                return false;
+
+            s = EspViewportToScreen(viewport);
             return true;
         }
 

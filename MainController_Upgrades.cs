@@ -176,7 +176,7 @@ namespace RepoInsighware
             // Summary line.
             GUI.Label(
                 new Rect(area.x, y, area.width, UpSummaryH),
-                upgradeEntries.Length + " upgrades  |  " + totalLevels + " levels",
+                upgradeEntries.Length + Loc.T(" upgrades  |  ") + totalLevels + Loc.T(" levels"),
                 featureStatusStyle ?? bodyStyle
             );
             y += UpSummaryH;

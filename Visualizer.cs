@@ -384,10 +384,7 @@ namespace RepoInsighware
                 "Show Session Plaque", ref sessionStatsEnabled);
             if (DrawGearButton(
                     new Rect(plaqueRow.xMax - 20f, plaqueRow.y, 20f, 20f),
-                    ref plaqueGearHover, plaqueT,
-                    !plaqueShowTime || !plaqueShowFps || !plaqueShowPing || !plaqueShowCart ||
-                    plaqueShowKills || plaqueShowDeaths || plaqueCompact ||
-                    !Mathf.Approximately(plaqueOpacity, 1f)))
+                    ref plaqueGearHover, plaqueT))
             {
                 plaqueDrawerOpen = !plaqueDrawerOpen;
                 featureStatus = plaqueDrawerOpen
@@ -401,7 +398,7 @@ namespace RepoInsighware
             DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 20f),
                 "Count-Up Animation", ref sessionStatsAnimate);
             GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 82f + plaqueExtra, statsCard.width - 24f, 18f),
-                "Drag the plaque anywhere while the menu is open.", featureStatusStyle);
+                Loc.T("Drag the plaque anywhere while the menu is open."), featureStatusStyle);
             y += VisualizerStatsCardHeight + plaqueExtra + 12f;
 
             Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
@@ -412,7 +409,7 @@ namespace RepoInsighware
             if (islandWasEnabled != islandEnabled)
                 MarkUiCfgDirty();
             GUI.Label(new Rect(islandCard.x + 12f, islandCard.y + 60f, islandCard.width - 24f, 18f),
-                "Drag to move. Press its gear to choose what it shows.", featureStatusStyle);
+                Loc.T("Drag to move. Press its gear to choose what it shows."), featureStatusStyle);
             y += VisualizerIslandCardHeight + 12f;
 
             // Moved from Overview: noise indicator + enemy trajectory card.
@@ -873,7 +870,7 @@ namespace RepoInsighware
                 {
                     GUI.color = new Color(1f, 1f, 1f, alpha);
                     GUI.Label(new Rect(plaque.x + 12f, rowY, 80f, 16f),
-                        rows[i].Label, statsLabelStyle ?? bodyStyle);
+                        Loc.T(rows[i].Label), statsLabelStyle ?? bodyStyle);
                     GUI.color = new Color(1f, 1f, 1f, alpha);
                     GUI.Label(new Rect(plaque.xMax - 92f, rowY - 1f, 80f, 18f),
                         rows[i].Value,

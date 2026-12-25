@@ -65,7 +65,7 @@ namespace RepoInsighware
 
             const float labelW = 112f;
             const float gap = 6f;
-            GUI.Label(new Rect(x, cy + 2f, labelW, 22f), "Valuable Spawn", bodyStyle);
+            GUI.Label(new Rect(x, cy + 2f, labelW, 22f), Loc.T("Valuable Spawn"), bodyStyle);
 
             float buttonW = (w - labelW - gap * 2f) / 3f;
             for (int i = 0; i < LevelGenValuableLabels.Length; i++)
@@ -122,7 +122,7 @@ namespace RepoInsighware
         private void DrawLevelRunRule(Rect row, string label, ref bool value, string description)
         {
             DrawToggle(row, label, ref value);
-            GUI.Label(new Rect(row.x, row.y + 23f, row.width, 36f), description, levelRunNoteStyle);
+            GUI.Label(new Rect(row.x, row.y + 23f, row.width, 36f), Loc.T(description), levelRunNoteStyle);
         }
 
         // ------------------------------------------------------------
