@@ -1695,6 +1695,20 @@ namespace RepoInsighware
             "PaniniProjection", "Tonemapping", "AmbientOcclusion"
         };
 
+        // Extra effects disabled only with "Don't Blind From Bright": the
+        // blinding white / glare effects some rooms and events apply.
+        private static readonly string[] VisionBrightEffectNames =
+        {
+            "LightLeak", "Anamorphic", "SunBeams", "LensFlare", "Glare", "Flash"
+        };
+
+        // How far the enhanced view reaches. "Remove Darkness Fully" (gear of
+        // Enhanced Vision) pushes this far beyond the default.
+        private float CurrentVisionDistance
+        {
+            get { return visionRemoveDarkness ? 120f : EnhancedVisionDistance; }
+        }
+
         private void ApplyEnhancedVisionPostProcessing()
         {
             // Re-scan on a throttle rather than once: REPO can load extra volume
@@ -1759,16 +1773,42 @@ namespace RepoInsighware
                             }
                         }
 
+                        // "Don't Blind From Bright" (Enhanced Vision gear): also
+                        // switch off the glare / flash effects.
+                        if (visionNoBlindBright)
+                        {
+                            for (int e = 0; e < VisionBrightEffectNames.Length; e++)
+                            {
+                                if (settingName.IndexOf(VisionBrightEffectNames[e], StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    SetVisionMember(setting, "active", false);
+                                    applied = true;
+                                    break;
+                                }
+                            }
+                        }
+
                         if (settingName.IndexOf("ColorGrading", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             settingName.IndexOf("ColorAdjustments", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             // Brighten and sharpen hard: a strong exposure lift plus
                             // contrast and saturation, and a neutral colour filter so any
                             // tint the game applies washes out to a clean, readable scene.
-                            AdjustVisionParameter(setting, "postExposure", 1.25f);
-                            AdjustVisionParameter(setting, "exposure", 1.0f);
-                            AdjustVisionParameter(setting, "contrast", 22f);
-                            AdjustVisionParameter(setting, "saturation", 28f);
+                            // Contrast and saturation come from the gear sliders; the
+                            // two gear switches reshape the exposure: "Remove Darkness
+                            // Fully" lifts it far beyond the default, "Don't Blind From
+                            // Bright" caps it so nothing whites out.
+                            float targetExposure = visionRemoveDarkness ? 2.4f
+                                : (visionNoBlindBright ? 1.0f : 1.25f);
+                            float targetExposure2 = visionRemoveDarkness ? 2.0f
+                                : (visionNoBlindBright ? 0.6f : 1.0f);
+                            float targetContrast = Mathf.Clamp(visionContrast, 0f, 50f);
+                            float targetSaturation = Mathf.Clamp(visionSaturation, 0f, 50f);
+
+                            AdjustVisionParameter(setting, "postExposure", targetExposure);
+                            AdjustVisionParameter(setting, "exposure", targetExposure2);
+                            AdjustVisionParameter(setting, "contrast", targetContrast);
+                            AdjustVisionParameter(setting, "saturation", targetSaturation);
                             AdjustVisionParameter(setting, "hueShift", 0f);
                             SetVisionColorValue(setting, "colorFilter", new Color(1f, 1f, 1f, 1f));
                             applied = true;
@@ -2189,7 +2229,7 @@ namespace RepoInsighware
                 // How far walls, floor and decor are drawn inside the map.
                 float mapDistance = trackedCameraOriginalFarClip;
                 if (betterVision && !deathCamera)
-                    mapDistance = Mathf.Max(mapDistance, EnhancedVisionDistance);
+                    mapDistance = Mathf.Max(mapDistance, CurrentVisionDistance);
 
                 float requiredFarClip = mapDistance;
                 if (outside)
@@ -2222,9 +2262,9 @@ namespace RepoInsighware
                 if (betterVision && targetFog)
                 {
                     RenderSettings.fogStartDistance = Mathf.Max(
-                        RenderSettings.fogStartDistance, EnhancedVisionDistance * EnhancedVisionFogStart);
+                        RenderSettings.fogStartDistance, CurrentVisionDistance * EnhancedVisionFogStart);
                     RenderSettings.fogEndDistance = Mathf.Max(
-                        RenderSettings.fogEndDistance, EnhancedVisionDistance);
+                        RenderSettings.fogEndDistance, CurrentVisionDistance);
                 }
 
                 if (deathCamera || !(outside || betterVision || anyChams))
@@ -2249,23 +2289,64 @@ namespace RepoInsighware
 
             // FULLBRIGHT - flat, bright ambient light that survives the game's
             // own environment lighting updates. Captured once on first apply
-            // and restored the moment the toggle goes off.
+            // and restored the moment the toggle goes off. The gear adds a
+            // brightness slider and "only in dark zones": in that mode the
+            // game's own ambient light is sampled first (the game rewrites it
+            // every frame, so a value that differs from what we wrote last
+            // frame is a fresh reading of the current zone) and fullbright
+            // engages only while that reading is dark.
             if (fullbright)
             {
-                if (!fullbrightCaptured)
+                bool applyNow = true;
+                if (fullbrightOnlyDark)
                 {
-                    fullbrightOriginalMode = RenderSettings.ambientMode;
-                    fullbrightOriginalLight = RenderSettings.ambientLight;
-                    fullbrightCaptured = true;
+                    Color currentAmbient = RenderSettings.ambientLight;
+                    bool freshReading = !fullbrightWroteLastFrame ||
+                                        !AmbientColorsClose(currentAmbient, fullbrightWrittenColor);
+                    if (freshReading)
+                        fullbrightZoneDark =
+                            (currentAmbient.r + currentAmbient.g + currentAmbient.b) / 3f < 0.36f;
+                    applyNow = fullbrightZoneDark;
                 }
 
-                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-                RenderSettings.ambientLight = new Color(0.82f, 0.85f, 0.9f);
+                if (applyNow)
+                {
+                    if (!fullbrightCaptured)
+                    {
+                        fullbrightOriginalMode = RenderSettings.ambientMode;
+                        fullbrightOriginalLight = RenderSettings.ambientLight;
+                        fullbrightCaptured = true;
+                    }
+
+                    float brightness = Mathf.Clamp(fullbrightBrightness, 0.3f, 1.5f);
+                    Color written = new Color(
+                        Mathf.Clamp01(0.82f * brightness),
+                        Mathf.Clamp01(0.85f * brightness),
+                        Mathf.Clamp01(0.90f * brightness));
+                    RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+                    RenderSettings.ambientLight = written;
+                    fullbrightWrittenColor = written;
+                    fullbrightWroteLastFrame = true;
+                }
+                else
+                {
+                    if (fullbrightCaptured)
+                        RestoreFullbright();
+                    fullbrightWroteLastFrame = false;
+                }
             }
-            else if (fullbrightCaptured)
+            else if (fullbrightCaptured || fullbrightWroteLastFrame)
             {
                 RestoreFullbright();
+                fullbrightWroteLastFrame = false;
             }
+        }
+
+        private static bool AmbientColorsClose(Color a, Color b)
+        {
+            return Mathf.Abs(a.r - b.r) < 0.004f &&
+                   Mathf.Abs(a.g - b.g) < 0.004f &&
+                   Mathf.Abs(a.b - b.b) < 0.004f;
         }
 
         private void RestoreFullbright()
@@ -2346,11 +2427,24 @@ namespace RepoInsighware
                         flashlightStates[controller] = new FlashlightState
                         {
                             Intensity = controller.spotlight.intensity,
-                            Angle = controller.spotlight.spotAngle
+                            Angle = controller.spotlight.spotAngle,
+                            CurrentIntensity = controller.spotlight.intensity,
+                            CurrentAngle = controller.spotlight.spotAngle
                         };
                     }
                 }
             }
+
+            float dt = Time.unscaledDeltaTime;
+            float intensitySmooth = Mathf.Clamp01(flashlightIntensitySmoothness);
+            float angleSmooth = Mathf.Clamp01(flashlightAngleSmoothness);
+            // 0 = write instantly, 1 = glide very softly towards the target.
+            float intensityBlend = intensitySmooth <= 0.001f
+                ? 1f
+                : 1f - Mathf.Exp(-dt * Mathf.Lerp(40f, 3f, intensitySmooth));
+            float angleBlend = angleSmooth <= 0.001f
+                ? 1f
+                : 1f - Mathf.Exp(-dt * Mathf.Lerp(40f, 3f, angleSmooth));
 
             for (int i = 0; i < flashlightControllers.Count; i++)
             {
@@ -2362,22 +2456,48 @@ namespace RepoInsighware
                 if (!flashlightStates.TryGetValue(controller, out state))
                     continue;
 
+                // Gear setting "Other Players' Flashlights": when off, only the
+                // local player's flashlights (the real one and its mirror copy,
+                // both owned by the local avatar) are adjusted; everyone else
+                // is restored to their captured values.
+                bool affectsThis = flashlightAffectOthers ||
+                    (controller.PlayerAvatar != null && IsLocalPlayer(controller.PlayerAvatar));
+                if (!affectsThis)
+                {
+                    controller.spotlight.intensity = state.Intensity;
+                    controller.spotlight.spotAngle = state.Angle;
+                    state.CurrentIntensity = state.Intensity;
+                    state.CurrentAngle = state.Angle;
+                    continue;
+                }
+
                 if (flashlightIntensityEnabled)
                 {
                     float reflectedBaseIntensity = GetFlashlightBaseIntensity(controller);
                     float baseIntensity = reflectedBaseIntensity > 0.01f
                         ? reflectedBaseIntensity
                         : state.Intensity;
-                    controller.spotlight.intensity = baseIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
+                    float targetIntensity = baseIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
+                    state.CurrentIntensity = Mathf.Lerp(state.CurrentIntensity, targetIntensity, intensityBlend);
+                    controller.spotlight.intensity = state.CurrentIntensity;
                 }
                 else
                 {
                     controller.spotlight.intensity = state.Intensity;
+                    state.CurrentIntensity = state.Intensity;
                 }
 
-                controller.spotlight.spotAngle = flashlightAngleEnabled
-                    ? Mathf.Clamp(flashlightAngle, 10f, 179f)
-                    : state.Angle;
+                if (flashlightAngleEnabled)
+                {
+                    float targetAngle = Mathf.Clamp(flashlightAngle, 10f, 179f);
+                    state.CurrentAngle = Mathf.Lerp(state.CurrentAngle, targetAngle, angleBlend);
+                    controller.spotlight.spotAngle = state.CurrentAngle;
+                }
+                else
+                {
+                    controller.spotlight.spotAngle = state.Angle;
+                    state.CurrentAngle = state.Angle;
+                }
             }
         }
 
@@ -2544,18 +2664,170 @@ namespace RepoInsighware
                 if (baseValue <= 0f)
                     continue;
 
-                float target = baseValue * mult;
+                // Gear settings: "Only Items In Cart" limits the multiplier to
+                // valuables lying in a cart, "Skip Below $" leaves cheap items
+                // at their original price. Filtered items are restored to the
+                // original value, so changing the scope un-does itself cleanly.
+                bool included = true;
+                if (priceMinValue > 0f && baseValue < priceMinValue)
+                    included = false;
+                if (included && priceOnlyCart && !IsValuableInCart(valuable))
+                    included = false;
+
+                float target = included ? baseValue * mult : baseValue;
 
                 try
                 {
                     currentField.SetValue(valuable, target);
-                    changed++;
+                    if (included)
+                        changed++;
                 }
                 catch { }
             }
 
             featureStatus = "Price multiplier x" + mult.ToString("0.0") +
-                " applied to " + changed + " valuables.";
+                " applied to " + changed + " valuables." +
+                (priceOnlyCart ? " (cart only)" : "") +
+                (priceMinValue > 0f ? " (skipping below $" + priceMinValue.ToString("0") + ")" : "");
+        }
+
+        // True when the valuable lies inside the footprint of any cart in the
+        // scene (same footprint test the Cart HUD's fallback uses).
+        private bool IsValuableInCart(ValuableObject valuable)
+        {
+            if (valuable == null)
+                return false;
+
+            List<PhysGrabCart> carts = sceneCarts.Get();
+            if (carts == null || carts.Count == 0)
+                return false;
+
+            Vector3 position = valuable.transform.position;
+            for (int i = 0; i < carts.Count; i++)
+            {
+                PhysGrabCart cart = carts[i];
+                if (cart == null)
+                    continue;
+
+                Vector3 center = cart.transform.position;
+                float dx = position.x - center.x;
+                float dz = position.z - center.z;
+                float dy = Mathf.Abs(position.y - center.y);
+                if (dx * dx + dz * dz < 2.9f && dy < 1.8f)
+                    return true;
+            }
+
+            return false;
+        }
+
+        // ============================================================
+        // SPEND ALL TOKENS (gear of Fast Token Spend)
+        //
+        // Every Tax Token is spent through the same reward logic the machine
+        // uses (locked cosmetic of the token's rarity -> unlock -> token
+        // removed), split into three small batches over 1.7 seconds so a big
+        // pile of tokens never freezes the game.
+        // ============================================================
+
+        private const float TokenSpendAllInterval = 1.7f / 3f;
+
+        private void StartSpendAllTokens()
+        {
+            if (tokenSpendAllActive)
+            {
+                featureStatus = "Already spending tokens...";
+                return;
+            }
+
+            MetaManager meta = MetaManager.instance;
+            if (meta == null)
+            {
+                featureStatus = "MetaManager is not ready yet.";
+                return;
+            }
+
+            List<int> tokens = GetCosmeticTokens(meta);
+            if (tokens == null)
+            {
+                featureStatus = "Token list not found in this game version.";
+                return;
+            }
+
+            if (tokens.Count == 0)
+            {
+                featureStatus = "No Tax Tokens to spend.";
+                return;
+            }
+
+            tokenSpendAllActive = true;
+            tokenSpendAllTotal = tokens.Count;
+            tokenSpendAllDone = 0;
+            tokenSpendAllNextAt = Time.unscaledTime;
+            featureStatus = "Spending " + tokens.Count + " tokens in 3 steps...";
+        }
+
+        // Called from Update; a no-op while nothing is being spent.
+        private void TickSpendAllTokens()
+        {
+            if (!tokenSpendAllActive)
+                return;
+
+            if (Time.unscaledTime < tokenSpendAllNextAt)
+                return;
+
+            MetaManager meta = MetaManager.instance;
+            List<int> tokens = meta != null ? GetCosmeticTokens(meta) : null;
+            if (tokens == null)
+            {
+                tokenSpendAllActive = false;
+                featureStatus = "Token spending stopped: MetaManager disappeared.";
+                return;
+            }
+
+            int batch = Mathf.Max(1, Mathf.CeilToInt(tokenSpendAllTotal / 3f));
+
+            try
+            {
+                for (int i = 0; i < batch && tokens.Count > 0; i++)
+                {
+                    int rarity = tokens[tokens.Count - 1];
+                    CosmeticAsset reward = meta.CosmeticLockedGet((SemiFunc.Rarity)rarity);
+                    if (reward != null)
+                        meta.CosmeticUnlock(reward);
+                    meta.CosmeticTokenRemove();
+                    tokenSpendAllDone++;
+                }
+
+                tokenSpendAllNextAt = Time.unscaledTime + TokenSpendAllInterval;
+
+                // Keep the machine's token display in sync when it exists.
+                try
+                {
+                    if (CosmeticTokenUI.instance != null)
+                        CosmeticTokenUI.instance.Setup();
+                }
+                catch { }
+            }
+            catch (Exception ex)
+            {
+                tokenSpendAllActive = false;
+                featureStatus = "Token spending failed: " + (ex.InnerException ?? ex).Message;
+                return;
+            }
+
+            if (tokens.Count == 0 || tokenSpendAllDone >= tokenSpendAllTotal)
+            {
+                tokenSpendAllActive = false;
+                featureStatus = "Spent " + tokenSpendAllDone + " Tax Tokens.";
+            }
+        }
+
+        // cosmeticTokens is internal in the game's assembly - read it through
+        // reflection so this mod assembly stays compilable against any build.
+        private static List<int> GetCosmeticTokens(MetaManager meta)
+        {
+            object raw = InsightwarePatchUtil.GetField(meta, typeof(MetaManager), "cosmeticTokens");
+            return raw as List<int>;
         }
 
         // ============================================================
@@ -9309,7 +9581,18 @@ namespace RepoInsighware
         static bool Prefix(PlayerAvatar __instance)
         {
             MainController controller = InsightwarePatchUtil.Controller;
-            return controller == null || !controller.InvincibleEnabled || !controller.IsLocalPlayer(__instance);
+            if (controller == null)
+                return true;
+
+            bool local = controller.IsLocalPlayer(__instance);
+            bool deathAllowed = !controller.InvincibleEnabled || !local;
+
+            // Session Plaque "Deaths": count the local player's real deaths
+            // (a death prevented by Immortality is not a death).
+            if (local && deathAllowed)
+                controller.NotifyLocalPlayerDeath();
+
+            return deathAllowed;
         }
     }
 
@@ -10320,6 +10603,7 @@ namespace RepoInsighware
             public bool OriginalCrawl;
             public bool OriginalTumble;
             public bool OriginalSlide;
+            public bool SuppressFlicker;
         }
 
         static MethodBase TargetMethod() =>
@@ -10339,6 +10623,16 @@ namespace RepoInsighware
             if (controller == null || !controller.FlashlightCrawlEnabled || __instance == null)
                 return;
 
+            // Gear settings: which states keep the light on (all four by
+            // default) and whether the vanilla flicker is left alone.
+            bool keepCrouch = controller.FlashlightKeepCrouchEnabled;
+            bool keepCrawl = controller.FlashlightKeepCrawlEnabled;
+            bool keepFall = controller.FlashlightKeepFallEnabled;
+            bool keepSlide = controller.FlashlightKeepSlideEnabled;
+            bool keepFlicker = controller.FlashlightKeepFlickerEnabled;
+            if (!(keepCrouch || keepCrawl || keepFall || keepSlide) && keepFlicker)
+                return;   // the gear switched every state protection off
+
             // The flashlight's own avatar reference (public field). Falls back
             // to the avatar's own isLocal flag, so both the real flashlight and
             // its mirror copy are covered while other players' flashlights are
@@ -10352,6 +10646,7 @@ namespace RepoInsighware
 
             __state.Active = true;
             __state.Avatar = avatar;
+            __state.SuppressFlicker = !keepFlicker;
 
             // Member access goes through reflection that accepts fields AND
             // properties, whatever visibility the game assembly gave them.
@@ -10360,21 +10655,39 @@ namespace RepoInsighware
             __state.OriginalTumble = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isTumbling");
             __state.OriginalSlide = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isSliding");
 
-            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrouching", false);
-            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrawling", false);
-            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isTumbling", false);
-            InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isSliding", false);
+            if (keepCrouch)
+                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrouching", false);
+            if (keepCrawl)
+                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrawling", false);
+            if (keepFall)
+                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isTumbling", false);
+            if (keepSlide)
+                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isSliding", false);
         }
 
         static void Postfix(FlashlightController __instance, State __state)
         {
-            if (!__state.Active || __state.Avatar == null)
+            if (!__state.Active)
                 return;
 
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
+            if (__state.Avatar != null)
+            {
+                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
+                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
+                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
+                InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
+            }
+
+            // "Keep Low-Battery Flicker" off: flatten the flicker state the
+            // Update just wrote, so the light burns steady (the flicker lives in
+            // private fields the game reads again next frame).
+            if (__state.SuppressFlicker && __instance != null)
+            {
+                Type flashlightType = typeof(FlashlightController);
+                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerMultiplier", 1f);
+                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerMultiplierTarget", 1f);
+                InsightwarePatchUtil.SetField(__instance, flashlightType, "flickerIntensity", 0f);
+            }
         }
     }
 

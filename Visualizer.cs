@@ -32,9 +32,34 @@ namespace RepoInsighware
         private bool sessionStatsEnabled = true;
         private bool sessionStatsAnimate = true;
 
+        // Session Plaque gear settings: which fields the plaque shows, a
+        // compact one-line mode and the plaque opacity.
+        private bool plaqueShowTime = true;
+        private bool plaqueShowFps = true;
+        private bool plaqueShowPing = true;
+        private bool plaqueShowCart = true;
+        private bool plaqueShowKills;
+        private bool plaqueShowDeaths;
+        private bool plaqueCompact;
+        private float plaqueOpacity = 1f;
+        private bool plaqueDrawerOpen;
+        private float plaqueDrawerT;
+        private float plaqueGearHover;
+
+        // Session counters for the KILLS / DEATHS plaque fields. Kills count
+        // monsters that died while the game ran (polled gently from the same
+        // list the Enemies tab uses); deaths count the local player's deaths.
+        private int sessionKills;
+        private int sessionDeaths;
+        private float sessionKillPollTimer;
+        private int sessionKillPollEpoch = -1;
+        private readonly HashSet<int> sessionSeenEnemyIds = new HashSet<int>();
+        private readonly HashSet<int> sessionCountedDeadIds = new HashSet<int>();
+
         private const float VisualizerCartCardHeight = 118f;
         private const float VisualizerStatsCardHeight = 104f;
         private const float VisualizerIslandCardHeight = 82f;
+        private const float VisualizerPlaqueDrawerHeight = 126f;
 
         // Cart cache (PhysGrabCart is read through reflection by type name so a
         // renamed game class degrades to "no HUD" instead of breaking the build).
@@ -59,10 +84,22 @@ namespace RepoInsighware
         private int statsCacheFps = -1;
         private int statsCachePing = -1;
         private int statsCacheCart = -1;
+        private int statsCacheKills = -1;
+        private int statsCacheDeaths = -1;
         private string statsTimeText = "00:00";
         private string statsFpsText = "0";
         private string statsPingText = "0";
         private string statsCartText = "$0";
+        private string statsKillsText = "0";
+        private string statsDeathsText = "0";
+
+        // One plaque line: label on the left, value on the right.
+        private struct PlaqueRow
+        {
+            public string Label;
+            public string Value;
+            public bool Money;
+        }
 
         private GUIStyle visualizerHudStyle;
         private GUIStyle statsLabelStyle;
@@ -77,7 +114,8 @@ namespace RepoInsighware
         private float GetVisualizerContentHeight()
         {
             return 49f + VisualizerCartCardHeight + 12f +
-                   VisualizerStatsCardHeight + 12f +
+                   VisualizerStatsCardHeight +
+                   VisualizerPlaqueDrawerHeight * Anim.Smooth01(plaqueDrawerT) + 12f +
                    VisualizerIslandCardHeight + 12f +
                    EspWorldVisualCardHeight + 8f + 39f;
         }
@@ -152,6 +190,13 @@ namespace RepoInsighware
             // plaque is hidden. Makes the entrance animation replay on every re-enable.
             if (!sessionStatsEnabled)
                 statsWasEnabled = false;
+
+            // Session Plaque gear drawer (eased, frame-rate independent).
+            plaqueDrawerT = Approach(plaqueDrawerT, plaqueDrawerOpen ? 1f : 0f, 11f, Mathf.Min(dt, 0.05f));
+
+            // KILLS counter: gentle poll, only while the plaque shows the field.
+            if (sessionStatsEnabled && plaqueShowKills)
+                TickSessionKillPoll(dt);
 
             if (!visualizerCartHud && !sessionStatsEnabled &&
                 !IslandWants(IslandCart))
@@ -326,15 +371,38 @@ namespace RepoInsighware
                 0f, "Range", ref cartHudMaxDistance, 8f, 60f, "0m");
             y += VisualizerCartCardHeight + 12f;
 
-            Rect statsCard = new Rect(area.x, y, area.width, VisualizerStatsCardHeight);
+            float plaqueT = Anim.Smooth01(plaqueDrawerT);
+            float plaqueExtra = VisualizerPlaqueDrawerHeight * plaqueT;
+
+            Rect statsCard = new Rect(area.x, y, area.width, VisualizerStatsCardHeight + plaqueExtra);
             DrawCard(statsCard, "SESSION STATS");
-            DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 35f, statsCard.width - 24f, 20f),
+
+            // Show Session Plaque (+ gear drawer). The gear sits at the end of
+            // the row like every other gear in the menu.
+            Rect plaqueRow = new Rect(statsCard.x + 12f, statsCard.y + 35f, statsCard.width - 24f, 20f);
+            DrawToggle(new Rect(plaqueRow.x, plaqueRow.y, plaqueRow.width - 26f, 20f),
                 "Show Session Plaque", ref sessionStatsEnabled);
-            DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 57f, statsCard.width - 24f, 20f),
+            if (DrawGearButton(
+                    new Rect(plaqueRow.xMax - 20f, plaqueRow.y, 20f, 20f),
+                    ref plaqueGearHover, plaqueT,
+                    !plaqueShowTime || !plaqueShowFps || !plaqueShowPing || !plaqueShowCart ||
+                    plaqueShowKills || plaqueShowDeaths || plaqueCompact ||
+                    !Mathf.Approximately(plaqueOpacity, 1f)))
+            {
+                plaqueDrawerOpen = !plaqueDrawerOpen;
+                featureStatus = plaqueDrawerOpen
+                    ? "Session Plaque settings opened."
+                    : "Session Plaque settings closed.";
+            }
+
+            if (plaqueT > 0.004f)
+                DrawPlaqueDrawer(statsCard, plaqueRow.y + 20f, plaqueT);
+
+            DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 20f),
                 "Count-Up Animation", ref sessionStatsAnimate);
-            GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 82f, statsCard.width - 24f, 18f),
+            GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 82f + plaqueExtra, statsCard.width - 24f, 18f),
                 "Drag the plaque anywhere while the menu is open.", featureStatusStyle);
-            y += VisualizerStatsCardHeight + 12f;
+            y += VisualizerStatsCardHeight + plaqueExtra + 12f;
 
             Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
             DrawCard(islandCard, "ISLAND");
@@ -352,6 +420,77 @@ namespace RepoInsighware
             y += EspWorldVisualCardHeight + 12f;
 
             DrawStatus(area, y - area.y + 8f);
+        }
+
+        // Session Plaque gear drawer: field checkboxes in two columns, the
+        // compact one-line mode and the plaque opacity.
+        private void DrawPlaqueDrawer(Rect card, float top, float t)
+        {
+            DrawGearDrawerHost(card, top, t, VisualizerPlaqueDrawerHeight, sessionStatsEnabled, (slide, width) =>
+            {
+                float col = (width - 24f - 10f) * 0.5f;
+                float x2 = 12f + col + 10f;
+                DrawToggle(new Rect(12f, 5f + slide, col, 20f), "Session Time", ref plaqueShowTime);
+                DrawToggle(new Rect(x2, 5f + slide, col, 20f), "FPS", ref plaqueShowFps);
+                DrawToggle(new Rect(12f, 27f + slide, col, 20f), "Ping", ref plaqueShowPing);
+                DrawToggle(new Rect(x2, 27f + slide, col, 20f), "Loot Value", ref plaqueShowCart);
+                DrawToggle(new Rect(12f, 49f + slide, col, 20f), "Kills", ref plaqueShowKills);
+                DrawToggle(new Rect(x2, 49f + slide, col, 20f), "Deaths", ref plaqueShowDeaths);
+                DrawToggle(new Rect(12f, 73f + slide, width - 24f, 20f), "Compact Mode", ref plaqueCompact);
+                DrawSlider(new Rect(12f, 99f + slide, width - 24f, 22f), 0f, "Opacity", ref plaqueOpacity, 0.2f, 1f, "0.00");
+            });
+        }
+
+        // KILLS counts monsters that died while the game ran this session. The
+        // list is polled gently (every 0.7 s) from the same source the Enemies
+        // tab uses; only a live -> dead transition of a seen enemy counts.
+        private void TickSessionKillPoll(float dt)
+        {
+            if (sessionKillPollEpoch != sceneEpoch)
+            {
+                sessionKillPollEpoch = sceneEpoch;
+                sessionSeenEnemyIds.Clear();
+                sessionCountedDeadIds.Clear();
+            }
+
+            sessionKillPollTimer -= dt;
+            if (sessionKillPollTimer > 0f)
+                return;
+            sessionKillPollTimer = 0.7f;
+
+            EnemyDirector director = EnemyDirector.instance;
+            if (director == null || director.enemiesSpawned == null)
+                return;
+
+            for (int i = 0; i < director.enemiesSpawned.Count; i++)
+            {
+                EnemyParent parent = director.enemiesSpawned[i];
+                if (parent == null)
+                    continue;
+
+                Enemy enemy = GetEnemyFromParent(parent);
+                if (enemy == null)
+                    continue;
+
+                object health = ReadMemberObject(enemy, "Health");
+                if (health == null)
+                    continue;
+
+                int id = parent.GetInstanceID();
+                bool dead = ReadMemberObject(health, "dead") is bool d && d;
+                if (!dead)
+                {
+                    if (sessionSeenEnemyIds.Count < 4096)
+                        sessionSeenEnemyIds.Add(id);
+                }
+                else if (!sessionCountedDeadIds.Contains(id))
+                {
+                    if (sessionSeenEnemyIds.Contains(id))
+                        sessionKills++;
+                    if (sessionCountedDeadIds.Count < 4096)
+                        sessionCountedDeadIds.Add(id);
+                }
+            }
         }
 
         // ============================================================
@@ -591,6 +730,13 @@ namespace RepoInsighware
             if (!EspShouldDraw())
                 return;
 
+            // Every field can be switched off in the plaque gear; with nothing
+            // left to show the plaque disappears entirely.
+            bool anyField = plaqueShowTime || plaqueShowFps || plaqueShowPing ||
+                            plaqueShowCart || plaqueShowKills || plaqueShowDeaths;
+            if (!anyField)
+                return;
+
             EnsureVisualizerStyles();
             float now = Time.unscaledTime;
             if (!statsWasEnabled)
@@ -615,14 +761,19 @@ namespace RepoInsighware
             try { ping = PhotonNetwork.GetPing(); } catch { ping = 0; }
             int shownPing = Mathf.RoundToInt(ping * countEase);
             int shownCart = Mathf.RoundToInt(visualizerCartHudValue * countEase);
+            int shownKills = Mathf.RoundToInt(sessionKills * countEase);
+            int shownDeaths = Mathf.RoundToInt(sessionDeaths * countEase);
 
             if (shownSeconds != statsCacheSeconds || shownFps != statsCacheFps ||
-                shownPing != statsCachePing || shownCart != statsCacheCart)
+                shownPing != statsCachePing || shownCart != statsCacheCart ||
+                shownKills != statsCacheKills || shownDeaths != statsCacheDeaths)
             {
                 statsCacheSeconds = shownSeconds;
                 statsCacheFps = shownFps;
                 statsCachePing = shownPing;
                 statsCacheCart = shownCart;
+                statsCacheKills = shownKills;
+                statsCacheDeaths = shownDeaths;
 
                 int minutes = shownSeconds / 60;
                 int seconds = shownSeconds % 60;
@@ -630,10 +781,51 @@ namespace RepoInsighware
                 statsFpsText = shownFps.ToString();
                 statsPingText = shownPing.ToString();
                 statsCartText = "$" + shownCart.ToString("N0");
+                statsKillsText = shownKills.ToString();
+                statsDeathsText = shownDeaths.ToString();
             }
 
-            const float plaqueWidth = 178f;
-            const float plaqueHeight = 60f;
+            // The visible rows, in a fixed order; the gear decides which exist.
+            List<PlaqueRow> rows = new List<PlaqueRow>(6);
+            if (plaqueShowTime)
+                rows.Add(new PlaqueRow { Label = "SESSION", Value = statsTimeText });
+            if (plaqueShowFps)
+                rows.Add(new PlaqueRow { Label = "FPS", Value = statsFpsText });
+            if (plaqueShowPing)
+                rows.Add(new PlaqueRow { Label = "PING", Value = statsPingText });
+            if (plaqueShowCart)
+                rows.Add(new PlaqueRow { Label = "IN CART", Value = statsCartText, Money = true });
+            if (plaqueShowKills)
+                rows.Add(new PlaqueRow { Label = "KILLS", Value = statsKillsText });
+            if (plaqueShowDeaths)
+                rows.Add(new PlaqueRow { Label = "DEATHS", Value = statsDeathsText });
+
+            if (rows.Count == 0)
+                return;
+
+            float alpha = ease * Mathf.Clamp01(plaqueOpacity);
+
+            // Compact mode: one slim line of values instead of labelled rows.
+            float plaqueWidth;
+            float plaqueHeight;
+            string compactText = null;
+            if (plaqueCompact)
+            {
+                compactText = rows[0].Value;
+                for (int i = 1; i < rows.Count; i++)
+                    compactText += "  \u00B7  " + rows[i].Value;
+                float textWidth = statsValueStyle != null
+                    ? statsValueStyle.CalcSize(new GUIContent(compactText)).x
+                    : 120f;
+                plaqueWidth = Mathf.Clamp(textWidth + 26f, 90f, 320f);
+                plaqueHeight = 26f;
+            }
+            else
+            {
+                plaqueWidth = 178f;
+                plaqueHeight = 12f + rows.Count * 18f;
+            }
+
             // Placed by the user (Island.cs); slides in from the nearer side of the screen.
             Rect plaque = plaquePlace.GetRect(plaqueWidth, plaqueHeight);
             plaque.x += (1f - ease) * (plaque.center.x > Screen.width * 0.5f ? 10f : -10f);
@@ -642,51 +834,57 @@ namespace RepoInsighware
             for (int i = 0; i < parts; i++)
             {
                 EspMask.Enter(i);
-                DrawSessionStatsContent(plaque, ease);
+                DrawSessionStatsContent(plaque, alpha, rows, compactText);
                 EspMask.Leave();
             }
         }
 
-        private void DrawSessionStatsContent(Rect plaque, float ease)
+        private void DrawSessionStatsContent(Rect plaque, float alpha, List<PlaqueRow> rows, string compactText)
         {
             Color previous = GUI.color;
 
             if (panelBackground != null)
             {
-                GUI.color = new Color(0f, 0f, 0f, 0.25f * ease);
+                GUI.color = new Color(0f, 0f, 0f, 0.25f * alpha);
                 DrawRoundedSurface(
                     new Rect(plaque.x, plaque.y + 1f, plaque.width, plaque.height),
                     panelBackground);
-                GUI.color = new Color(1f, 1f, 1f, 0.62f * ease);
+                GUI.color = new Color(1f, 1f, 1f, 0.62f * alpha);
                 DrawRoundedSurface(plaque, panelBackground);
             }
             else
             {
-                GUI.color = new Color(0.02f, 0.03f, 0.05f, 0.62f * ease);
+                GUI.color = new Color(0.02f, 0.03f, 0.05f, 0.62f * alpha);
                 GUI.DrawTexture(plaque, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
             }
 
-            GUI.color = new Color(1f, 1f, 1f, ease);
-            GUI.Label(new Rect(plaque.x + 12f, plaque.y + 5f, 70f, 16f),
-                "SESSION", statsLabelStyle ?? bodyStyle);
-            GUI.Label(new Rect(plaque.xMax - 82f, plaque.y + 4f, 70f, 18f),
-                statsTimeText, statsValueStyle ?? bodyStyle);
+            if (compactText != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, alpha);
+                GUI.Label(
+                    new Rect(plaque.x + 13f, plaque.y + 3f, plaque.width - 26f, 20f),
+                    compactText,
+                    statsValueStyle ?? bodyStyle);
+            }
+            else
+            {
+                float rowY = plaque.y + 7f;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, alpha);
+                    GUI.Label(new Rect(plaque.x + 12f, rowY, 80f, 16f),
+                        rows[i].Label, statsLabelStyle ?? bodyStyle);
+                    GUI.color = new Color(1f, 1f, 1f, alpha);
+                    GUI.Label(new Rect(plaque.xMax - 92f, rowY - 1f, 80f, 18f),
+                        rows[i].Value,
+                        rows[i].Money
+                            ? (statsMoneyStyle ?? bodyStyle)
+                            : (statsValueStyle ?? bodyStyle));
+                    rowY += 18f;
+                }
+            }
 
-            GUI.Label(new Rect(plaque.x + 12f, plaque.y + 23f, 44f, 16f),
-                "FPS", statsLabelStyle ?? bodyStyle);
-            GUI.Label(new Rect(plaque.x + 56f, plaque.y + 22f, 42f, 18f),
-                statsFpsText, statsValueStyle ?? bodyStyle);
-            GUI.Label(new Rect(plaque.x + 102f, plaque.y + 23f, 44f, 16f),
-                "PING", statsLabelStyle ?? bodyStyle);
-            GUI.Label(new Rect(plaque.xMax - 52f, plaque.y + 22f, 40f, 18f),
-                statsPingText, statsValueStyle ?? bodyStyle);
-
-            GUI.Label(new Rect(plaque.x + 12f, plaque.y + 41f, 70f, 16f),
-                "IN CART", statsLabelStyle ?? bodyStyle);
-            GUI.Label(new Rect(plaque.xMax - 92f, plaque.y + 40f, 80f, 18f),
-                statsCartText, statsMoneyStyle ?? bodyStyle);
-
-            DrawPlaqueOutline(plaque, ease);
+            DrawPlaqueOutline(plaque, alpha);
             GUI.color = previous;
         }
     }

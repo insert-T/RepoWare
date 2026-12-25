@@ -341,13 +341,14 @@ namespace RepoInsighware
         private bool betterVision;
         private bool customFov;
         private float customFovValue = 75f;
-        // "Field of View (FOV)" gear drawer in Overview -> CAMERA. The gear is
-        // drawn like the Island one and the card grows smoothly (liquid glass)
-        // to reveal the FOV slider; fovDrawerT / fovGearAngle are animated in
-        // Update so the motion is frame-rate independent.
+        // Gear drawers (Overview -> CAMERA): every gear sits at the END of its
+        // function row, exactly like the Rapid Fire gear - next to the function,
+        // never on it - and its settings slide out right under the row in the
+        // same liquid-glass language. The drawer *T values are animated in
+        // Update so the motion is frame-rate independent, and each gear turns
+        // an eased half rotation while open (never an endless spin).
         private bool fovDrawerOpen;
         private float fovDrawerT;
-        private float fovGearAngle;
         private float fovGearHover;
         private bool infiniteDeadHeadBattery;
         private Camera trackedCamera;
@@ -356,12 +357,32 @@ namespace RepoInsighware
         private bool trackedCameraOriginalFog;
         private bool cameraStateCaptured;
 
+        // Enhanced Vision gear settings: free contrast / saturation instead of
+        // fixed values, a "remove darkness fully" mode and protection against
+        // blinding bright effects.
+        private float visionContrast = 22f;
+        private float visionSaturation = 28f;
+        private bool visionRemoveDarkness;
+        private bool visionNoBlindBright;
+        private bool visionDrawerOpen;
+        private float visionDrawerT;
+        private float visionGearHover;
+
         // Fullbright: original ambient state captured on first apply, restored
-        // the moment the toggle goes off (or features are disabled).
+        // the moment the toggle goes off (or features are disabled). The gear
+        // adds a brightness slider and "only in dark zones" mode.
         private bool fullbright;
         private bool fullbrightCaptured;
         private UnityEngine.Rendering.AmbientMode fullbrightOriginalMode;
         private Color fullbrightOriginalLight;
+        private float fullbrightBrightness = 1f;
+        private bool fullbrightOnlyDark;
+        private bool fullbrightZoneDark = true;
+        private bool fullbrightWroteLastFrame;
+        private Color fullbrightWrittenColor;
+        private bool fullbrightDrawerOpen;
+        private float fullbrightDrawerT;
+        private float fullbrightGearHover;
 
         // ============================================================
         // FLASHLIGHT
@@ -374,10 +395,39 @@ namespace RepoInsighware
         private float flashlightAngle = 70f;
         private float flashlightRefreshTimer;
 
+        // Adjust Intensity / Adjust Angle gear settings: how smoothly the
+        // value glides to its target (0 = instantly, 1 = very softly) and
+        // whether other players' flashlights are adjusted too (on by default,
+        // which matches the behaviour before the gear existed).
+        private float flashlightIntensitySmoothness = 0.35f;
+        private float flashlightAngleSmoothness = 0.35f;
+        private bool flashlightAffectOthers = true;
+        private bool flashlightIntensityDrawerOpen;
+        private float flashlightIntensityDrawerT;
+        private float flashlightIntensityGearHover;
+        private bool flashlightAngleDrawerOpen;
+        private float flashlightAngleDrawerT;
+        private float flashlightAngleGearHover;
+
+        // Works While Crawling gear settings: which movement states are
+        // allowed to switch the light off (none by default - it stays on
+        // through all of them) and whether the vanilla low-battery /
+        // extraction flicker is kept.
+        private bool flashlightKeepCrouch = true;
+        private bool flashlightKeepCrawl = true;
+        private bool flashlightKeepFall = true;
+        private bool flashlightKeepSlide = true;
+        private bool flashlightKeepFlicker = true;
+        private bool flashlightCrawlDrawerOpen;
+        private float flashlightCrawlDrawerT;
+        private float flashlightCrawlGearHover;
+
         private sealed class FlashlightState
         {
             public float Intensity;
             public float Angle;
+            public float CurrentIntensity;   // smoothed value we last wrote
+            public float CurrentAngle;
         }
 
         private readonly Dictionary<FlashlightController, FlashlightState> flashlightStates =
@@ -392,6 +442,14 @@ namespace RepoInsighware
 
         private bool valuableNoDamage;
         private float valuablePriceMultiplier = 1f;
+
+        // Price x gear settings: limit the multiplier to items that lie in a
+        // cart, and skip cheap items below a value threshold.
+        private bool priceOnlyCart;
+        private float priceMinValue;
+        private bool priceDrawerOpen;
+        private float priceDrawerT;
+        private float priceGearHover;
 
         // ============================================================
         // COLLECTION / TRUCK / COSMETICS ESP
@@ -442,6 +500,8 @@ namespace RepoInsighware
 
         // Rapid Fire settings popup - opened with the animated gear next to the
         // Rapid Fire toggle; its own GUI.Window, drawn above the menu.
+        // rapidGearAngle is an eased 0..1 open amount now (half a turn while
+        // open) - the old version spun the gear without end.
         private const int RapidFirePopupId = 4714;
         private Rect rapidFirePopupRect = new Rect(0f, 0f, 280f, 120f);
         private bool rapidFirePopupOpen;
@@ -676,6 +736,17 @@ namespace RepoInsighware
         private bool freeShop;
         private bool shopBuyWithoutFunds;
         private bool fastTokenSpend = true;
+
+        // "Spend All Tokens" (gear of Fast Token Spend): every Tax Token is
+        // spent through the machine's own reward logic, split into three small
+        // batches over 1.7 seconds so a large pile never freezes the game.
+        private bool tokenDrawerOpen;
+        private float tokenDrawerT;
+        private float tokenGearHover;
+        private bool tokenSpendAllActive;
+        private int tokenSpendAllTotal;
+        private int tokenSpendAllDone;
+        private float tokenSpendAllNextAt;
 
 
         // ============================================================
@@ -1024,11 +1095,19 @@ namespace RepoInsighware
             // Before the license check, so the island can fade out when access is revoked.
             IslandTick(dt);
 
-            // FOV gear drawer (Overview -> CAMERA): same eased approach as the
-            // Island gear, so the expansion and the gear turn stay smooth.
+            // Gear drawers: same eased approach as the Island gear, so every
+            // expansion and every gear turn stays smooth and frame-rate
+            // independent. rapidGearAngle is the Rapid Fire gear's open amount.
             float fovDt = Mathf.Clamp(dt, 0f, 0.05f);
             fovDrawerT = Approach(fovDrawerT, fovDrawerOpen ? 1f : 0f, 11f, fovDt);
-            fovGearAngle = Approach(fovGearAngle, fovDrawerOpen ? 1f : 0f, 8f, fovDt);
+            visionDrawerT = Approach(visionDrawerT, visionDrawerOpen ? 1f : 0f, 11f, fovDt);
+            fullbrightDrawerT = Approach(fullbrightDrawerT, fullbrightDrawerOpen ? 1f : 0f, 11f, fovDt);
+            flashlightIntensityDrawerT = Approach(flashlightIntensityDrawerT, flashlightIntensityDrawerOpen ? 1f : 0f, 11f, fovDt);
+            flashlightAngleDrawerT = Approach(flashlightAngleDrawerT, flashlightAngleDrawerOpen ? 1f : 0f, 11f, fovDt);
+            flashlightCrawlDrawerT = Approach(flashlightCrawlDrawerT, flashlightCrawlDrawerOpen ? 1f : 0f, 11f, fovDt);
+            priceDrawerT = Approach(priceDrawerT, priceDrawerOpen ? 1f : 0f, 11f, fovDt);
+            tokenDrawerT = Approach(tokenDrawerT, tokenDrawerOpen ? 1f : 0f, 11f, fovDt);
+            rapidGearAngle = Approach(rapidGearAngle, rapidFirePopupOpen ? 1f : 0f, 8f, fovDt);
 
             if (HotkeyAllowed(bindMenuKey) && Input.GetKeyDown(bindMenuKey))
             {
@@ -1079,6 +1158,7 @@ namespace RepoInsighware
                 CleanupSpawnPreview();
 
             NameSpoofTick();
+            TickSpendAllTokens();
             ShopKeycardTick();
             UpdateVisualizerTracking(dt);
             MenuBrandTick();
@@ -2599,7 +2679,7 @@ namespace RepoInsighware
                     return 567f;
 
                 case TAB_ECONOMY:
-                    return 834f;
+                    return GetEconomyContentHeight();
 
                 case TAB_LEVEL:
                     return GetLevelTabContentHeight();
@@ -2955,31 +3035,21 @@ namespace RepoInsighware
                 float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
                 rapidGearHover = Approach(rapidGearHover, hover ? 1f : 0f, 14f, dt);
 
-                if (rapidFirePopupOpen)
-                {
-                    rapidGearAngle += 140f * dt;
-                    // An eight-tooth gear is 45-degree symmetric; keep the
-                    // angle small so float precision stays fine.
-                    if (rapidGearAngle > 90000f)
-                        rapidGearAngle -= 90000f;
-                }
-                else
-                {
-                    rapidGearAngle = Approach(rapidGearAngle, 0f, 260f, dt);
-                }
-
+                // rapidGearAngle (0..1) is eased in Update: the gear turns half
+                // a rotation while the popup is open and glides back on close -
+                // the endless spin of the old version is gone.
                 Color previous = GUI.color;
 
                 FillRounded(gearRect, 6f, new Color(
                     1f, 1f, 1f,
-                    0.10f * rapidGearHover + (rapidFirePopupOpen ? 0.08f : 0f)));
+                    0.10f * rapidGearHover + rapidGearAngle * 0.08f));
 
-                float turn = rapidGearAngle + rapidGearHover * 20f;
+                float turn = rapidGearAngle * 180f + rapidGearHover * 25f;
                 const float size = 15f;
                 Color tint = Color.Lerp(
                     UIThemeStyleRender.TextMuted,
                     Color.white,
-                    Mathf.Max(rapidGearHover, rapidFirePopupOpen ? 1f : 0f));
+                    Mathf.Max(rapidGearHover, rapidGearAngle));
                 GUI.color = tint;
                 GUI.DrawTexture(
                     new Rect(
@@ -8402,23 +8472,35 @@ namespace RepoInsighware
         // DrawOverviewTab must stay in sync (same idea as the Level tab).
         private const float OverviewHeaderHeight = 49f;
         private const float OverviewCardGap = 12f;
-        private const float OverviewCameraCardHeight = 134f;   // without the FOV drawer
-        private const float OverviewFlashCardHeight = 134f;
+        private const float OverviewCameraCardHeight = 134f;   // without drawers
+        private const float OverviewFlashCardHeight = 134f;    // without drawers
         private const float OverviewFlashValuesCardHeight = 105f;
         private const float OverviewModesCardHeight = 172f;
         private const float OverviewStatusHeight = 28f;
         private const float OverviewFovDrawerHeight = 40f;
-        private static readonly GUIContent FovLabelContent = new GUIContent("Field of View (FOV)");
+        private const float OverviewVisionDrawerHeight = 112f;
+        private const float OverviewFullbrightDrawerHeight = 66f;
+        private const float OverviewFlashAdjustDrawerHeight = 66f;
+        private const float OverviewCrawlDrawerHeight = 124f;
+        private const float OverviewPriceDrawerHeight = 66f;   // Economy -> VALUABLES
+        private const float OverviewTokenDrawerHeight = 58f;   // Economy -> SHOP
 
-        // The page grows with the FOV drawer so nothing is ever clipped; the
-        // scroll view only appears on small windows while the drawer is open.
+        // The page grows with every open drawer so nothing is ever clipped; the
+        // scroll view only appears on small windows while a drawer is open.
         private float GetOverviewContentHeight()
         {
-            float drawer = OverviewFovDrawerHeight * Anim.Smooth01(fovDrawerT);
+            float cameraExtra =
+                OverviewVisionDrawerHeight * Anim.Smooth01(visionDrawerT) +
+                OverviewFovDrawerHeight * Anim.Smooth01(fovDrawerT) +
+                OverviewFullbrightDrawerHeight * Anim.Smooth01(fullbrightDrawerT);
+            float flashExtra =
+                OverviewFlashAdjustDrawerHeight * Anim.Smooth01(flashlightIntensityDrawerT) +
+                OverviewFlashAdjustDrawerHeight * Anim.Smooth01(flashlightAngleDrawerT) +
+                OverviewCrawlDrawerHeight * Anim.Smooth01(flashlightCrawlDrawerT);
             return OverviewHeaderHeight +
                    Mathf.Max(
-                       OverviewCameraCardHeight + drawer,
-                       OverviewFlashCardHeight) +
+                       OverviewCameraCardHeight + cameraExtra,
+                       OverviewFlashCardHeight + flashExtra) +
                    OverviewCardGap +
                    OverviewFlashValuesCardHeight + OverviewCardGap +
                    OverviewModesCardHeight + 8f +
@@ -8435,166 +8517,198 @@ namespace RepoInsighware
 
             float cardTop = area.y + OverviewHeaderHeight;
             float columnWidth = (area.width - OverviewCardGap) * 0.5f;
+            const float gearGutter = 26f;   // same gap the Rapid Fire gear uses
 
-            // 0..1 expansion of the FOV drawer, eased like the Island panels.
-            float drawerT = Anim.Smooth01(fovDrawerT);
-            float drawerExtra = OverviewFovDrawerHeight * drawerT;
+            // 0..1 expansion of every gear drawer, eased like the Island panels.
+            float visionT = Anim.Smooth01(visionDrawerT);
+            float fovT = Anim.Smooth01(fovDrawerT);
+            float fullbrightT = Anim.Smooth01(fullbrightDrawerT);
+            float intensityT = Anim.Smooth01(flashlightIntensityDrawerT);
+            float angleT = Anim.Smooth01(flashlightAngleDrawerT);
+            float crawlT = Anim.Smooth01(flashlightCrawlDrawerT);
+
+            float visionExtra = OverviewVisionDrawerHeight * visionT;
+            float fovExtra = OverviewFovDrawerHeight * fovT;
+            float fullbrightExtra = OverviewFullbrightDrawerHeight * fullbrightT;
+            float intensityExtra = OverviewFlashAdjustDrawerHeight * intensityT;
+            float angleExtra = OverviewFlashAdjustDrawerHeight * angleT;
+            float crawlExtra = OverviewCrawlDrawerHeight * crawlT;
 
             // CAMERA
             Rect cameraCard = new Rect(
                 area.x,
                 cardTop,
                 columnWidth,
-                OverviewCameraCardHeight + drawerExtra
+                OverviewCameraCardHeight + visionExtra + fovExtra + fullbrightExtra
             );
 
             DrawCard(cameraCard, "CAMERA");
 
+            // Every gear row: the toggle is shortened by the gear gutter and the
+            // gear sits at the END of the row - next to the function, never on
+            // it (same layout as the Rapid Fire gear).
+            float rowY = cameraCard.y + 35f;
+
+            // Enhanced Vision (+ gear drawer)
+            Rect visionRow = new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f);
             DrawToggle(
-                new Rect(
-                    cameraCard.x + 12f,
-                    cameraCard.y + 35f,
-                    cameraCard.width - 24f,
-                    20f
-                ),
+                new Rect(visionRow.x, visionRow.y, visionRow.width - gearGutter, 20f),
                 "Enhanced Vision",
                 ref betterVision
             );
+            if (DrawGearButton(
+                    new Rect(visionRow.xMax - 20f, visionRow.y, 20f, 20f),
+                    ref visionGearHover, visionT,
+                    !Mathf.Approximately(visionContrast, 22f) ||
+                    !Mathf.Approximately(visionSaturation, 28f) ||
+                    visionRemoveDarkness || visionNoBlindBright))
+            {
+                visionDrawerOpen = !visionDrawerOpen;
+                featureStatus = visionDrawerOpen
+                    ? "Enhanced Vision settings opened."
+                    : "Enhanced Vision settings closed.";
+            }
+            rowY += 23f + visionExtra;
 
+            // Infinite Dead Head
             DrawToggle(
-                new Rect(
-                    cameraCard.x + 12f,
-                    cameraCard.y + 58f,
-                    cameraCard.width - 24f,
-                    20f
-                ),
+                new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f),
                 "Infinite Dead Head",
                 ref infiniteDeadHeadBattery
             );
+            rowY += 23f;
 
-            // Field of View (FOV): the switch keeps the full row (its track
-            // aligns with the other toggles) and the gear sits right next to
-            // the name, like the gear of the Dynamic Island. The gear click is
-            // handled before DrawToggle, so pressing it never flips the switch.
-            Rect fovRow = new Rect(
-                cameraCard.x + 12f,
-                cameraCard.y + 81f,
-                cameraCard.width - 24f,
-                20f
-            );
-
-            float fovLabelWidth = bodyStyle != null
-                ? Mathf.Ceil(bodyStyle.CalcSize(FovLabelContent).x)
-                : 112f;
-            DrawFovGear(new Rect(
-                fovRow.x + 12f + fovLabelWidth + 8f,
-                Mathf.Round(fovRow.center.y - 10f),
-                20f,
-                20f));
-
-            DrawToggle(fovRow, "Field of View (FOV)", ref customFov);
-
+            // Field of View (FOV) (+ gear drawer)
+            Rect fovRow = new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f);
             DrawToggle(
-                new Rect(
-                    cameraCard.x + 12f,
-                    cameraCard.y + 104f,
-                    cameraCard.width - 24f,
-                    20f
-                ),
+                new Rect(fovRow.x, fovRow.y, fovRow.width - gearGutter, 20f),
+                "Field of View (FOV)",
+                ref customFov
+            );
+            DrawFovGear(new Rect(fovRow.xMax - 20f, fovRow.y, 20f, 20f));
+            rowY += 23f + fovExtra;
+
+            // Fullbright (+ gear drawer)
+            Rect fullbrightRow = new Rect(cameraCard.x + 12f, rowY, cameraCard.width - 24f, 20f);
+            DrawToggle(
+                new Rect(fullbrightRow.x, fullbrightRow.y, fullbrightRow.width - gearGutter, 20f),
                 "Fullbright",
                 ref fullbright
             );
-
-            // FOV drawer: the card itself grows (its glass surface is drawn
-            // from the expanded rect) and the slider slides in underneath a
-            // hairline divider - same liquid-glass language as the rest of the
-            // menu. While the FOV function is off the slider is dimmed but
-            // stays usable, exactly like dependent controls on the ESP tab.
-            if (drawerT > 0.004f)
+            if (DrawGearButton(
+                    new Rect(fullbrightRow.xMax - 20f, fullbrightRow.y, 20f, 20f),
+                    ref fullbrightGearHover, fullbrightT,
+                    !Mathf.Approximately(fullbrightBrightness, 1f) || fullbrightOnlyDark))
             {
-                Color previousDrawerColor = GUI.color;
-                GUI.BeginGroup(new Rect(
-                    cameraCard.x,
-                    cameraCard.y + OverviewCameraCardHeight - 4f,
-                    cameraCard.width,
-                    (OverviewFovDrawerHeight + 4f) * drawerT));
-                try
-                {
-                    float contentAlpha = drawerT * Mathf.Lerp(0.45f, 1f, customFov ? 1f : 0f);
-                    float slide = (1f - drawerT) * 7f;
-
-                    DrawDivider(new Rect(12f, 2f + slide * 0.5f, cameraCard.width - 24f, 1f));
-
-                    GUI.color = new Color(1f, 1f, 1f, contentAlpha);
-                    DrawSlider(
-                        new Rect(12f, 9f + slide, cameraCard.width - 24f, 22f),
-                        0f, "FOV", ref customFovValue, 50f, 120f, "0°");
-                }
-                finally
-                {
-                    GUI.EndGroup();
-                    GUI.color = previousDrawerColor;
-                }
+                fullbrightDrawerOpen = !fullbrightDrawerOpen;
+                featureStatus = fullbrightDrawerOpen
+                    ? "Fullbright settings opened."
+                    : "Fullbright settings closed.";
             }
+
+            // Drawer contents render on top of the card surface, each sliding
+            // in underneath its own function row.
+            if (visionT > 0.004f)
+                DrawVisionDrawer(cameraCard, visionRow.y + 20f, visionT);
+            if (fovT > 0.004f)
+                DrawFovDrawer(cameraCard, fovRow.y + 20f, fovT);
+            if (fullbrightT > 0.004f)
+                DrawFullbrightDrawer(cameraCard, fullbrightRow.y + 20f, fullbrightT);
 
             // FLASHLIGHT TOGGLES
             Rect flashCard = new Rect(
                 area.x + columnWidth + OverviewCardGap,
                 cardTop,
                 columnWidth,
-                OverviewFlashCardHeight
+                OverviewFlashCardHeight + intensityExtra + angleExtra + crawlExtra
             );
 
             DrawCard(flashCard, "FLASHLIGHT");
 
+            float flashY = flashCard.y + 35f;
+
+            // Adjust Intensity (+ gear drawer)
+            Rect intensityRow = new Rect(flashCard.x + 12f, flashY, flashCard.width - 24f, 20f);
             DrawToggle(
-                new Rect(
-                    flashCard.x + 12f,
-                    flashCard.y + 35f,
-                    flashCard.width - 24f,
-                    20f
-                ),
+                new Rect(intensityRow.x, intensityRow.y, intensityRow.width - gearGutter, 20f),
                 "Adjust Intensity",
                 ref flashlightIntensityEnabled
             );
+            if (DrawGearButton(
+                    new Rect(intensityRow.xMax - 20f, intensityRow.y, 20f, 20f),
+                    ref flashlightIntensityGearHover, intensityT,
+                    !Mathf.Approximately(flashlightIntensitySmoothness, 0.35f) ||
+                    !flashlightAffectOthers))
+            {
+                flashlightIntensityDrawerOpen = !flashlightIntensityDrawerOpen;
+                featureStatus = flashlightIntensityDrawerOpen
+                    ? "Adjust Intensity settings opened."
+                    : "Adjust Intensity settings closed.";
+            }
+            flashY += 23f + intensityExtra;
 
+            // Adjust Angle (+ gear drawer)
+            Rect angleRow = new Rect(flashCard.x + 12f, flashY, flashCard.width - 24f, 20f);
             DrawToggle(
-                new Rect(
-                    flashCard.x + 12f,
-                    flashCard.y + 58f,
-                    flashCard.width - 24f,
-                    20f
-                ),
+                new Rect(angleRow.x, angleRow.y, angleRow.width - gearGutter, 20f),
                 "Adjust Angle",
                 ref flashlightAngleEnabled
             );
+            if (DrawGearButton(
+                    new Rect(angleRow.xMax - 20f, angleRow.y, 20f, 20f),
+                    ref flashlightAngleGearHover, angleT,
+                    !Mathf.Approximately(flashlightAngleSmoothness, 0.35f) ||
+                    !flashlightAffectOthers))
+            {
+                flashlightAngleDrawerOpen = !flashlightAngleDrawerOpen;
+                featureStatus = flashlightAngleDrawerOpen
+                    ? "Adjust Angle settings opened."
+                    : "Adjust Angle settings closed.";
+            }
+            flashY += 23f + angleExtra;
 
+            // Works While Crawling (+ gear drawer)
+            Rect crawlRow = new Rect(flashCard.x + 12f, flashY, flashCard.width - 24f, 20f);
             DrawToggle(
-                new Rect(
-                    flashCard.x + 12f,
-                    flashCard.y + 81f,
-                    flashCard.width - 24f,
-                    20f
-                ),
+                new Rect(crawlRow.x, crawlRow.y, crawlRow.width - gearGutter, 20f),
                 "Works While Crawling",
                 ref flashlightCrawl
             );
+            if (DrawGearButton(
+                    new Rect(crawlRow.xMax - 20f, crawlRow.y, 20f, 20f),
+                    ref flashlightCrawlGearHover, crawlT,
+                    !flashlightKeepCrouch || !flashlightKeepCrawl ||
+                    !flashlightKeepFall || !flashlightKeepSlide ||
+                    !flashlightKeepFlicker))
+            {
+                flashlightCrawlDrawerOpen = !flashlightCrawlDrawerOpen;
+                featureStatus = flashlightCrawlDrawerOpen
+                    ? "Flashlight state settings opened."
+                    : "Flashlight state settings closed.";
+            }
+            flashY += 23f + crawlExtra;
 
             DrawCardDescription(
-                new Rect(
-                    flashCard.x + 12f,
-                    flashCard.y + 106f,
-                    flashCard.width - 24f,
-                    20f
-                ),
+                new Rect(flashCard.x + 12f, flashY + 2f, flashCard.width - 24f, 20f),
                 "Configure values below."
             );
 
-            // FLASHLIGHT VALUES (pushed down smoothly while the FOV drawer opens)
+            if (intensityT > 0.004f)
+                DrawFlashAdjustDrawer(
+                    flashCard, intensityRow.y + 20f, intensityT,
+                    flashlightIntensityEnabled, ref flashlightIntensitySmoothness);
+            if (angleT > 0.004f)
+                DrawFlashAdjustDrawer(
+                    flashCard, angleRow.y + 20f, angleT,
+                    flashlightAngleEnabled, ref flashlightAngleSmoothness);
+            if (crawlT > 0.004f)
+                DrawCrawlDrawer(flashCard, crawlRow.y + 20f, crawlT);
+
+            // FLASHLIGHT VALUES (pushed down smoothly while any drawer opens)
             float flashValuesY = cardTop +
                                  Mathf.Max(
-                                     OverviewCameraCardHeight + drawerExtra,
-                                     OverviewFlashCardHeight) +
+                                     OverviewCameraCardHeight + visionExtra + fovExtra + fullbrightExtra,
+                                     OverviewFlashCardHeight + intensityExtra + angleExtra + crawlExtra) +
                                  OverviewCardGap;
 
             Rect flashValuesCard = new Rect(
@@ -8627,42 +8741,140 @@ namespace RepoInsighware
             DrawStatus(area, modesCard.yMax - area.y + 8f);
         }
 
-        // Gear next to "Field of View (FOV)": opens and closes the FOV drawer.
-        // Same visuals and motion as the Dynamic Island gear - a soft disc on
-        // hover, half a turn when open - in the active theme colours.
-        private void DrawFovGear(Rect rect)
+        // Shared drawer chrome for the gear settings: a hairline divider and
+        // the caller's controls, sliding and fading in underneath the function
+        // row - the same liquid-glass language as the rest of the menu. While
+        // the function itself is off the controls are dimmed but stay usable,
+        // exactly like dependent controls on the ESP tab.
+        private void DrawGearDrawerHost(
+            Rect card, float top, float t, float height, bool featureOn,
+            Action<float, float> drawContent)
+        {
+            Color previous = GUI.color;
+            GUI.BeginGroup(new Rect(card.x, top - 2f, card.width, (height + 2f) * t));
+            try
+            {
+                float contentAlpha = t * Mathf.Lerp(0.45f, 1f, featureOn ? 1f : 0f);
+                float slide = (1f - t) * 7f;
+
+                DrawDivider(new Rect(12f, 2f + slide * 0.5f, card.width - 24f, 1f));
+
+                GUI.color = new Color(1f, 1f, 1f, contentAlpha);
+                drawContent(slide, card.width);
+            }
+            finally
+            {
+                GUI.EndGroup();
+                GUI.color = previous;
+            }
+        }
+
+        // Enhanced Vision gear: contrast / saturation sliders, "remove
+        // darkness fully" and "don't blind from bright". Slider changes reset
+        // the rescan timer so the new grading values apply immediately.
+        private void DrawVisionDrawer(Rect card, float top, float t)
+        {
+            float contrastBefore = visionContrast;
+            float saturationBefore = visionSaturation;
+
+            DrawGearDrawerHost(card, top, t, OverviewVisionDrawerHeight, betterVision, (slide, width) =>
+            {
+                DrawSlider(new Rect(12f, 8f + slide, width - 24f, 22f), 0f, "Contrast", ref visionContrast, 0f, 50f, "0");
+                DrawSlider(new Rect(12f, 34f + slide, width - 24f, 22f), 0f, "Saturation", ref visionSaturation, 0f, 50f, "0");
+                DrawToggle(new Rect(12f, 60f + slide, width - 24f, 20f), "Remove Darkness Fully", ref visionRemoveDarkness);
+                DrawToggle(new Rect(12f, 84f + slide, width - 24f, 20f), "Don't Blind From Bright", ref visionNoBlindBright);
+            });
+
+            if (!Mathf.Approximately(contrastBefore, visionContrast) ||
+                !Mathf.Approximately(saturationBefore, visionSaturation))
+                visionScanTimer = 0f;
+        }
+
+        // FOV gear: the slider that used to open inline.
+        private void DrawFovDrawer(Rect card, float top, float t)
+        {
+            DrawGearDrawerHost(card, top, t, OverviewFovDrawerHeight, customFov, (slide, width) =>
+            {
+                DrawSlider(new Rect(12f, 9f + slide, width - 24f, 22f), 0f, "FOV", ref customFovValue, 50f, 120f, "0°");
+            });
+        }
+
+        // Fullbright gear: brightness and the "only in dark zones" switch.
+        private void DrawFullbrightDrawer(Rect card, float top, float t)
+        {
+            DrawGearDrawerHost(card, top, t, OverviewFullbrightDrawerHeight, fullbright, (slide, width) =>
+            {
+                DrawSlider(new Rect(12f, 8f + slide, width - 24f, 22f), 0f, "Brightness", ref fullbrightBrightness, 0.3f, 1.5f, "0.00");
+                DrawToggle(new Rect(12f, 34f + slide, width - 24f, 20f), "Only In Dark Zones", ref fullbrightOnlyDark);
+            });
+        }
+
+        // Adjust Intensity / Adjust Angle gear: change smoothness and the
+        // shared "other players' flashlights" switch.
+        private void DrawFlashAdjustDrawer(
+            Rect card, float top, float t, bool featureOn, ref float smoothness)
+        {
+            float local = smoothness;
+            DrawGearDrawerHost(card, top, t, OverviewFlashAdjustDrawerHeight, featureOn, (slide, width) =>
+            {
+                DrawSlider(new Rect(12f, 8f + slide, width - 24f, 22f), 0f, "Smoothness", ref local, 0f, 1f, "0.00");
+                DrawToggle(new Rect(12f, 34f + slide, width - 24f, 20f), "Other Players' Flashlights", ref flashlightAffectOthers);
+            });
+            smoothness = local;
+        }
+
+        // Works While Crawling gear: which states may switch the light off and
+        // whether the vanilla low-battery flicker is kept.
+        private void DrawCrawlDrawer(Rect card, float top, float t)
+        {
+            DrawGearDrawerHost(card, top, t, OverviewCrawlDrawerHeight, flashlightCrawl, (slide, width) =>
+            {
+                DrawToggle(new Rect(12f, 5f + slide, width - 24f, 20f), "Keep On While Crouching", ref flashlightKeepCrouch);
+                DrawToggle(new Rect(12f, 27f + slide, width - 24f, 20f), "Keep On While Crawling", ref flashlightKeepCrawl);
+                DrawToggle(new Rect(12f, 49f + slide, width - 24f, 20f), "Keep On While Falling", ref flashlightKeepFall);
+                DrawToggle(new Rect(12f, 71f + slide, width - 24f, 20f), "Keep On While Sliding", ref flashlightKeepSlide);
+                DrawToggle(new Rect(12f, 95f + slide, width - 24f, 20f), "Keep Low-Battery Flicker", ref flashlightKeepFlicker);
+            });
+        }
+
+        // One gear button for the whole menu - Rapid Fire, FOV and every new
+        // settings gear share the same visuals and motion: a soft disc on
+        // hover, a quarter-turn twitch under the mouse and an eased half turn
+        // while its drawer is open (never an endless spin). The optional accent
+        // dot marks a function whose gear settings differ from their defaults.
+        // Returns true when the gear was clicked.
+        private bool DrawGearButton(Rect rect, ref float hoverT, float openT, bool customized)
         {
             Event e = Event.current;
             bool hover = e != null && rect.Contains(e.mousePosition);
+            bool clicked = false;
 
             if (e != null && e.type == EventType.MouseDown && e.button == 0 && hover)
             {
                 e.Use();
-                fovDrawerOpen = !fovDrawerOpen;
-                featureStatus = fovDrawerOpen ? "FOV settings opened." : "FOV settings closed.";
+                clicked = true;
             }
 
             if (e == null || e.type != EventType.Repaint)
-                return;
+                return clicked;
 
-            fovGearHover = Approach(fovGearHover, hover ? 1f : 0f, 14f, Mathf.Min(Time.unscaledDeltaTime, 0.05f));
+            hoverT = Approach(hoverT, hover ? 1f : 0f, 14f, Mathf.Min(Time.unscaledDeltaTime, 0.05f));
 
             Color previous = GUI.color;
 
-            float glow = Mathf.Max(fovGearHover * 0.10f, fovGearAngle * 0.08f);
+            float glow = Mathf.Max(hoverT * 0.10f, openT * 0.08f);
             if (glow > 0.003f && surfaceFillControl != null)
             {
                 GUI.color = new Color(1f, 1f, 1f, glow);
                 DrawRoundedSurface(rect, surfaceFillControl);
             }
 
-            // Rolls a quarter turn when hovered and half a turn while open.
-            float turn = fovGearAngle * 180f + fovGearHover * 25f;
-            const float size = 13f;
+            float turn = openT * 180f + hoverT * 25f;
+            const float size = 14f;
             Color tint = Color.Lerp(
                 UIThemeStyleRender.TextMuted,
                 UIThemeStyleRender.TextHeader,
-                Mathf.Max(fovGearHover, fovGearAngle));
+                Mathf.Max(hoverT, openT));
             GUI.color = tint;
             GUI.DrawTexture(
                 new Rect(
@@ -8674,7 +8886,27 @@ namespace RepoInsighware
                 ScaleMode.StretchToFill,
                 true);
 
+            if (customized)
+            {
+                Color dot = UIThemeStyleRender.Accent;
+                dot.a = 0.95f;
+                FillRounded(new Rect(rect.xMax - 5f, rect.y + 1f, 5f, 5f), 2.5f, dot);
+            }
+
             GUI.color = previous;
+            return clicked;
+        }
+
+        // Gear at the end of the "Field of View (FOV)" row: opens and closes
+        // the FOV drawer. Drawn with the unified gear button like every other
+        // gear in the menu.
+        private void DrawFovGear(Rect rect)
+        {
+            if (DrawGearButton(rect, ref fovGearHover, Anim.Smooth01(fovDrawerT), false))
+            {
+                fovDrawerOpen = !fovDrawerOpen;
+                featureStatus = fovDrawerOpen ? "FOV settings opened." : "FOV settings closed.";
+            }
         }
 
         // ============================================================
@@ -8784,12 +9016,18 @@ namespace RepoInsighware
 
             float cardTop = area.y + 49f + 136f;
 
+            // Gear drawer expansions (Price x, Fast Token Spend), eased.
+            float priceT = Anim.Smooth01(priceDrawerT);
+            float tokenT = Anim.Smooth01(tokenDrawerT);
+            float priceExtra = OverviewPriceDrawerHeight * priceT;
+            float tokenExtra = OverviewTokenDrawerHeight * tokenT;
+
             // VALUABLES
             Rect valCard = new Rect(
                 area.x,
                 cardTop,
                 area.width,
-                184f
+                184f + priceExtra
             );
 
             DrawCard(valCard, "VALUABLES");
@@ -8805,7 +9043,7 @@ namespace RepoInsighware
                 ref valuableNoDamage
             );
 
-            Rect priceInner = new Rect(
+            Rect priceRow = new Rect(
                 valCard.x + 12f,
                 valCard.y + 58f,
                 valCard.width - 24f,
@@ -8815,7 +9053,7 @@ namespace RepoInsighware
             float prevMult = valuablePriceMultiplier;
 
             DrawSlider(
-                priceInner,
+                new Rect(priceRow.x, priceRow.y, priceRow.width - 26f, priceRow.height),
                 0f,
                 "Price x",
                 ref valuablePriceMultiplier,
@@ -8829,10 +9067,26 @@ namespace RepoInsighware
                 ApplyValuablePriceMultiplier();
             }
 
+            // Price x gear: scope (cart only / everything) and the minimum
+            // value that is left untouched.
+            if (DrawGearButton(
+                    new Rect(priceRow.xMax - 20f, priceRow.y, 20f, 20f),
+                    ref priceGearHover, priceT,
+                    priceOnlyCart || priceMinValue > 0f))
+            {
+                priceDrawerOpen = !priceDrawerOpen;
+                featureStatus = priceDrawerOpen
+                    ? "Price x settings opened."
+                    : "Price x settings closed.";
+            }
+
+            if (priceT > 0.004f)
+                DrawPriceDrawer(valCard, priceRow.y + 22f, priceT);
+
             float priceActionWidth = (valCard.width - 30f) * 0.5f;
             Rect setPricesZeroBtn = HostSlot(new Rect(
                 valCard.x + 12f,
-                valCard.y + 88f,
+                valCard.y + 88f + priceExtra,
                 priceActionWidth,
                 24f
             ));
@@ -8848,7 +9102,7 @@ namespace RepoInsighware
 
             Rect setPricesMaxBtn = HostSlot(new Rect(
                 valCard.x + 18f + priceActionWidth,
-                valCard.y + 88f,
+                valCard.y + 88f + priceExtra,
                 priceActionWidth,
                 24f
             ));
@@ -8865,7 +9119,7 @@ namespace RepoInsighware
             if (DrawActionButton(
                 new Rect(
                     valCard.x + 12f,
-                    valCard.y + 116f,
+                    valCard.y + 116f + priceExtra,
                     valCard.width - 24f,
                     24f
                 ),
@@ -8877,14 +9131,14 @@ namespace RepoInsighware
             }
 
             DrawRestrictionNote(
-                new Rect(valCard.x + 12f, valCard.y + 143f, valCard.width - 24f, 12f),
+                new Rect(valCard.x + 12f, valCard.y + 143f + priceExtra, valCard.width - 24f, 12f),
                 "Price changes: host / solo only."
             );
 
             GUI.Label(
                 new Rect(
                     valCard.x + 12f,
-                    valCard.y + 156f,
+                    valCard.y + 156f + priceExtra,
                     valCard.width - 24f,
                     22f
                 ),
@@ -8893,7 +9147,7 @@ namespace RepoInsighware
             );
 
             // MONEY
-            float moneyY = cardTop + 196f;
+            float moneyY = cardTop + 196f + priceExtra;
 
             Rect moneyCard = new Rect(
                 area.x,
@@ -9060,7 +9314,7 @@ namespace RepoInsighware
                 area.x,
                 shopY,
                 area.width,
-                132f
+                132f + tokenExtra
             );
 
             DrawCard(shopCard, "SHOP");
@@ -9086,21 +9340,80 @@ namespace RepoInsighware
             Rect fastTokenRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 80f,
                 shopCard.width - 24f, 20f));
             DrawToggle(
-                fastTokenRow,
+                new Rect(fastTokenRow.x, fastTokenRow.y, fastTokenRow.width - 26f, 20f),
                 "Fast Token Spend (skip machine cooldown)",
                 ref fastTokenSpend
             );
             DrawHostBadge(fastTokenRow);
 
+            // Fast Token Spend gear: the "Spend All Tokens Now" function.
+            if (DrawGearButton(
+                    new Rect(fastTokenRow.xMax - 20f, fastTokenRow.y, 20f, 20f),
+                    ref tokenGearHover, tokenT, false))
+            {
+                tokenDrawerOpen = !tokenDrawerOpen;
+                featureStatus = tokenDrawerOpen
+                    ? "Token spending settings opened."
+                    : "Token spending settings closed.";
+            }
+
+            if (tokenT > 0.004f)
+                DrawTokenDrawer(shopCard, fastTokenRow.y + 20f, tokenT);
+
             GUI.Label(
-                new Rect(shopCard.x + 12f, shopCard.y + 105f,
+                new Rect(shopCard.x + 12f, shopCard.y + 105f + tokenExtra,
                     shopCard.width - 24f, 18f),
                 "Tokens can be inserted into the reward machine without waiting for its animation.",
                 bodyStyle
             );
 
-            float statusY = shopY - area.y + 132f + 8f;
+            float statusY = shopY - area.y + 132f + tokenExtra + 8f;
             DrawStatus(area, statusY);
+        }
+
+        // Price x gear drawer: scope of the multiplier and the minimum item
+        // value that is left untouched. Changing either re-applies at once.
+        private void DrawPriceDrawer(Rect card, float top, float t)
+        {
+            bool cartBefore = priceOnlyCart;
+            float minBefore = priceMinValue;
+
+            DrawGearDrawerHost(card, top, t, OverviewPriceDrawerHeight, true, (slide, width) =>
+            {
+                DrawToggle(new Rect(12f, 6f + slide, width - 24f, 20f), "Only Items In Cart", ref priceOnlyCart);
+                DrawSlider(new Rect(12f, 32f + slide, width - 24f, 22f), 0f, "Skip Below $", ref priceMinValue, 0f, 500f, "0");
+            });
+
+            if (cartBefore != priceOnlyCart || !Mathf.Approximately(minBefore, priceMinValue))
+                ApplyValuablePriceMultiplier();
+        }
+
+        // Fast Token Spend gear drawer: spends every Tax Token in three small
+        // steps over 1.7 seconds so the game never freezes.
+        private void DrawTokenDrawer(Rect card, float top, float t)
+        {
+            DrawGearDrawerHost(card, top, t, OverviewTokenDrawerHeight, true, (slide, width) =>
+            {
+                Rect spendBtn = new Rect(12f, 7f + slide, width - 24f, 24f);
+                string spendLabel = tokenSpendAllActive
+                    ? "Spending " + tokenSpendAllDone + " / " + tokenSpendAllTotal + " ..."
+                    : "Spend All Tokens Now (3 steps / 1.7 s)";
+                if (DrawActionButton(spendBtn, spendLabel, UIThemeStyleRender.Accent, !tokenSpendAllActive))
+                    StartSpendAllTokens();
+
+                GUI.Label(
+                    new Rect(12f, 34f + slide, width - 24f, 16f),
+                    "Spends every Tax Token in three small steps so the game never freezes.",
+                    bodyStyle);
+            });
+        }
+
+        // The Economy page grows with its open drawers (same idea as Overview).
+        private float GetEconomyContentHeight()
+        {
+            return 834f +
+                   OverviewPriceDrawerHeight * Anim.Smooth01(priceDrawerT) +
+                   OverviewTokenDrawerHeight * Anim.Smooth01(tokenDrawerT);
         }
 
         // ============================================================
@@ -10873,6 +11186,21 @@ namespace RepoInsighware
         public bool GunNoRecoilEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoRecoil;
         public bool GunNoEffectsEnabled => RuntimeGroupAuthorized(SccGroup.Combat) && gunNoEffects;
         public bool FlashlightCrawlEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightCrawl;
+        // "Works While Crawling" gear settings, read by the flashlight patch:
+        // which movement states keep the light on and whether the vanilla
+        // low-battery flicker is left alone.
+        public bool FlashlightKeepCrouchEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepCrouch;
+        public bool FlashlightKeepCrawlEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepCrawl;
+        public bool FlashlightKeepFallEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepFall;
+        public bool FlashlightKeepSlideEnabled => RuntimeGroupAuthorized(SccGroup.Player) && flashlightKeepSlide;
+        public bool FlashlightKeepFlickerEnabled => flashlightKeepFlicker;
+
+        // Session Plaque "Deaths" counter: called from the player death patch
+        // whenever the local player actually dies (not when Immortality skips it).
+        internal void NotifyLocalPlayerDeath()
+        {
+            sessionDeaths++;
+        }
         public bool ValuableNoDamageEnabled => RuntimeGroupAuthorized(SccGroup.World) && valuableNoDamage;
         public bool MapFilterEnabled => RuntimeGroupAuthorized(SccGroup.World) && mapFilterEnabled;
         public bool HostOrSoloCached => cachedHostOrSolo;
