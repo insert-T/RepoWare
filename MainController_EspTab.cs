@@ -268,11 +268,13 @@ namespace RepoInsighware
         // ============================================================
 
         // Vertical rhythm of the settings card. It is computed for the tallest target
-        // (Items), so shared rows keep their position when the target changes.
+        // (Items: three master-height rows, seven control rows, eleven gaps), so
+        // shared rows keep their position when the target changes and the page still
+        // fits the menu's minimum size without scrolling.
         private static float EspRowGap(float innerHeight)
         {
-            const float rows = EspMasterRowHeight * 3f + EspRowHeight * 6f;
-            const float gapCount = 10f;
+            const float rows = EspMasterRowHeight * 3f + EspRowHeight * 7f;
+            const float gapCount = 11f;
             return Mathf.Clamp((innerHeight - rows) / gapCount, 6f, 12f);
         }
 
@@ -317,6 +319,7 @@ namespace RepoInsighware
             DrawEspChip(ref x, y, "Distance", "Player Distance", ref espPlayerShowDistance);
             DrawEspChip(ref x, y, "Box", "Player Box", ref espPlayerShowBox);
             DrawEspChip(ref x, y, "Lines", "Player Snaplines", ref espPlayerSnaplines);
+            DrawEspChip(ref x, y, "Ring", "Player Ring", ref espPlayerRing);
             y += EspRowHeight;
             espUiAlpha = restore;
 
@@ -349,6 +352,13 @@ namespace RepoInsighware
             float maxLabels = espItemMaxLabels;
             DrawEspSlider(inner, ref y, gap, "Max labels", "item.max", ref maxLabels, 10f, 80f, 1f, "0");
             espItemMaxLabels = Mathf.RoundToInt(maxLabels);
+
+            // The 3D ground ring belongs to the item-labels master like every other
+            // chip of this tab: it is dimmed while "Labels" is off and only shows
+            // up (in the preview and in the world) when the master switch is on.
+            x = BeginEspChipRow(inner, ref y, gap, "Ground");
+            DrawEspChip(ref x, y, "3D Ring", "Item 3D Ring", ref espItemRing);
+            y += EspRowHeight;
             espUiAlpha = restore;
 
             // Valuable chams are restricted to ValuableDirector's valuableList, rather
@@ -393,9 +403,9 @@ namespace RepoInsighware
             if (Event.current.type == EventType.Repaint)
             {
                 GUI.color = EspTint(UIThemeStyleRender.TextHeader);
-                GUI.Label(new Rect(inner.x, inner.y, inner.width, 20f), "World markers", espTitleStyle);
+                GUI.Label(new Rect(inner.x, inner.y, inner.width, 20f), Loc.T("World markers"), espTitleStyle);
                 GUI.color = EspTint(UIThemeStyleRender.TextMuted);
-                GUI.Label(new Rect(inner.x, inner.y + 20f, inner.width, 18f), "Icons shown through walls.", espSmallStyle);
+                GUI.Label(new Rect(inner.x, inner.y + 20f, inner.width, 18f), Loc.T("Icons shown through walls."), espSmallStyle);
             }
 
             const float listTop = 46f;
@@ -591,7 +601,7 @@ namespace RepoInsighware
                     UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, Mathf.Max(on, hovered)));
             GUI.Label(
                 new Rect(row.x, row.y, row.width - 44f, row.height),
-                label, master ? espTitleStyle : espTextStyle);
+                Loc.T(label), master ? espTitleStyle : espTextStyle);
 
             DrawEspSwitchTrack(row.xMax - 34f, row.center.y, on);
         }
@@ -627,7 +637,7 @@ namespace RepoInsighware
             if (Event.current.type == EventType.Repaint)
             {
                 GUI.color = EspTint(UIThemeStyleRender.TextMuted);
-                GUI.Label(new Rect(inner.x, y, EspLabelColumn, EspRowHeight), caption, espTextStyle);
+                GUI.Label(new Rect(inner.x, y, EspLabelColumn, EspRowHeight), Loc.T(caption), espTextStyle);
             }
 
             return inner.x + EspLabelColumn;
@@ -635,7 +645,7 @@ namespace RepoInsighware
 
         private void DrawEspChip(ref float x, float y, string label, string statusName, ref bool value)
         {
-            Rect rect = new Rect(x, y, EspTextWidth(label) + 22f, EspRowHeight);
+            Rect rect = new Rect(x, y, EspTextWidth(Loc.T(label)) + 22f, EspRowHeight);
             x = rect.xMax + 6f;
 
             bool hover = HandleEspSwitchInput(rect, statusName, ref value);
@@ -654,7 +664,7 @@ namespace RepoInsighware
 
             GUI.color = EspTint(Color.Lerp(
                 UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, Mathf.Max(on, hovered)));
-            GUI.Label(rect, label, espChipStyle);
+            GUI.Label(rect, Loc.T(label), espChipStyle);
         }
 
         // Caption, track with a filled part and the current value. Pressing anywhere on
@@ -729,7 +739,7 @@ namespace RepoInsighware
 
             GUI.color = EspTint(Color.Lerp(
                 UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, active * 0.7f));
-            GUI.Label(new Rect(row.x, row.y, EspLabelColumn, row.height), label, espTextStyle);
+            GUI.Label(new Rect(row.x, row.y, EspLabelColumn, row.height), Loc.T(label), espTextStyle);
 
             // Leave a small ring of the card around the thumb, so the track never shows
             // through it when the row is dimmed.
@@ -813,8 +823,8 @@ namespace RepoInsighware
 
                 switch (espTarget)
                 {
-                    case EspTargetMonsters: DrawEspMonsterPreview(map); break;
-                    case EspTargetPlayers: DrawEspPlayerPreview(map); break;
+                    case EspTargetMonsters: DrawEspMonsterPreview(map, stage); break;
+                    case EspTargetPlayers: DrawEspPlayerPreview(map, stage); break;
                     case EspTargetItems: DrawEspItemPreview(map, stage.width); break;
                     default: DrawEspWorldPreview(map, stage); break;
                 }
@@ -834,8 +844,21 @@ namespace RepoInsighware
             return Anim.ValueProgress(new Rect(0f, 0f, 1f, 1f), key, visible, KindEspPreview, 0.09f);
         }
 
-        private void DrawEspMonsterPreview(EspStageTransform map)
+        private void DrawEspMonsterPreview(EspStageTransform map, Rect stage)
         {
+            // Snapline first, so the figure, box and labels sit on top of it.
+            // Like every other monster feature it only appears while the
+            // "Labels" master switch is on - exactly as in game.
+            float lineFade = EspPreviewFade("monster.lines", espMonsters && espMonsterSnaplines);
+            if (lineFade > 0.002f)
+            {
+                DrawEspSnapline(
+                    new Vector2(stage.width * 0.5f, stage.height + 2f),
+                    map.Point(160f, 214f),
+                    ApplyEspDistanceFade(
+                        new Color(0.82f, 0.65f, 0.62f, lineFade), EspPreviewFarDistance));
+            }
+
             DrawEspFigure(
                 map, EspPreviewArt.Monster,
                 EspPreviewFade("monster.chams", monsterChams),
@@ -853,46 +876,34 @@ namespace RepoInsighware
             Color previewBoxColor = ApplyEspDistanceFade(
                 new Color(0.72f, 0.80f, 0.75f, 0.85f), EspPreviewFarDistance);
 
-            float boxFade = EspPreviewFade("monster.box", espMonsterBox);
+            // Box, ring and health are parts of the monster overlay in game, so
+            // they follow the "Labels" master here as well: flipping the chip
+            // while the master is off changes nothing on the stage.
+            float boxFade = EspPreviewFade("monster.box", espMonsters && espMonsterBox);
             if (boxFade > 0.002f)
             {
                 GUI.color = EspTint(new Color(1f, 1f, 1f, boxFade));
                 DrawEspScreenBox(figureRect, previewBoxColor, previewBoxColor);
             }
 
-            float ringFade = EspPreviewFade("monster.ring", espMonsterRing);
+            float ringFade = EspPreviewFade("monster.ring", espMonsters && espMonsterRing);
             if (ringFade > 0.002f)
             {
-                // Same shimmering blood-red/white tube as in game (with the
-                // blood pool halo), sized to the figure - the stage monster
-                // is small, so no big-monster darkening here.
-                float rx = figureRect.width * 0.55f;
+                // Тот же «нимб», что и в игре (EspHaloRings.cs): холодный
+                // красный, яркое ядро + мягкое гало, статично.
+                float rx = figureRect.width * 0.62f;
                 float ry = rx * 0.34f;
-                float drawRx = rx / 0.84f;
-                float drawRy = ry / 0.84f;
-                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
 
-                float haloRx = drawRx * 1.5f;
-                float haloRy = drawRy * 1.5f;
-                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
-                    0.22f * (0.7f + 0.3f * shimmer) * ringFade);
-                DrawMonsterEspRing(
+                Color ringColor = EspMonsterRingColor;
+                ringColor.a = 0.85f * ringFade;
+                DrawEspHaloRing2D(
                     new Rect(
-                        figureRect.center.x - haloRx, figureRect.yMax - haloRy,
-                        haloRx * 2f, haloRy * 2f),
-                    ApplyEspDistanceFade(haloColor, EspPreviewFarDistance));
-
-                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
-                ringColor.a = 0.88f * (0.78f + 0.22f * shimmer) * ringFade;
-
-                DrawMonsterEspRing(
-                    new Rect(
-                        figureRect.center.x - drawRx, figureRect.yMax - drawRy,
-                        drawRx * 2f, drawRy * 2f),
+                        figureRect.center.x - rx, figureRect.yMax - ry,
+                        rx * 2f, ry * 2f),
                     ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
             }
 
-            float healthFade = EspPreviewFade("monster.health", espMonsterHealth);
+            float healthFade = EspPreviewFade("monster.health", espMonsters && espMonsterHealth);
             if (healthFade > 0.002f)
             {
                 Rect track = new Rect(figureRect.xMax + 5f, figureRect.y, 3.5f, figureRect.height);
@@ -950,8 +961,21 @@ namespace RepoInsighware
             }
         }
 
-        private void DrawEspPlayerPreview(EspStageTransform map)
+        private void DrawEspPlayerPreview(EspStageTransform map, Rect stage)
         {
+            // Snapline first, drawn from the bottom of the stage to the head -
+            // the same line as in game and, like every other player feature,
+            // only while the "Labels" master switch is on.
+            float lineFade = EspPreviewFade("player.lines", espPlayers && espPlayerSnaplines);
+            if (lineFade > 0.002f)
+            {
+                DrawEspSnapline(
+                    new Vector2(stage.width * 0.5f, stage.height + 2f),
+                    map.Point(160f, 139f),
+                    ApplyEspDistanceFade(
+                        new Color(0.58f, 0.76f, 0.88f, lineFade), EspPreviewFarDistance));
+            }
+
             DrawEspFigure(
                 map, EspPreviewArt.Player,
                 EspPreviewFade("player.chams", playerChams),
@@ -970,6 +994,22 @@ namespace RepoInsighware
                     box,
                     ApplyEspDistanceFade(playerBoxAlive, EspPreviewFarDistance),
                     ApplyEspDistanceFade(playerBoxAliveEdge, EspPreviewFarDistance));
+            }
+
+            float ringFade = EspPreviewFade("player.ring", espPlayers && espPlayerRing);
+            if (ringFade > 0.002f)
+            {
+                // Тот же «нимб», что и в игре: серо-голубой, ядро + гало.
+                float ringRx = box.width * 0.42f;
+                float ringRy = ringRx * 0.34f;
+
+                Color ringColor = EspPlayerRingColor;
+                ringColor.a = 0.85f * ringFade;
+                DrawEspHaloRing2D(
+                    new Rect(
+                        box.center.x - ringRx, box.yMax - ringRy,
+                        ringRx * 2f, ringRy * 2f),
+                    ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
             }
 
             float label = EspPreviewFade("player.label", espPlayers && (espPlayerShowName || espPlayerShowDistance));
@@ -999,6 +1039,31 @@ namespace RepoInsighware
                 EspPreviewFade("item.chams", itemChams),
                 EspPreviewFade("item.visible", itemChams && itemChamsShowVisible),
                 itemChamsOpacity, itemChamsHiddenColor, itemChamsVisibleColor);
+
+            // 3D ring sample under the valuable: in game every item can wear
+            // one of these (true world-space rings on the ground plane). The
+            // ring is part of the item-labels master, so it only shows while
+            // that master switch is on - same as the labels above.
+            float itemRingFade = EspPreviewFade("item.ring", espItems && espItemRing);
+            if (itemRingFade > 0.002f)
+            {
+                // Тот же «нимб», что и в игре: холодный жёлтый, ядро + гало.
+                Rect valuableBounds = EspPreviewArt.FigureBounds(EspPreviewArt.Valuable);
+                Rect valuableRect = map.Area(
+                    valuableBounds.x, valuableBounds.y,
+                    valuableBounds.width, valuableBounds.height);
+
+                float ringRx = valuableRect.width * 0.68f;
+                float ringRy = ringRx * 0.34f;
+
+                Color ringColor = EspItemRingColor;
+                ringColor.a = 0.85f * itemRingFade;
+                DrawEspHaloRing2D(
+                    new Rect(
+                        valuableRect.center.x - ringRx, valuableRect.yMax - ringRy,
+                        ringRx * 2f, ringRy * 2f),
+                    ApplyEspDistanceFade(ringColor, EspPreviewNearDistance));
+            }
 
             string primary = espItemShowName ? "Vase" : null;
             if (espItemShowValue)
@@ -1045,7 +1110,7 @@ namespace RepoInsighware
                 DrawEspFill(plate, new Color(0f, 0f, 0f, 0.42f * empty));
                 Color text = UIThemeStyleRender.TextMuted;
                 GUI.color = EspTint(new Color(text.r, text.g, text.b, empty));
-                GUI.Label(plate, hint, espChipStyle);
+                GUI.Label(plate, Loc.T(hint), espChipStyle);
             }
         }
 

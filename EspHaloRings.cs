@@ -57,19 +57,7 @@ namespace RepoInsighware
             public float Radius;
             public Color Color;      // холодный приглушённый цвет типа
             public float Alpha;      // общий множитель (дистанция, размер)
-            public int Style;        // профиль отрисовки (см. константы ниже)
-            public float Seed;       // 0..1 — рассинхрон пульса между объектами
         }
-
-        // Профили рингов (редизайн WorldVisual, выбор пользователя):
-        // Halo     — прежний 4-слойный нимб (дефолт/совместимость);
-        // Breath   — M3 «пульс-дыхание»: контур + волна раз в 2с;
-        // ThinFill — I2: тонкий контур + мягкая подложка;
-        // Double   — P1: тонкий контур + внешнее эхо.
-        private const int EspRingStyleHalo = 0;
-        private const int EspRingStyleBreath = 1;
-        private const int EspRingStyleThinFill = 2;
-        private const int EspRingStyleDouble = 3;
 
         private readonly List<Esp3DRingRequest> espRingRequests = new List<Esp3DRingRequest>(64);
 
@@ -101,21 +89,7 @@ namespace RepoInsighware
                     for (int i = 0; i < espRingRequests.Count; i++)
                     {
                         Esp3DRingRequest r = espRingRequests[i];
-                        switch (r.Style)
-                        {
-                            case EspRingStyleBreath:
-                                DrawEspBreath3D(r.Center, r.Radius, r.Color, r.Alpha, r.Seed);
-                                break;
-                            case EspRingStyleThinFill:
-                                DrawEspThinFill3D(r.Center, r.Radius, r.Color, r.Alpha);
-                                break;
-                            case EspRingStyleDouble:
-                                DrawEspDouble3D(r.Center, r.Radius, r.Color, r.Alpha);
-                                break;
-                            default:
-                                DrawEspHalo3D(r.Center, r.Radius, r.Color, r.Alpha);
-                                break;
-                        }
+                        DrawEspHalo3D(r.Center, r.Radius, r.Color, r.Alpha);
                     }
                 }
                 finally
@@ -202,76 +176,6 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // ПРОФИЛИ РИНГОВ (редизайн WorldVisual — выбор пользователя)
-        // ============================================================
-
-        // M3 «Пульс-дыхание»: спокойный контур + раз в 2с от него
-        // расходится слабая волна (растёт до +28% и растворяется).
-        // Seed рассинхронизирует фазу — монстры не пульсируют хором.
-        private void DrawEspBreath3D(
-            Vector3 center, float radius, Color color, float alpha, float seed)
-        {
-            if (alpha <= 0.004f || radius < 0.03f)
-                return;
-
-            DrawEspHaloLayer(center, radius, color, alpha * 0.55f, 0.012f, 1.0f, 2.6f);
-
-            float phase = Mathf.Repeat(Time.unscaledTime * 0.5f + seed, 1f);
-            float waveAlpha = alpha * 0.22f * (1f - phase);
-            if (waveAlpha > 0.004f)
-                DrawEspHaloLayer(
-                    center, radius * (1f + 0.28f * phase), color, waveAlpha,
-                    0.010f, 0.9f, 2.0f);
-        }
-
-        // I2: тонкий контур + едва заметная заливка «пятна» под предметом.
-        private void DrawEspThinFill3D(
-            Vector3 center, float radius, Color color, float alpha)
-        {
-            if (alpha <= 0.004f || radius < 0.03f)
-                return;
-
-            DrawEspHaloLayer(center, radius, color, alpha * 0.70f, 0.012f, 1.0f, 2.2f);
-            DrawEspRingFill3D(center, radius, color, alpha * 0.055f);
-        }
-
-        // P1: тонкий контур + внешнее «эхо» на +15% радиуса.
-        private void DrawEspDouble3D(
-            Vector3 center, float radius, Color color, float alpha)
-        {
-            if (alpha <= 0.004f || radius < 0.03f)
-                return;
-
-            DrawEspHaloLayer(center, radius, color, alpha * 0.75f, 0.012f, 1.1f, 2.4f);
-            DrawEspHaloLayer(center, radius * 1.15f, color, alpha * 0.20f, 0.010f, 0.9f, 2.0f);
-        }
-
-        // Заливка круга веером треугольников (GL.QUADS с вырожденной
-        // четвёртой вершиной) — подложка для I2.
-        private void DrawEspRingFill3D(
-            Vector3 center, float radius, Color color, float alpha)
-        {
-            if (alpha <= 0.004f || radius < 0.03f)
-                return;
-
-            GL.Color(new Color(color.r, color.g, color.b, Mathf.Clamp01(color.a * alpha)));
-
-            int segments = Mathf.Clamp(Mathf.RoundToInt(radius * 16f), 24, 48);
-            Vector3 prev = center + new Vector3(radius, 0f, 0f);
-            for (int s = 1; s <= segments; s++)
-            {
-                float angle = (s / (float)segments) * Mathf.PI * 2f;
-                Vector3 next = center + new Vector3(
-                    Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-                GL.Vertex(center);
-                GL.Vertex(prev);
-                GL.Vertex(next);
-                GL.Vertex(next);
-                prev = next;
-            }
-        }
-
-        // ============================================================
         // RINGS ДЛЯ ИГРОКОВ (новая функция)
         // ============================================================
 
@@ -341,8 +245,6 @@ namespace RepoInsighware
                     ring.Radius = radius;
                     ring.Color = isDead ? EspPlayerRingDeadColor : EspPlayerRingColor;
                     ring.Alpha = 0.72f * distAlpha;
-                    ring.Style = EspRingStyleDouble;   // P1: контур + эхо
-                    ring.Seed = Mathf.Repeat(id * 0.618034f, 1f);
                     espRingRequests.Add(ring);
                 }
 

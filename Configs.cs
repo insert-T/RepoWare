@@ -149,6 +149,7 @@ namespace RepoInsighware
             ConfigBool(esp, "MonsterRing", () => ref espMonsterRing);
             ConfigBool(esp, "MonsterHealth", () => ref espMonsterHealth);
             ConfigBool(esp, "ItemRings", () => ref espItemRing);
+            ConfigBool(esp, "PlayerRing", () => ref espPlayerRing);
             ConfigBool(esp, "DistanceFade", () => ref espDistanceFadeEnabled);
             // Shop keycard (ESP row never persisted before this line).
             ConfigBool(esp, "ShopKeycard", () => ref espShopKeycard);
@@ -176,8 +177,18 @@ namespace RepoInsighware
             ConfigBool(vision, "FlashlightIntensity", () => ref flashlightIntensityEnabled);
             ConfigFloat(vision, "FlashlightIntensityValue", () => ref flashlightIntensityMultiplier, 0.5f, 10f);
             ConfigBool(vision, "FlashlightAngle", () => ref flashlightAngleEnabled);
-            ConfigFloat(vision, "FlashlightAngleValue", () => ref flashlightAngle, 10f, 179f);
+            ConfigFloat(vision, "FlashlightAngleValue", () => ref flashlightAngle, 1f, 180f);
             ConfigBool(vision, "FlashlightCrawl", () => ref flashlightCrawl);
+            ConfigFloat(vision, "VisionContrast", () => ref visionContrast, 0f, 50f);
+            ConfigFloat(vision, "VisionSaturation", () => ref visionSaturation, 0f, 50f);
+            ConfigBool(vision, "VisionRemoveDarkness", () => ref visionRemoveDarkness);
+            ConfigBool(vision, "VisionNoBlindBright", () => ref visionNoBlindBright);
+            ConfigFloat(vision, "FullbrightBrightness", () => ref fullbrightBrightness, 0.3f, 1.5f);
+            ConfigBool(vision, "FullbrightOnlyDark", () => ref fullbrightOnlyDark);
+            ConfigBool(vision, "FlashlightKeepCrouch", () => ref flashlightKeepCrouch);
+            ConfigBool(vision, "FlashlightKeepCrawl", () => ref flashlightKeepCrawl);
+            ConfigBool(vision, "FlashlightKeepFall", () => ref flashlightKeepFall);
+            ConfigBool(vision, "FlashlightKeepSlide", () => ref flashlightKeepSlide);
             ConfigBool(vision, "ThirdPerson", () => ref thirdPersonEnabled);
             ConfigFloat(vision, "ThirdPersonDistance", () => ref thirdPersonDistance, 1f, 6f);
             ConfigFlag(vision, "FreeCamera", () => freeCameraEnabled || configWaitFreeCamera, v =>
@@ -192,12 +203,15 @@ namespace RepoInsighware
             ConfigBool(visualizer, "CartValue", () => ref visualizerCartHud);
             ConfigBool(visualizer, "CartDangerBar", () => ref cartHudDangerBar);
             ConfigFloat(visualizer, "CartRange", () => ref cartHudMaxDistance, 8f, 60f);
-            ConfigBool(visualizer, "ValuableRings", () => ref valuableRingEnabled);
-            ConfigFloat(visualizer, "ValuableRingRange", () => ref valuableRingMaxDistance, 10f, 60f);
-            ConfigFloat(visualizer, "ValuableRingMinValue", () => ref valuableRingMinValue, 0f, 5000f);
-            ConfigInt(visualizer, "ValuableRingStyle", () => ref valuableRingStyle, 0, 2);
             ConfigBool(visualizer, "SessionStats", () => ref sessionStatsEnabled);
-            ConfigBool(visualizer, "SessionStatsAnimation", () => ref sessionStatsAnimate);
+            ConfigBool(visualizer, "PlaqueTime", () => ref plaqueShowTime);
+            ConfigBool(visualizer, "PlaqueFps", () => ref plaqueShowFps);
+            ConfigBool(visualizer, "PlaquePing", () => ref plaqueShowPing);
+            ConfigBool(visualizer, "PlaqueCart", () => ref plaqueShowCart);
+            ConfigBool(visualizer, "PlaqueKills", () => ref plaqueShowKills);
+            ConfigBool(visualizer, "PlaqueDeaths", () => ref plaqueShowDeaths);
+            ConfigBool(visualizer, "PlaqueCompact", () => ref plaqueCompact);
+            ConfigFloat(visualizer, "PlaqueOpacity", () => ref plaqueOpacity, 0.2f, 1f);
             ConfigBool(visualizer, "NoiseIndicator", () => ref visualNoiseIndicator);
             ConfigBool(visualizer, "EnemyTrajectory", () => ref visualEnemyTrajectory);
             ConfigFloat(visualizer, "EnemyTrajectoryRange", () => ref visualTrajectoryRange, 20f, 200f);
@@ -228,6 +242,8 @@ namespace RepoInsighware
             ConfigBool(economy, "FreeShop", () => ref freeShop);
             ConfigBool(economy, "BuyWithoutFunds", () => ref shopBuyWithoutFunds);
             ConfigBool(economy, "FastTokenSpend", () => ref fastTokenSpend);
+            ConfigBool(economy, "PriceOnlyCart", () => ref priceOnlyCart);
+            ConfigFloat(economy, "PriceSkipBelow", () => ref priceMinValue, 0f, 500f);
             ConfigBool(economy, "UnlimitedCosmeticBoxes", () => ref unlimitedCosmeticBoxes);
 
             const string level = "Level";

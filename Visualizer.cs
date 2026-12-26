@@ -398,7 +398,7 @@ namespace RepoInsighware
 
             GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 18f),
                 Loc.T("Drag the plaque anywhere while the menu is open."), featureStatusStyle);
-            y += VisualizerStatsCardHeight + plaqueExtra + 12f;
+            y += VisualizerStatsCardHeight + plaqueExtra - 25f + 12f;
 
             Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
             DrawCard(islandCard, "ISLAND");
