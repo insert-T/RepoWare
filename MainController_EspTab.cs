@@ -889,18 +889,28 @@ namespace RepoInsighware
             float ringFade = EspPreviewFade("monster.ring", espMonsters && espMonsterRing);
             if (ringFade > 0.002f)
             {
-                // Тот же «нимб», что и в игре (EspHaloRings.cs): холодный
-                // красный, яркое ядро + мягкое гало, статично.
+                // M3 preview: calm contour + a desynchronised breathing wave.
                 float rx = figureRect.width * 0.62f;
                 float ry = rx * 0.34f;
+                float centerX = figureRect.center.x;
+                float centerY = figureRect.yMax;
 
                 Color ringColor = EspMonsterRingColor;
-                ringColor.a = 0.85f * ringFade;
+                ringColor.a = 0.72f * ringFade;
                 DrawEspHaloRing2D(
-                    new Rect(
-                        figureRect.center.x - rx, figureRect.yMax - ry,
-                        rx * 2f, ry * 2f),
+                    new Rect(centerX - rx, centerY - ry, rx * 2f, ry * 2f),
                     ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
+
+                float phase = Mathf.Repeat(Time.unscaledTime + 0.37f, 2f) * 0.5f;
+                float waveScale = 1f + 0.28f * phase;
+                float waveRx = rx * waveScale;
+                float waveRy = ry * waveScale;
+                Color waveColor = EspMonsterRingColor;
+                waveColor.a = 0.34f * ringFade * (1f - phase) *
+                              Mathf.SmoothStep(0f, 0.12f, phase);
+                DrawEspHaloRing2D(
+                    new Rect(centerX - waveRx, centerY - waveRy, waveRx * 2f, waveRy * 2f),
+                    ApplyEspDistanceFade(waveColor, EspPreviewFarDistance));
             }
 
             float healthFade = EspPreviewFade("monster.health", espMonsters && espMonsterHealth);
@@ -937,12 +947,16 @@ namespace RepoInsighware
             if (splitLabelFade > 0.002f)
             {
                 float boxCenterX = figureRect.center.x;
+                SyncEspFontSize(EspLabelFontSize);
 
                 if (espShowName)
                 {
                     string nameText = BuildEspLabelText("Shadow Child", 0, false);
-                    DrawEspPreviewLabel(
-                        new Vector2(boxCenterX, figureRect.yMin - 2f),
+                    Vector2 chipSize = ESPStyle.GetChipSize(nameText);
+                    float chipCenterY = figureRect.yMin - 2f -
+                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
+                    DrawEspPreviewChip(
+                        new Vector2(boxCenterX, chipCenterY),
                         nameText, espPreviewMonsterText,
                         EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
                 }
@@ -951,10 +965,13 @@ namespace RepoInsighware
                 {
                     string distanceText = BuildEspLabelText(
                         null, Mathf.RoundToInt(EspPreviewFarDistance), true);
-                    float distanceAnchorY =
-                        figureRect.yMax + 2f + ESPStyle.TopExtent(distanceText);
-                    DrawEspPreviewLabel(
-                        new Vector2(boxCenterX, distanceAnchorY),
+                    Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
+                    float distanceExtent = ESPStyle.TopExtent(distanceText);
+                    float distanceAnchorY = figureRect.yMax + 2f + distanceExtent;
+                    float chipCenterY = distanceAnchorY -
+                        distanceExtent + 1f + chipSize.y * 0.5f;
+                    DrawEspPreviewChip(
+                        new Vector2(boxCenterX, chipCenterY),
                         distanceText, espPreviewMonsterText,
                         EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
                 }
@@ -999,17 +1016,25 @@ namespace RepoInsighware
             float ringFade = EspPreviewFade("player.ring", espPlayers && espPlayerRing);
             if (ringFade > 0.002f)
             {
-                // Тот же «нимб», что и в игре: серо-голубой, ядро + гало.
+                // P1 preview: thin contour + outer echo at +15% radius.
                 float ringRx = box.width * 0.42f;
                 float ringRy = ringRx * 0.34f;
+                float centerX = box.center.x;
+                float centerY = box.yMax;
 
                 Color ringColor = EspPlayerRingColor;
-                ringColor.a = 0.85f * ringFade;
+                ringColor.a = 0.72f * ringFade;
                 DrawEspHaloRing2D(
-                    new Rect(
-                        box.center.x - ringRx, box.yMax - ringRy,
-                        ringRx * 2f, ringRy * 2f),
+                    new Rect(centerX - ringRx, centerY - ringRy, ringRx * 2f, ringRy * 2f),
                     ApplyEspDistanceFade(ringColor, EspPreviewFarDistance));
+
+                Color echoColor = EspPlayerRingColor;
+                echoColor.a = 0.26f * ringFade;
+                float echoRx = ringRx * 1.15f;
+                float echoRy = ringRy * 1.15f;
+                DrawEspHaloRing2D(
+                    new Rect(centerX - echoRx, centerY - echoRy, echoRx * 2f, echoRy * 2f),
+                    ApplyEspDistanceFade(echoColor, EspPreviewFarDistance));
             }
 
             float label = EspPreviewFade("player.label", espPlayers && (espPlayerShowName || espPlayerShowDistance));
@@ -1017,11 +1042,50 @@ namespace RepoInsighware
                 espPlayerShowName ? "Semibot" : null,
                 Mathf.RoundToInt(EspPreviewFarDistance), espPlayerShowDistance);
 
-            // In game the label rides on the box when there is one, otherwise on the head.
+            // Box off keeps the old combined label; box on uses the same two
+            // glass chips as the in-game PL overlay.
             Vector2 head = map.Point(160f, 139f);
-            Vector2 anchor = new Vector2(head.x, Mathf.Lerp(head.y, box.y - 2f, boxFade));
-            DrawEspPreviewLabel(
-                anchor, text, espPreviewPlayerText, EspPreviewFarDistance, EspLabelFontSize, label);
+            float headLabelFade = label * (1f - boxFade);
+            if (headLabelFade > 0.002f)
+            {
+                DrawEspPreviewLabel(
+                    head, text, espPreviewPlayerText,
+                    EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
+            }
+
+            float boxLabelFade = label * boxFade;
+            if (boxLabelFade > 0.002f)
+            {
+                float boxCenterX = box.center.x;
+                SyncEspFontSize(EspLabelFontSize);
+
+                if (espPlayerShowName)
+                {
+                    string nameText = BuildEspLabelText("Semibot", 0, false);
+                    Vector2 chipSize = ESPStyle.GetChipSize(nameText);
+                    float chipCenterY = box.yMin - 2f -
+                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
+                    DrawEspPreviewChip(
+                        new Vector2(boxCenterX, chipCenterY),
+                        nameText, espPreviewPlayerText,
+                        EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
+                }
+
+                if (espPlayerShowDistance)
+                {
+                    string distanceText = BuildEspLabelText(
+                        null, Mathf.RoundToInt(EspPreviewFarDistance), true);
+                    Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
+                    float distanceExtent = ESPStyle.TopExtent(distanceText);
+                    float distanceAnchorY = box.yMax + 2f + distanceExtent;
+                    float chipCenterY = distanceAnchorY -
+                        distanceExtent + 1f + chipSize.y * 0.5f;
+                    DrawEspPreviewChip(
+                        new Vector2(boxCenterX, chipCenterY),
+                        distanceText, espPreviewPlayerText,
+                        EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
+                }
+            }
         }
 
         private void DrawEspItemPreview(EspStageTransform map, float stageWidth)
@@ -1047,7 +1111,7 @@ namespace RepoInsighware
             float itemRingFade = EspPreviewFade("item.ring", espItems && espItemRing);
             if (itemRingFade > 0.002f)
             {
-                // Тот же «нимб», что и в игре: холодный жёлтый, ядро + гало.
+                // I2 preview: thin contour + a 5% soft spot underneath.
                 Rect valuableBounds = EspPreviewArt.FigureBounds(EspPreviewArt.Valuable);
                 Rect valuableRect = map.Area(
                     valuableBounds.x, valuableBounds.y,
@@ -1055,13 +1119,20 @@ namespace RepoInsighware
 
                 float ringRx = valuableRect.width * 0.68f;
                 float ringRy = ringRx * 0.34f;
+                float centerX = valuableRect.center.x;
+                float centerY = valuableRect.yMax;
+                Rect ringRect = new Rect(
+                    centerX - ringRx, centerY - ringRy, ringRx * 2f, ringRy * 2f);
+
+                Color spot = EspItemRingColor;
+                spot.a = 0.05f * itemRingFade;
+                GUI.color = EspTint(ApplyEspDistanceFade(spot, EspPreviewNearDistance));
+                GUI.DrawTexture(ringRect, EspPreviewArt.Shadow, ScaleMode.StretchToFill, true);
 
                 Color ringColor = EspItemRingColor;
-                ringColor.a = 0.85f * itemRingFade;
+                ringColor.a = 0.70f * itemRingFade;
                 DrawEspHaloRing2D(
-                    new Rect(
-                        valuableRect.center.x - ringRx, valuableRect.yMax - ringRy,
-                        ringRx * 2f, ringRy * 2f),
+                    ringRect,
                     ApplyEspDistanceFade(ringColor, EspPreviewNearDistance));
             }
 
@@ -1073,7 +1144,7 @@ namespace RepoInsighware
                 espItems && espItemShowValuables && (primary != null || espItemShowDistance));
             DrawEspPreviewLabel(
                 map.Point(160f, 191f),
-                BuildEspLabelText(primary, Mathf.RoundToInt(EspPreviewNearDistance), espItemShowDistance),
+                BuildEspItemLabelText(primary, Mathf.RoundToInt(EspPreviewNearDistance), espItemShowDistance),
                 espPreviewItemText, EspPreviewNearDistance, espItemFontSize, valuable);
 
             float regular = EspPreviewFade(
@@ -1084,7 +1155,7 @@ namespace RepoInsighware
             anchor.x = Mathf.Min(anchor.x, stageWidth - 32f);
             DrawEspPreviewLabel(
                 anchor,
-                BuildEspLabelText(
+                BuildEspItemLabelText(
                     espItemShowName ? "Medkit" : null,
                     Mathf.RoundToInt(EspPreviewItemDistance), espItemShowDistance),
                 espPreviewItemText, EspPreviewItemDistance, espItemFontSize, regular);
@@ -1169,6 +1240,20 @@ namespace RepoInsighware
             GUI.DrawTextureWithTexCoords(
                 map.Area(from, centerY - height * 0.5f, to - from, height),
                 EspPreviewArt.Shadow, new Rect(left, 0f, 1f - left, 1f), true);
+        }
+
+        private void DrawEspPreviewChip(
+            Vector2 center, string text, Color color, float distance, int fontSize, float fade)
+        {
+            if (fade <= 0.002f || string.IsNullOrEmpty(text))
+                return;
+
+            GUI.color = EspTint(new Color(1f, 1f, 1f, fade));
+            SyncEspFontSize(fontSize);
+            ESPStyle.DrawChip(
+                new Vector2(Mathf.Round(center.x), Mathf.Round(center.y)),
+                text,
+                ApplyEspDistanceFade(color, distance));
         }
 
         private void DrawEspPreviewLabel(

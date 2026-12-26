@@ -1,35 +1,30 @@
 // WorldVisuals.cs  —  partial class extension for MainController
 // VISUAL → Visualizer tab → "WORLD VISUALS" card (moved from Overview).
 //
-// Feature A  —  Noise Indicator  (3D sound spheres)
+// Feature A  —  Noise Indicator  (flat ground rings)
 //   The game alerts enemies through EnemyDirector.SetInvestigate(position, radius, ...).
 //   A Harmony postfix records every call into a small fixed ring buffer. Each noise is
-//   drawn as a translucent sphere made of meridians + parallels, with a fresnel-style
-//   fill (brighter on the silhouette). The shell EXPANDS from the source to the real
-//   hearing radius (ease-out), followed by a thin trailing wave shell made of great
-//   circles, and fades out. A small "NOISE / 10 m" tag is attached.
-//   NOTE: the game only reports most noises on the HOST / singleplayer.
+//   drawn as three flat ground rings, staggered by 0.45 s and fading over 2.4 s.
+//   The old volumetric sphere/dome geometry is not used. A small "NOISE / 10 m" tag
+//   is attached. NOTE: the game only reports most noises on the HOST / singleplayer.
 //
-// Feature B  —  Enemy Trajectory  (full rewrite)
+// Feature B  —  Enemy Trajectory  (dashed flow)
 //   The NavMeshAgent path of every spawned enemy is read ~10x per second, de-duplicated
-//   and smoothed with a Hermite spline into a dense polyline. It is drawn with
-//   perspective-correct width as:
-//     * a glowing ribbon (glow + core) that fades along its length,
-//     * a translucent "light curtain" standing on the path,
-//     * chevrons flowing in the direction of travel,
-//     * a scanner ring under the enemy,
-//     * a destination reticle with a vertical light pillar and a floating diamond.
-//   Colour = AGGRESSION: calm blue -> yellow -> red.
+//   and smoothed with a Hermite spline into a dense polyline. It is drawn as a slow
+//   dashed flow (0.5 m dash / 1 m gap, 0.7 m/s toward the destination), with a ring
+//   under the enemy and a simple loop at the destination. Curtains, pillars, rotating
+//   arcs, chevrons and diamonds are not used. Colour = AGGRESSION: calm blue -> yellow -> red.
 //
 // Feature C  —  Arrival Time (ETA)
 //   A tag above each destination shows the enemy name and the time it needs to reach
 //   the end of its path at its current speed, as "2 s 314 ms" / "480 ms".
 //   "[YOU]" appears when the destination is next to your player.
 //
-// Feature D  —  Attention Cones  (new)
-//   For every enemy: a 3D VISION cone (apex at the eye, clipped by the floor, with a
+// Feature D  —  Attention Cones  (feather silhouette)
+//   For every enemy: a faint 3D VISION cone (apex at the eye, clipped by the floor, with a
 //   floor footprint sector) and a HEARING zone (dashed ground ring, dome frame and a faint
-//   disc). Colour/intensity follow the aggression level; aggressive enemies pulse.
+//   disc). The cone has a contour and two silhouette edges, without a fan of spokes.
+//   Colour/intensity follow the aggression level; aggressive enemies pulse.
 //   Aggression = max(state-based value read from the enemy's AI state, heading-to-you
 //   urgency), smoothed over time.
 //
@@ -72,8 +67,8 @@ namespace RepoInsighware
         private const float VisualNoiseTagMinRadius = 2.5f;  // tag only for noticeable noises
         private const float VisualNoiseMaxViewDistance = 140f;
         private const int VisualNoiseCapacity = 32;
-        private const int VisualNoiseSphereMax = 12;         // spheres drawn per frame (newest first)
-        private const float VisualNoiseExpandTime = 0.40f;   // seconds for the shell to reach full radius
+        private const int VisualNoiseRingMax = 12;           // noise events drawn per frame (newest first)
+        private const float VisualNoiseRingStagger = 0.45f;  // delay between the three ground rings
 
         // --- paths ---
         private const float VisualPathRefreshInterval = 0.1f;
@@ -89,8 +84,7 @@ namespace RepoInsighware
         private const float VisualNear = 0.15f;              // near-plane clip distance (metres)
 
         private const float VisualPathLift = 0.10f;          // path floats this high over the floor
-        private const float VisualCurtainHeight = 0.42f;
-        private const float VisualPillarHeight = 1.8f;
+        private const float VisualEtaLabelHeight = 1.8f;    // ETA anchor only; no pillar is drawn
 
         // --- cones (defaults, used when the game does not expose a value) ---
         private const float VisualDefaultVisionRange = 14f;
@@ -99,11 +93,6 @@ namespace RepoInsighware
         private const float VisualEyeHeight = 1.5f;
         private const int VisualConeN = 28;                  // rim segments of the vision cone
         private const int VisualConeFootN = 16;              // floor footprint segments
-
-        // --- sphere tessellation ---
-        private const int VisualSphLon = 24;
-        private const int VisualSphLat = 12;
-        private const int VisualSphPts = (VisualSphLon + 1) * (VisualSphLat + 1);
 
         private static readonly Color VisualNoiseColor = new Color(1.00f, 0.76f, 0.24f, 1f);
         private static readonly Color VisualCalmColor = new Color(0.44f, 0.72f, 1.00f, 1f);
@@ -218,6 +207,8 @@ namespace RepoInsighware
             public int Start;
             public float Remaining;
             public bool Heading;
+            public bool HasPlayer;
+            public Vector3 PlayerPosition;
             public bool HasPath;
             public Color Color;
             public float Alpha;
@@ -249,14 +240,11 @@ namespace RepoInsighware
             public float Alpha;
         }
 
-        private struct VisualSphereDraw
+        private struct VisualNoiseRingDraw
         {
             public Vector3 Center;
-            public float Radius;        // current (expanding) shell radius
-            public float FullRadius;    // real hearing radius
-            public float WaveT;         // 0..1 progress of the trailing wave
-            public float Fade;
-            public float Flash;
+            public float FullRadius;
+            public float Age;
         }
 
         private readonly Dictionary<int, VisualPathCache> visualPaths = new Dictionary<int, VisualPathCache>(32);
@@ -283,12 +271,9 @@ namespace RepoInsighware
         // --- projected path buffers (slot = enemy draw index) ---
         private readonly Vector3[] visualPathWorld = new Vector3[VisualMaxEnemies * VisualPathPts];
         private readonly Vector2[] visualPathScr = new Vector2[VisualMaxEnemies * VisualPathPts];
-        private readonly Vector2[] visualPathScrTop = new Vector2[VisualMaxEnemies * VisualPathPts];
-        private readonly Vector2[] visualPathNrm = new Vector2[VisualMaxEnemies * VisualPathPts];
         private readonly float[] visualPathDepth = new float[VisualMaxEnemies * VisualPathPts];
         private readonly float[] visualPathDist = new float[VisualMaxEnemies * VisualPathPts];
         private readonly bool[] visualPathOk = new bool[VisualMaxEnemies * VisualPathPts];
-        private readonly bool[] visualPathOkTop = new bool[VisualMaxEnemies * VisualPathPts];
 
         // --- projected cone buffers ---
         private readonly Vector2[] visualConeApex = new Vector2[VisualMaxEnemies];
@@ -300,16 +285,12 @@ namespace RepoInsighware
         private readonly Vector2[] visualConeFoot = new Vector2[VisualMaxEnemies * (VisualConeFootN + 1)];
         private readonly bool[] visualConeFootOk = new bool[VisualMaxEnemies * (VisualConeFootN + 1)];
 
-        // --- projected sphere buffers ---
-        private readonly VisualSphereDraw[] visualSpheres = new VisualSphereDraw[VisualNoiseSphereMax];
-        private int visualSphereCount;
-        private readonly Vector2[] visualSphScr = new Vector2[VisualNoiseSphereMax * VisualSphPts];
-        private readonly float[] visualSphFill = new float[VisualNoiseSphereMax * VisualSphPts];
-        private readonly float[] visualSphLine = new float[VisualNoiseSphereMax * VisualSphPts];
-        private readonly bool[] visualSphOk = new bool[VisualNoiseSphereMax * VisualSphPts];
+        // --- noise ring events (three ground rings are emitted per event) ---
+        private readonly VisualNoiseRingDraw[] visualNoiseRings =
+            new VisualNoiseRingDraw[VisualNoiseRingMax];
+        private int visualNoiseRingCount;
 
         // --- static tables ---
-        private static Vector3[] visualUnitSphere;
         private static float[] visualCosN;
         private static float[] visualSinN;
 
@@ -341,7 +322,7 @@ namespace RepoInsighware
             cy += 22f;
 
             DrawCardDescription(new Rect(x, cy, w, 16f),
-                "Expanding 3D sound spheres at the real hearing radius (host / solo).");
+                "Three flat ground rings, staggered by 0.45 s (host / solo).");
             cy += 21f;
 
             DrawToggle(new Rect(x, cy, w, 20f), "Enemy Trajectory", ref visualEnemyTrajectory);
@@ -448,7 +429,7 @@ namespace RepoInsighware
         private void VisualEmit(VisualLayer layer)
         {
             if (visualNoiseIndicator)
-                VisualEmitNoiseSpheres(layer);
+                VisualEmitNoiseRings(layer);
 
             if (visualAttentionCones)
                 VisualEmitCones(layer);
@@ -602,12 +583,12 @@ namespace RepoInsighware
 
             visualEnemyCount = 0;
             visualLabelCount = 0;
-            visualSphereCount = 0;
+            visualNoiseRingCount = 0;
 
             if (visualNoiseIndicator)
             {
                 VisualGatherNoiseLabels();
-                VisualGatherNoiseSpheres();
+                VisualGatherNoiseRings();
             }
 
             if (visualEnemyTrajectory || visualShowEta || visualAttentionCones ||
@@ -621,23 +602,6 @@ namespace RepoInsighware
 
         private static void VisualEnsureTables()
         {
-            if (visualUnitSphere == null)
-            {
-                Vector3[] t = new Vector3[VisualSphPts];
-                for (int lat = 0; lat <= VisualSphLat; lat++)
-                {
-                    float th = lat / (float)VisualSphLat * Mathf.PI;
-                    float y = Mathf.Cos(th);
-                    float r = Mathf.Sin(th);
-                    for (int lon = 0; lon <= VisualSphLon; lon++)
-                    {
-                        float ph = lon / (float)VisualSphLon * Mathf.PI * 2f;
-                        t[lat * (VisualSphLon + 1) + lon] = new Vector3(r * Mathf.Cos(ph), y, r * Mathf.Sin(ph));
-                    }
-                }
-                visualUnitSphere = t;
-            }
-
             if (visualCosN == null)
             {
                 visualCosN = new float[VisualConeN];
@@ -652,7 +616,7 @@ namespace RepoInsighware
         }
 
         // ------------------------------------------------------------
-        // Noise: labels + sphere projection
+        // Noise: labels + ground-ring events
         // ------------------------------------------------------------
 
         private void VisualGatherNoiseLabels()
@@ -682,56 +646,30 @@ namespace RepoInsighware
             }
         }
 
-        private void VisualGatherNoiseSpheres()
+        private void VisualGatherNoiseRings()
         {
             float now = visualFrameTime;
             Vector3 camPos = visualCamPos;
             float maxSqr = VisualNoiseMaxViewDistance * VisualNoiseMaxViewDistance;
-            int stride = VisualSphLon + 1;
+            float maxAge = VisualNoiseLifetime + VisualNoiseRingStagger * 2f;
 
-            // Newest first, so the spheres that get dropped under load are the oldest ones.
-            for (int k = 1; k <= VisualNoiseCapacity && visualSphereCount < VisualNoiseSphereMax; k++)
+            // Newest first, so the events dropped under load are the oldest ones.
+            for (int k = 1; k <= VisualNoiseCapacity && visualNoiseRingCount < VisualNoiseRingMax; k++)
             {
                 int i = (visualNoiseHead - k + VisualNoiseCapacity * 2) % VisualNoiseCapacity;
                 VisualNoiseEvent e = visualNoiseBuffer[i];
                 if (e.Radius <= 0f) continue;
 
                 float age = now - e.Time;
-                if (age < 0f || age > VisualNoiseLifetime) continue;
+                if (age < 0f || age > maxAge) continue;
                 if ((e.Position - camPos).sqrMagnitude > maxSqr) continue;
 
-                float life = 1f - age / VisualNoiseLifetime;
-                float grow = VisualEaseOut(age / VisualNoiseExpandTime);
-                float radius = e.Radius * grow;
-                if (radius < 0.05f) continue;
-
-                int slot = visualSphereCount++;
-                VisualSphereDraw sp;
-                sp.Center = e.Position + Vector3.up * 0.06f;
-                sp.Radius = radius;
-                sp.FullRadius = e.Radius;
-                sp.WaveT = VisualEaseOut(age / (VisualNoiseLifetime * 0.70f));
-                sp.Fade = VisualSmooth(life);
-                sp.Flash = 1f + (1f - grow);
-                visualSpheres[slot] = sp;
-
-                int b = slot * VisualSphPts;
-                for (int p = 0; p < VisualSphPts; p++)
-                {
-                    Vector3 n = visualUnitSphere[p];
-                    Vector3 w = sp.Center + n * radius;
-
-                    float depth;
-                    visualSphOk[b + p] = VisualToScreen(w, out visualSphScr[b + p], out depth);
-
-                    Vector3 toCam = camPos - w;
-                    float len = toCam.magnitude;
-                    float d = len > 0.0001f ? Vector3.Dot(n, toCam / len) : 1f;
-
-                    float fres = 1f - Mathf.Abs(d);                 // 1 on the silhouette
-                    visualSphFill[b + p] = 0.10f + 0.90f * fres * fres;
-                    visualSphLine[b + p] = (d > 0f ? 1f : 0.42f) * (0.60f + 0.40f * fres);
-                }
+                int slot = visualNoiseRingCount++;
+                VisualNoiseRingDraw ring;
+                ring.Center = e.Position + Vector3.up * 0.06f;
+                ring.FullRadius = e.Radius;
+                ring.Age = age;
+                visualNoiseRings[slot] = ring;
             }
         }
 
@@ -921,6 +859,8 @@ namespace RepoInsighware
                     d.Start = start;
                     d.Remaining = remaining;
                     d.Heading = cache.Heading;
+                    d.HasPlayer = hasPlayer;
+                    d.PlayerPosition = playerPos;
                     d.HasPath = geomPath;
                     d.Color = color;
                     d.Alpha = alpha;
@@ -945,10 +885,10 @@ namespace RepoInsighware
                         cache.EtaText = VisualFormatEta(hasEta, eta);
                     }
 
-                    // Pin the ETA chip above the destination pillar.
+                    // Pin the ETA chip above the destination (the pillar itself is removed).
                     VisualQueueLabel(
                         key,
-                        cache.DisplayDestination + Vector3.up * (VisualPillarHeight + 0.1f),
+                        cache.DisplayDestination + Vector3.up * (VisualEtaLabelHeight + 0.1f),
                         cache.Heading ? cache.NameYou : cache.Name,
                         cache.EtaText, color, alpha * cache.DestinationAlpha);
                 }
@@ -1335,7 +1275,6 @@ namespace RepoInsighware
         private void VisualProjectPaths()
         {
             Vector3 lift = Vector3.up * VisualPathLift;
-            Vector3 curtain = Vector3.up * VisualCurtainHeight;
 
             for (int n = 0; n < visualEnemyCount; n++)
             {
@@ -1351,7 +1290,7 @@ namespace RepoInsighware
                 float dist = 0f;
 
                 Vector3 prev = visualEnemies[n].Position + lift;
-                VisualPushPathPoint(b + cnt++, prev, 0f, curtain);
+                VisualPushPathPoint(b + cnt++, prev, 0f);
 
                 for (int i = visualEnemies[n].Start; i < c.SmoothCount && cnt < VisualPathPts; i++)
                 {
@@ -1360,42 +1299,20 @@ namespace RepoInsighware
                     Vector3 w = pathPoint + lift;
                     dist += Vector3.Distance(prev, w);
                     prev = w;
-                    VisualPushPathPoint(b + cnt++, w, dist, curtain);
-                }
-
-                // screen-space normals (shared at joints -> seamless strip)
-                for (int i = 0; i < cnt; i++)
-                {
-                    int idx = b + i;
-                    bool okPrev = i > 0 && visualPathOk[idx - 1];
-                    bool okNext = i < cnt - 1 && visualPathOk[idx + 1];
-
-                    Vector2 dv;
-                    if (okPrev && okNext) dv = visualPathScr[idx + 1] - visualPathScr[idx - 1];
-                    else if (okNext) dv = visualPathScr[idx + 1] - visualPathScr[idx];
-                    else if (okPrev) dv = visualPathScr[idx] - visualPathScr[idx - 1];
-                    else dv = Vector2.right;
-
-                    float len = dv.magnitude;
-                    if (len < 0.001f)
-                        visualPathNrm[idx] = i > 0 ? visualPathNrm[idx - 1] : Vector2.up;
-                    else
-                        visualPathNrm[idx] = new Vector2(-dv.y, dv.x) / len;
+                    VisualPushPathPoint(b + cnt++, w, dist);
                 }
 
                 visualEnemies[n].PathCount = cnt;
             }
         }
 
-        private void VisualPushPathPoint(int idx, Vector3 w, float dist, Vector3 curtain)
+        private void VisualPushPathPoint(int idx, Vector3 w, float dist)
         {
             float d;
-            float d2;
             visualPathWorld[idx] = w;
             visualPathDist[idx] = dist;
             visualPathOk[idx] = VisualToScreen(w, out visualPathScr[idx], out d);
             visualPathDepth[idx] = d;
-            visualPathOkTop[idx] = VisualToScreen(w + curtain, out visualPathScrTop[idx], out d2);
         }
 
         private void VisualProjectCones()
@@ -1531,108 +1448,32 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // NOISE  —  3D sphere geometry
+        // NOISE  —  flat ground rings
         // ============================================================
 
-        private void VisualEmitNoiseSpheres(VisualLayer layer)
+        private void VisualEmitNoiseRings(VisualLayer layer)
         {
-            int stride = VisualSphLon + 1;
+            // N2 is line work only: the old volumetric domes are gone.
+            if (layer == VisualLayer.Fill)
+                return;
 
-            for (int s = 0; s < visualSphereCount; s++)
+            bool glow = layer == VisualLayer.Glow;
+            float halfWidth = glow ? 2.2f : 0.8f;
+
+            for (int s = 0; s < visualNoiseRingCount; s++)
             {
-                VisualSphereDraw sp = visualSpheres[s];
-                int b = s * VisualSphPts;
-
-                // ---------- translucent shell (fresnel fill) ----------
-                if (layer == VisualLayer.Fill)
+                VisualNoiseRingDraw ring = visualNoiseRings[s];
+                for (int k = 0; k < 3; k++)
                 {
-                    float baseA = 0.20f * sp.Fade * sp.Flash;
+                    float age = ring.Age - k * VisualNoiseRingStagger;
+                    if (age < 0f || age > VisualNoiseLifetime)
+                        continue;
 
-                    for (int i = 0; i < VisualSphLat; i++)
-                    {
-                        for (int j = 0; j < VisualSphLon; j++)
-                        {
-                            int i00 = b + i * stride + j;
-                            int i01 = i00 + 1;
-                            int i10 = i00 + stride;
-                            int i11 = i10 + 1;
-
-                            if (!(visualSphOk[i00] && visualSphOk[i01] && visualSphOk[i10] && visualSphOk[i11]))
-                                continue;
-
-                            Color c00 = VisualWithAlpha(VisualNoiseColor, baseA * visualSphFill[i00]);
-                            Color c01 = VisualWithAlpha(VisualNoiseColor, baseA * visualSphFill[i01]);
-                            Color c10 = VisualWithAlpha(VisualNoiseColor, baseA * visualSphFill[i10]);
-                            Color c11 = VisualWithAlpha(VisualNoiseColor, baseA * visualSphFill[i11]);
-
-                            VisualTri(visualSphScr[i00], c00, visualSphScr[i01], c01, visualSphScr[i11], c11);
-                            VisualTri(visualSphScr[i00], c00, visualSphScr[i11], c11, visualSphScr[i10], c10);
-                        }
-                    }
-                    continue;
-                }
-
-                bool glow = layer == VisualLayer.Glow;
-                float lw = glow ? 2.6f : 0.85f;
-                float la = (glow ? 0.10f : 0.60f) * sp.Fade * sp.Flash;
-
-                // ---------- meridians ----------
-                for (int j = 0; j < VisualSphLon; j += 2)
-                {
-                    for (int i = 0; i < VisualSphLat; i++)
-                    {
-                        int i0 = b + i * stride + j;
-                        int i1 = i0 + stride;
-                        if (!visualSphOk[i0] || !visualSphOk[i1])
-                            continue;
-
-                        float f = 0.5f * (visualSphLine[i0] + visualSphLine[i1]);
-                        Color c = VisualWithAlpha(VisualNoiseColor, la * f);
-                        VisualRibbon(visualSphScr[i0], visualSphScr[i1], lw, c, c);
-                    }
-                }
-
-                // ---------- parallels (equator emphasised) ----------
-                for (int i = 2; i < VisualSphLat; i += 2)
-                {
-                    bool equator = i == VisualSphLat / 2;
-                    float wMul = equator ? 1.35f : 1f;
-                    float aMul = equator ? 1.50f : 1f;
-
-                    for (int j = 0; j < VisualSphLon; j++)
-                    {
-                        int i0 = b + i * stride + j;
-                        int i1 = i0 + 1;
-                        if (!visualSphOk[i0] || !visualSphOk[i1])
-                            continue;
-
-                        float f = 0.5f * (visualSphLine[i0] + visualSphLine[i1]);
-                        Color c = VisualWithAlpha(VisualNoiseColor, la * aMul * f);
-                        VisualRibbon(visualSphScr[i0], visualSphScr[i1], lw * wMul, c, c);
-                    }
-                }
-
-                // ---------- trailing wave shell: three great circles ----------
-                if (sp.WaveT < 0.98f)
-                {
-                    float wr = sp.FullRadius * sp.WaveT;
-                    float wa = (glow ? 0.07f : 0.45f) * (1f - sp.WaveT) * sp.Fade;
-                    float ww = glow ? 2.4f : 0.9f;
-                    Color wc = VisualWithAlpha(Color.Lerp(VisualNoiseColor, Color.white, 0.35f), wa);
-
-                    VisualArc3D(sp.Center, Vector3.right, Vector3.forward, wr, 0f, Mathf.PI * 2f, ww, wc);
-                    VisualArc3D(sp.Center, Vector3.right, Vector3.up, wr, 0f, Mathf.PI * 2f, ww, wc);
-                    VisualArc3D(sp.Center, Vector3.forward, Vector3.up, wr, 0f, Mathf.PI * 2f, ww, wc);
-                }
-
-                // ---------- source marker ----------
-                if (!glow)
-                {
-                    Vector2 sc;
-                    float depth;
-                    if (VisualToScreen(sp.Center, out sc, out depth))
-                        VisualDiamond(sc, Mathf.Clamp(VisualPx(0.09f, depth), 2.6f, 6f),
-                            VisualWithAlpha(Color.white, 0.9f * sp.Fade));
+                    float t = age / VisualNoiseLifetime;
+                    float radius = ring.FullRadius * Mathf.Lerp(0.06f, 1f, VisualEaseOut(t));
+                    float fade = VisualSmooth(1f - t);
+                    Color c = VisualWithAlpha(VisualNoiseColor, (glow ? 0.08f : 0.42f) * fade);
+                    VisualGroundRing(ring.Center, radius, halfWidth, c);
                 }
             }
         }
@@ -1774,8 +1615,8 @@ namespace RepoInsighware
                     // cone surface: strong at the eye, fading to the rim
                     if (visualConeApexOk[n])
                     {
-                        Color cApex = VisualWithAlpha(col, 0.17f * ka);
-                        Color cRim = VisualWithAlpha(col, 0.035f * ka);
+                        Color cApex = VisualWithAlpha(col, 0.05f * ka);
+                        Color cRim = VisualWithAlpha(col, 0.01f * ka);
                         for (int i = 0; i < VisualConeN; i++)
                         {
                             int j = (i + 1) % VisualConeN;
@@ -1788,8 +1629,8 @@ namespace RepoInsighware
                     // floor footprint
                     if (visualConeOrgOk[n])
                     {
-                        Color cOrg = VisualWithAlpha(col, 0.14f * ka);
-                        Color cFoot = VisualWithAlpha(col, 0.02f * ka);
+                        Color cOrg = VisualWithAlpha(col, 0.05f * ka);
+                        Color cFoot = VisualWithAlpha(col, 0.01f * ka);
                         for (int k = 0; k < VisualConeFootN; k++)
                         {
                             if (!visualConeFootOk[fb + k] || !visualConeFootOk[fb + k + 1])
@@ -1801,7 +1642,7 @@ namespace RepoInsighware
 
                     // hearing disc
                     VisualDiscFill(hc, d.HearRadius,
-                        VisualWithAlpha(hear, 0f), VisualWithAlpha(hear, 0.07f * ka));
+                        VisualWithAlpha(hear, 0f), VisualWithAlpha(hear, 0.02f * ka));
                     continue;
                 }
 
@@ -1819,20 +1660,7 @@ namespace RepoInsighware
                     VisualRibbon(visualConeRim[b + i], visualConeRim[b + j], lw, rimCol, rimCol);
                 }
 
-                // ----- spokes (core only) -----
-                if (!glow && visualConeApexOk[n])
-                {
-                    Color sA = VisualWithAlpha(col, 0.55f * ka);
-                    Color sB = VisualWithAlpha(col, 0.20f * ka);
-                    for (int i = 0; i < VisualConeN; i += 4)
-                    {
-                        if (!visualConeRimOk[b + i])
-                            continue;
-                        VisualRibbon(visualConeApex[n], visualConeRim[b + i], 0.7f, sA, sB);
-                    }
-                }
-
-                // ----- footprint outline -----
+                // ----- footprint contour + two silhouette edges -----
                 if (visualConeOrgOk[n])
                 {
                     Color fc = VisualWithAlpha(col, lineA * 0.85f);
@@ -1883,8 +1711,12 @@ namespace RepoInsighware
 
         private void VisualEmitPaths(VisualLayer layer)
         {
+            // V1 is line work only: curtain, pillar, chevrons and diamond are gone.
+            if (layer == VisualLayer.Fill)
+                return;
+
+            bool glow = layer == VisualLayer.Glow;
             float t = visualFrameTime;
-            float pulse = 0.5f + 0.5f * Mathf.Sin(t * 3.2f);
 
             for (int n = 0; n < visualEnemyCount; n++)
             {
@@ -1898,187 +1730,129 @@ namespace RepoInsighware
                 Color col = d.Color;
                 float a = d.Alpha;
 
+                VisualEmitDashedPath(b, cnt, total, col, a, t, glow);
+
+                Vector3 ep = d.Position + Vector3.up * 0.06f;
+                VisualGroundRing(ep, 0.55f, glow ? 2.4f : 0.8f,
+                    VisualWithAlpha(col, a * (glow ? 0.10f : 0.62f)));
+
+                // Z3 replaces the old heading pulse/pillar with a ground arrow
+                // pointing at the local player plus a weak static ring.
+                if (d.Heading && d.HasPlayer)
+                    VisualEmitHeadingToPlayer(d, ep, col, a, glow);
+
                 Vector3 dest = visualPathWorld[b + cnt - 1];
                 dest.y -= VisualPathLift - 0.05f;
-                float destinationAlpha = d.DestinationAlpha;           // reticle lies almost on the floor
-                float pillarH = d.Heading ? VisualPillarHeight * 1.25f : VisualPillarHeight;
-
-                // =================== FILL ===================
-                if (layer == VisualLayer.Fill)
-                {
-                    // light curtain standing on the path
-                    for (int i = 0; i < cnt - 1; i++)
-                    {
-                        int i0 = b + i;
-                        int i1 = i0 + 1;
-                        if (!(visualPathOk[i0] && visualPathOk[i1] && visualPathOkTop[i0] && visualPathOkTop[i1]))
-                            continue;
-
-                        float f0 = a * 0.22f * VisualPathAlphaAlong(visualPathDist[i0]) * VisualRamp(visualPathDist[i0]);
-                        float f1 = a * 0.22f * VisualPathAlphaAlong(visualPathDist[i1]) * VisualRamp(visualPathDist[i1]);
-                        Color b0 = VisualWithAlpha(col, f0);
-                        Color b1 = VisualWithAlpha(col, f1);
-                        Color t0 = VisualWithAlpha(col, 0f);
-                        Color t1 = VisualWithAlpha(col, 0f);
-
-                        VisualTri(visualPathScr[i0], b0, visualPathScr[i1], b1, visualPathScrTop[i1], t1);
-                        VisualTri(visualPathScr[i0], b0, visualPathScrTop[i1], t1, visualPathScrTop[i0], t0);
-                    }
-
-                    // pillar at the destination: two crossing translucent planes
-                    VisualPillarFill(dest, new Vector3(1f, 0f, 0f), 0.34f, pillarH, col, a * destinationAlpha * (d.Heading ? 0.34f : 0.26f));
-                    VisualPillarFill(dest, new Vector3(0f, 0f, 1f), 0.34f, pillarH, col, a * destinationAlpha * (d.Heading ? 0.34f : 0.26f));
-                    continue;
-                }
-
-                bool glow = layer == VisualLayer.Glow;
-
-                // ----- ribbon: perspective-correct width, shared joints, fades along the path -----
-                float widthM = glow ? (d.Heading ? 0.085f : 0.065f) : (d.Heading ? 0.030f : 0.022f);
-                float minPx = glow ? 2.2f : 0.9f;
-                VisualEmitStrip(b, cnt, widthM, minPx, minPx * 5f, col, a * (glow ? 0.20f : 0.95f));
-
-                // ----- scanner ring under the enemy -----
-                Vector3 ep = d.Position + Vector3.up * 0.06f;
-                VisualGroundRing(ep, 0.55f, glow ? 3.0f : 1.1f, VisualWithAlpha(col, a * (glow ? 0.16f : 0.80f)));
-
-                float rot = t * 1.6f;
-                for (int k = 0; k < 3; k++)
-                    VisualGroundArc(ep, 0.82f, rot + k * 2.0944f, 1.05f, glow ? 2.4f : 0.9f,
-                        VisualWithAlpha(col, a * (glow ? 0.12f : 0.70f)));
-
-                if (d.Heading)
-                    VisualGroundRing(ep, 0.9f + 0.55f * pulse, glow ? 2.6f : 0.9f,
-                        VisualWithAlpha(col, a * (glow ? 0.12f : 0.55f) * (1f - pulse)));
-
-                // ----- destination reticle -----
-                VisualGroundRing(dest, 0.36f + 0.10f * pulse, glow ? 3.0f : 1.1f,
-                    VisualWithAlpha(col, a * destinationAlpha * (glow ? 0.18f : 0.90f)));
-
-                float arcRot = -t * 0.9f;
-                for (int k = 0; k < 4; k++)
-                    VisualGroundArc(dest, 0.66f, arcRot + k * 1.5708f, 0.50f, glow ? 2.4f : 0.9f,
-                        VisualWithAlpha(col, a * destinationAlpha * (glow ? 0.14f : 0.75f)));
-
-                if (glow)
-                    continue;
-
-                // ----- core-only: cross, pillar edges, floating diamond, chevrons -----
-                Color crossCol = VisualWithAlpha(col, a * destinationAlpha * 0.9f);
-                VisualSegment(dest + new Vector3(-0.22f, 0f, 0f), dest + new Vector3(0.22f, 0f, 0f), 1.0f, crossCol);
-                VisualSegment(dest + new Vector3(0f, 0f, -0.22f), dest + new Vector3(0f, 0f, 0.22f), 1.0f, crossCol);
-
-                Color edgeBase = VisualWithAlpha(col, a * destinationAlpha * 0.85f);
-                Color edgeTop = VisualWithAlpha(col, 0f);
-                Vector3 up = Vector3.up * pillarH;
-                const float hw = 0.34f;
-                VisualSegmentW(dest + new Vector3(hw, 0f, 0f), dest + new Vector3(hw, 0f, 0f) + up, 0.016f, 0.8f, 2.5f, edgeBase, edgeTop);
-                VisualSegmentW(dest + new Vector3(-hw, 0f, 0f), dest + new Vector3(-hw, 0f, 0f) + up, 0.016f, 0.8f, 2.5f, edgeBase, edgeTop);
-                VisualSegmentW(dest + new Vector3(0f, 0f, hw), dest + new Vector3(0f, 0f, hw) + up, 0.016f, 0.8f, 2.5f, edgeBase, edgeTop);
-                VisualSegmentW(dest + new Vector3(0f, 0f, -hw), dest + new Vector3(0f, 0f, -hw) + up, 0.016f, 0.8f, 2.5f, edgeBase, edgeTop);
-
-                Vector3 topPos = dest + Vector3.up * (pillarH + 0.15f + 0.08f * Mathf.Sin(t * 2.5f));
-                Vector2 ds;
-                float dd;
-                if (VisualToScreen(topPos, out ds, out dd))
-                    VisualDiamond(ds, Mathf.Clamp(VisualPx(0.10f, dd), 2.6f, 7f),
-                        VisualWithAlpha(Color.Lerp(col, Color.white, 0.55f), a * destinationAlpha * 0.95f));
-
-                VisualEmitChevrons(b, cnt, total, col, a, d.Heading, t);
+                VisualGroundRing(dest, 0.42f, glow ? 2.2f : 0.8f,
+                    VisualWithAlpha(col, a * d.DestinationAlpha * (glow ? 0.12f : 0.65f)));
             }
         }
 
-        // Ribbon along the projected points: width in world metres converted to pixels at
-        // each point's depth, shared normals at joints.
-        private void VisualEmitStrip(int b, int cnt, float widthM, float minPx, float maxPx, Color col, float alphaBase)
+        // 0.5 m dash / 1 m gap. Increasing distance moves the dashes toward
+        // the destination at 0.7 m/s; the projected path is reused every pass.
+        private void VisualEmitDashedPath(
+            int b, int cnt, float total, Color col, float alpha, float time, bool glow)
         {
-            for (int i = 0; i < cnt - 1; i++)
-            {
-                int i0 = b + i;
-                int i1 = i0 + 1;
-                if (!visualPathOk[i0] || !visualPathOk[i1])
-                    continue;
+            const float dashLength = 0.5f;
+            const float gapLength = 1.0f;
+            const float period = dashLength + gapLength;
+            const float speed = 0.7f;
 
-                float a0 = alphaBase * VisualPathAlphaAlong(visualPathDist[i0]) * VisualRamp(visualPathDist[i0]);
-                float a1 = alphaBase * VisualPathAlphaAlong(visualPathDist[i1]) * VisualRamp(visualPathDist[i1]);
-
-                float w0 = Mathf.Clamp(VisualPx(widthM, visualPathDepth[i0]), minPx, maxPx);
-                float w1 = Mathf.Clamp(VisualPx(widthM, visualPathDepth[i1]), minPx, maxPx);
-
-                Vector2 s0 = visualPathScr[i0];
-                Vector2 s1 = visualPathScr[i1];
-                Vector2 n0 = visualPathNrm[i0] * w0;
-                Vector2 n1 = visualPathNrm[i1] * w1;
-
-                VisualQuad(s0 + n0, s0 - n0, VisualWithAlpha(col, a0),
-                    s1 - n1, s1 + n1, VisualWithAlpha(col, a1));
-            }
-        }
-
-        // V-shaped arrows lying on the floor and flowing along the path.
-        private void VisualEmitChevrons(int b, int cnt, float total, Color col, float a, bool heading, float t)
-        {
-            float spacing = heading ? 1.25f : 1.80f;
-            float speed = heading ? 3.4f : 2.2f;
-            float s = Mathf.Repeat(t * speed, spacing);
-            Color cc = Color.Lerp(col, Color.white, 0.5f);
-
-            int seg = 0;
+            float phase = Mathf.Repeat(time * speed, period);
+            float s = phase - period;
             int guard = 0;
-            while (s < total && guard++ < 60)
+            while (s < total && guard++ < 256)
             {
-                while (seg < cnt - 2 && visualPathDist[b + seg + 1] < s)
-                    seg++;
-
-                Vector3 p0 = visualPathWorld[b + seg];
-                Vector3 p1 = visualPathWorld[b + seg + 1];
-                float sl = visualPathDist[b + seg + 1] - visualPathDist[b + seg];
-                float f = sl > 0.0001f ? (s - visualPathDist[b + seg]) / sl : 0f;
-                Vector3 p = Vector3.Lerp(p0, p1, Mathf.Clamp01(f));
-
-                Vector3 tg = p1 - p0;
-                tg.y = 0f;
-                if (tg.sqrMagnitude > 0.000001f)
-                {
-                    tg.Normalize();
-                    Vector3 sd = new Vector3(tg.z, 0f, -tg.x);
-
-                    float al = a * 0.95f * VisualPathAlphaAlong(s) *
-                               VisualSmooth(s / 1.0f) * VisualSmooth((total - s) / 1.4f);
-
-                    if (al > 0.01f)
-                    {
-                        Vector3 tip = p + tg * 0.26f;
-                        Vector3 l = p - tg * 0.16f + sd * 0.27f;
-                        Vector3 r = p - tg * 0.16f - sd * 0.27f;
-                        Color c1 = VisualWithAlpha(cc, al);
-                        VisualSegmentW(l, tip, 0.032f, 1.0f, 4.5f, c1, c1);
-                        VisualSegmentW(r, tip, 0.032f, 1.0f, 4.5f, c1, c1);
-                    }
-                }
-
-                s += spacing;
+                float start = Mathf.Max(0f, s);
+                float end = Mathf.Min(total, s + dashLength);
+                if (end > start)
+                    VisualEmitPathDash(b, cnt, total, start, end, col, alpha, glow);
+                s += period;
             }
         }
 
-        // Vertical translucent plane (bright at the floor, transparent at the top).
-        private static void VisualPillarFill(Vector3 center, Vector3 axis, float halfWidth, float height, Color col, float alpha)
+        private void VisualEmitPathDash(
+            int b, int cnt, float total, float start, float end,
+            Color col, float alpha, bool glow)
         {
-            Vector3 a = center - axis * halfWidth;
-            Vector3 b = center + axis * halfWidth;
-            Vector3 up = Vector3.up * height;
+            int seg = 0;
+            while (seg < cnt - 2 && visualPathDist[b + seg + 1] < start)
+                seg++;
 
-            Vector2 sa, sb, sat, sbt;
-            float d;
-            if (!VisualToScreen(a, out sa, out d)) return;
-            if (!VisualToScreen(b, out sb, out d)) return;
-            if (!VisualToScreen(a + up, out sat, out d)) return;
-            if (!VisualToScreen(b + up, out sbt, out d)) return;
+            float cursor = start;
+            int guard = 0;
+            while (cursor < end && seg < cnt - 1 && guard++ < VisualPathPts)
+            {
+                int i0 = b + seg;
+                int i1 = i0 + 1;
+                float d0 = visualPathDist[i0];
+                float d1 = visualPathDist[i1];
+                float next = Mathf.Min(end, d1);
+                if (d1 <= d0 || next <= cursor)
+                {
+                    seg++;
+                    continue;
+                }
 
-            Color cb = VisualWithAlpha(col, alpha);
-            Color ct = VisualWithAlpha(col, 0f);
-            VisualTri(sa, cb, sb, cb, sbt, ct);
-            VisualTri(sa, cb, sbt, ct, sat, ct);
+                if (visualPathOk[i0] && visualPathOk[i1])
+                {
+                    float f0 = Mathf.Clamp01((cursor - d0) / (d1 - d0));
+                    float f1 = Mathf.Clamp01((next - d0) / (d1 - d0));
+                    Vector2 p0 = Vector2.Lerp(visualPathScr[i0], visualPathScr[i1], f0);
+                    Vector2 p1 = Vector2.Lerp(visualPathScr[i0], visualPathScr[i1], f1);
+                    float depth0 = Mathf.Lerp(visualPathDepth[i0], visualPathDepth[i1], f0);
+                    float depth1 = Mathf.Lerp(visualPathDepth[i0], visualPathDepth[i1], f1);
+
+                    float widthM = glow ? 0.045f : 0.018f;
+                    float minPx = glow ? 1.8f : 0.7f;
+                    float maxPx = glow ? 5.0f : 2.2f;
+                    float w0 = Mathf.Clamp(VisualPx(widthM, depth0), minPx, maxPx);
+                    float w1 = Mathf.Clamp(VisualPx(widthM, depth1), minPx, maxPx);
+                    float a0 = alpha * (glow ? 0.10f : 0.72f) *
+                               VisualPathAlphaAlong(cursor) * VisualRamp(cursor) *
+                               VisualSmooth((total - cursor) / 1.4f);
+                    float a1 = alpha * (glow ? 0.10f : 0.72f) *
+                               VisualPathAlphaAlong(next) * VisualRamp(next) *
+                               VisualSmooth((total - next) / 1.4f);
+                    VisualRibbonW(p0, p1, w0, w1,
+                        VisualWithAlpha(col, a0), VisualWithAlpha(col, a1));
+                }
+
+                cursor = next;
+                seg++;
+            }
+        }
+
+        private static void VisualEmitHeadingToPlayer(
+            VisualEnemyDraw d, Vector3 enemyGround, Color col, float alpha, bool glow)
+        {
+            // Weak ring remains even when the player is too close for an arrow.
+            VisualGroundRing(enemyGround, 0.9f, glow ? 2.0f : 0.7f,
+                VisualWithAlpha(col, alpha * (glow ? 0.035f : 0.20f)));
+
+            Vector3 toPlayer = d.PlayerPosition - d.Position;
+            toPlayer.y = 0f;
+            float distance = toPlayer.magnitude;
+            if (distance < 0.8f)
+                return;
+
+            Vector3 dir = toPlayer / distance;
+            float startDistance = 0.72f;
+            float length = Mathf.Min(2.2f, distance - startDistance - 0.25f);
+            if (length < 0.45f)
+                return;
+
+            Vector3 side = new Vector3(dir.z, 0f, -dir.x);
+            Vector3 start = enemyGround + dir * startDistance;
+            Vector3 tip = start + dir * length;
+            Vector3 headBase = tip - dir * 0.30f;
+            float halfMeters = glow ? 0.040f : 0.016f;
+            float minPx = glow ? 1.8f : 0.7f;
+            float maxPx = glow ? 4.5f : 2.2f;
+            Color c = VisualWithAlpha(col, alpha * (glow ? 0.10f : 0.48f));
+            VisualSegmentW(start, tip, halfMeters, minPx, maxPx, c, c);
+            VisualSegmentW(tip, headBase + side * 0.20f, halfMeters, minPx, maxPx, c, c);
+            VisualSegmentW(tip, headBase - side * 0.20f, halfMeters, minPx, maxPx, c, c);
         }
 
         // ============================================================
@@ -2707,7 +2481,7 @@ namespace RepoInsighware
             visualPaths.Clear();
             visualEnemyCount = 0;
             visualLabelCount = 0;
-            visualSphereCount = 0;
+            visualNoiseRingCount = 0;
         }
 
         private void VisualWorldRelease()

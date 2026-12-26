@@ -300,6 +300,98 @@ namespace RepoInsighware.Design
             GUI.color = previous;
         }
 
+        private sealed class ChipLayout
+        {
+            public int StyleKey;
+            public Vector2 Size;
+            public GUIContent Content;
+        }
+
+        private const int MaxChipLayouts = 256;
+        private static readonly Dictionary<string, ChipLayout> chipLayouts =
+            new Dictionary<string, ChipLayout>(32);
+
+        private static ChipLayout GetChipLayout(string text)
+        {
+            ChipLayout layout;
+            if (chipLayouts.TryGetValue(text, out layout) && layout.StyleKey == cachedStyleKey)
+                return layout;
+
+            if (chipLayouts.Count >= MaxChipLayouts)
+                chipLayouts.Clear();
+
+            GUIContent content = new GUIContent(text);
+            Vector2 size = labelStyle.CalcSize(content);
+            layout = new ChipLayout
+            {
+                StyleKey = cachedStyleKey,
+                Size = new Vector2(
+                    EvenCeil(size.x + 14f),
+                    EvenCeil(Mathf.Max(size.y + 6f, FontSize + 8f))),
+                Content = content
+            };
+            chipLayouts[text] = layout;
+            return layout;
+        }
+
+        // Size of a standalone glass chip. PL/ML use this to park the name
+        // above the box and the distance below it without changing the box.
+        public static Vector2 GetChipSize(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return Vector2.zero;
+
+            Init();
+            return GetChipLayout(text).Size;
+        }
+
+        // A standalone dark glass capsule with a coloured hairline edge.
+        // center is the chip centre in GUI screen pixels; the caller decides
+        // whether it belongs above or below an ESP box.
+        public static void DrawChip(Vector2 center, string text, Color color)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            Init();
+            ChipLayout layout = GetChipLayout(text);
+            Vector2 size = layout.Size;
+            Rect rect = new Rect(
+                Mathf.Round(center.x - size.x * 0.5f),
+                Mathf.Round(center.y - size.y * 0.5f),
+                size.x,
+                size.y);
+
+            Color previous = GUI.color;
+            int parts = EspMask.Split(rect);
+            for (int i = 0; i < parts; i++)
+            {
+                EspMask.Enter(i);
+
+                GUI.color = new Color(
+                    Panel.r,
+                    Panel.g,
+                    Panel.b,
+                    BackgroundAlpha * previous.a * color.a);
+                GUI.Box(rect, GUIContent.none, panelStyle);
+
+                GUI.color = new Color(
+                    color.r,
+                    color.g,
+                    color.b,
+                    0.62f * previous.a * color.a);
+                GUI.Box(rect, GUIContent.none, outlineStyle);
+
+                labelStyle.normal.textColor = Color.white;
+                GUI.color = new Color(1f, 1f, 1f, previous.a * color.a);
+                GUI.Label(rect, layout.Content, labelStyle);
+
+                EspMask.Leave();
+            }
+
+            GUI.color = previous;
+        }
+
         // Vertical extent of the whole label group above its anchor dot
         // (plate + distance + gap). Lets a caller park a label cleanly
         // underneath a box: anchor = box bottom + gap + TopExtent(text).
@@ -324,6 +416,7 @@ namespace RepoInsighware.Design
             cachedStyleKey = -1;
             styleCache.Clear();
             layouts.Clear();
+            chipLayouts.Clear();
         }
 
         private static void EnsureRenderResources()

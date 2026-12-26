@@ -1,19 +1,19 @@
 // EspHaloRings.cs  —  partial class extension for MainController
 //
-// Единая система 3D-рингов ESP в дизайне «Нимб»:
+// Единая система 3D-рингов ESP:
 //
 //   * Настоящий 3D: мировая окружность, лежащая на земле; каждый сегмент
 //     проецируется через игровую камеру с отсечением по ближней плоскости —
 //     эллипс, толщина и положение честно следуют за сценой, а не являются
 //     плоской экранной наклейкой.
-//   * Профиль «Нимб»: яркое тонкое ядро + плавное затухание наружу
-//     (несколько вложенных лент с убывающей альфой). Статично, без бегущих
-//     бликов — не мешает глазам и не создаёт кашу.
+//   * M3 — спокойный контур монстра с рассинхронизированной волной дыхания;
+//     I2 — тонкий контур предмета с 5% подложкой; P1 — двойной контур игрока.
 //   * Цвета холодные, приглушённые: монстр — красный, предмет — жёлтый,
 //     игрок — серо-голубой (мёртвый игрок — серый).
 //
-// Ринги монстров, предметов и игроков рисуются через один GL-проход на кадр
-// (FlushEspRingRequests). GL-пайплайн — проверенный конвейер WorldVisuals
+// Ринги монстров, предметов и игроков рисуются через общий GL-конвейер
+// (FlushEspRingRequests; подложка предмета использует отдельный triangle-pass).
+// GL-пайплайн — проверенный конвейер WorldVisuals
 // (VisualSegmentW / VisualDepth / VisualRefreshProjection), тот же, что у
 // колец ценностей.
 //
@@ -50,13 +50,20 @@ namespace RepoInsighware
         // ОЧЕРЕДЬ И GL-ПРОХОД (один на кадр для всех рингов)
         // ============================================================
 
-        // Один запрос на ринг. Все ринги кадра уходят в один GL-проход.
+        // Стиль определяется вызывающей ESP-функцией. Seed нужен только для
+        // рассинхронизации дыхания монстров; для остальных стилей он не используется.
+        private enum EspRingStyle { MonsterBreath, Item, PlayerDouble }
+
+        // Один запрос на ринг. Контуры уходят в общий GL-проход; мягкая
+        // подложка предмета рисуется отдельным triangle-пассом перед ними.
         private struct Esp3DRingRequest
         {
             public Vector3 Center;
             public float Radius;
             public Color Color;      // холодный приглушённый цвет типа
             public float Alpha;      // общий множитель (дистанция, размер)
+            public EspRingStyle Style;
+            public int Seed;
         }
 
         private readonly List<Esp3DRingRequest> espRingRequests = new List<Esp3DRingRequest>(64);
@@ -83,14 +90,41 @@ namespace RepoInsighware
 
             try
             {
+                // VisualDiscFill emits triangles. Keep that pass separate from
+                // the quad contours instead of submitting triangles to GL.QUADS.
+                bool hasItemFill = false;
+                for (int i = 0; i < espRingRequests.Count; i++)
+                {
+                    if (espRingRequests[i].Style == EspRingStyle.Item)
+                    {
+                        hasItemFill = true;
+                        break;
+                    }
+                }
+
+                if (hasItemFill)
+                {
+                    GL.Begin(GL.TRIANGLES);
+                    try
+                    {
+                        for (int i = 0; i < espRingRequests.Count; i++)
+                        {
+                            Esp3DRingRequest r = espRingRequests[i];
+                            if (r.Style == EspRingStyle.Item)
+                                DrawEspItemFill(r);
+                        }
+                    }
+                    finally
+                    {
+                        GL.End();
+                    }
+                }
+
                 GL.Begin(GL.QUADS);
                 try
                 {
                     for (int i = 0; i < espRingRequests.Count; i++)
-                    {
-                        Esp3DRingRequest r = espRingRequests[i];
-                        DrawEspHalo3D(r.Center, r.Radius, r.Color, r.Alpha);
-                    }
+                        DrawEspRingLines(espRingRequests[i]);
                 }
                 finally
                 {
@@ -130,27 +164,74 @@ namespace RepoInsighware
         }
 
         // ============================================================
-        // НИМБ (настоящий 3D)
+        // РИНГИ (настоящий 3D)
         // ============================================================
 
-        // Мировая окружность на земле с профилем «нимб»: яркое тонкое ядро
-        // и плавное затухание наружу. 4 вложенные ленты с убывающей альфой
-        // дают мягкое гало без резких краёв. Без анимации — дизайн статичный.
+        // Все стили рисуются как настоящие мировые окружности на земле.
         // Вызывать внутри GL.Begin(GL.QUADS) — см. FlushEspRingRequests.
-        private void DrawEspHalo3D(Vector3 center, float radius, Color color, float alpha)
+        private void DrawEspRingLines(Esp3DRingRequest r)
         {
-            if (alpha <= 0.004f || radius < 0.03f)
+            if (r.Alpha <= 0.004f || r.Radius < 0.03f)
                 return;
 
-            // (полуширина ленты в метрах, мин px, макс px, доля альфы)
-            // от яркого ядра наружу — гаснет почти до нуля.
-            DrawEspHaloLayer(center, radius, color, alpha * 0.60f, 0.014f, 1.2f, 2.4f);
-            DrawEspHaloLayer(center, radius, color, alpha * 0.20f, 0.032f, 2.0f, 4.8f);
-            DrawEspHaloLayer(center, radius, color, alpha * 0.09f, 0.055f, 3.0f, 7.5f);
-            DrawEspHaloLayer(center, radius, color, alpha * 0.035f, 0.090f, 4.0f, 10.5f);
+            switch (r.Style)
+            {
+                case EspRingStyle.MonsterBreath:
+                    DrawEspMonsterRing(r);
+                    break;
+                case EspRingStyle.Item:
+                    // I2: тонкий контур с альфой 0.7.
+                    DrawEspHaloLayer(r.Center, r.Radius, r.Color,
+                        r.Alpha * 0.70f, 0.007f, 0.75f, 1.6f);
+                    break;
+                case EspRingStyle.PlayerDouble:
+                    DrawEspPlayerRing(r);
+                    break;
+            }
         }
 
-        // Одна лента нимба: та же мировая окружность, спроецированная через
+        // M3: спокойный контур и одна волна каждые 2 секунды. Волна
+        // расширяется до +28% радиуса и растворяется; Seed сдвигает фазу.
+        private void DrawEspMonsterRing(Esp3DRingRequest r)
+        {
+            DrawEspHaloLayer(r.Center, r.Radius, r.Color,
+                r.Alpha * 0.72f, 0.008f, 0.8f, 1.8f);
+
+            float offset = Mathf.Repeat((r.Seed & 0x7fffffff) * 0.61803398875f, 2f);
+            float phase = Mathf.Repeat(Time.unscaledTime + offset, 2f) * 0.5f;
+            float waveRadius = r.Radius * (1f + 0.28f * phase);
+            float waveAlpha = r.Alpha * 0.34f * (1f - phase) *
+                              Mathf.SmoothStep(0f, 0.12f, phase);
+            DrawEspHaloLayer(r.Center, waveRadius, r.Color,
+                waveAlpha, 0.006f, 0.7f, 1.5f);
+        }
+
+        // I2: едва заметное пятно под предметом, ровно 5% альфы в центре.
+        // VisualDiscFill проектирует его в той же мировой плоскости.
+        private void DrawEspItemFill(Esp3DRingRequest r)
+        {
+            if (r.Alpha <= 0.004f || r.Radius < 0.03f)
+                return;
+
+            Color center = new Color(
+                r.Color.r, r.Color.g, r.Color.b,
+                Mathf.Clamp01(r.Color.a * r.Alpha * 0.05f));
+            Color rim = new Color(
+                r.Color.r, r.Color.g, r.Color.b,
+                Mathf.Clamp01(r.Color.a * r.Alpha * 0.012f));
+            VisualDiscFill(r.Center, r.Radius * 0.94f, center, rim);
+        }
+
+        // P1: второй тонкий контур с внешним эхо ровно на +15% радиуса.
+        private void DrawEspPlayerRing(Esp3DRingRequest r)
+        {
+            DrawEspHaloLayer(r.Center, r.Radius, r.Color,
+                r.Alpha * 0.72f, 0.007f, 0.75f, 1.6f);
+            DrawEspHaloLayer(r.Center, r.Radius * 1.15f, r.Color,
+                r.Alpha * 0.26f, 0.005f, 0.6f, 1.3f);
+        }
+
+        // Одна тонкая лента контура: мировая окружность спроецирована через
         // камеру (перспективно корректно, с отсечением по ближней плоскости).
         private void DrawEspHaloLayer(
             Vector3 center, float radius, Color color, float alpha,
@@ -175,13 +256,49 @@ namespace RepoInsighware
             }
         }
 
+        // Берём игровой Seed, если игра его предоставляет. Иначе стабильный
+        // instance id даёт тот же рассинхронизированный эффект между монстрами.
+        private static int GetEspMonsterRingSeed(EnemyParent parent, Enemy enemy)
+        {
+            object value = null;
+            if (parent != null)
+            {
+                value = GetRawMemberValue(parent, typeof(EnemyParent), "Seed");
+                if (value == null)
+                    value = GetRawMemberValue(parent, typeof(EnemyParent), "seed");
+            }
+
+            if (value == null && enemy != null)
+            {
+                value = GetRawMemberValue(enemy, typeof(Enemy), "Seed");
+                if (value == null)
+                    value = GetRawMemberValue(enemy, typeof(Enemy), "seed");
+            }
+
+            if (value != null)
+            {
+                try
+                {
+                    return System.Convert.ToInt32(value);
+                }
+                catch
+                {
+                    // Non-numeric seed: fall through to the stable Unity id.
+                }
+            }
+
+            if (parent != null)
+                return parent.GetInstanceID();
+            return enemy != null ? enemy.GetInstanceID() : 0;
+        }
+
         // ============================================================
         // RINGS ДЛЯ ИГРОКОВ (новая функция)
         // ============================================================
 
-        // 3D-нимб под каждым игроком (кроме локального): серо-голубой у живых,
-        // серый у мёртвых. Живёт отдельно от боксов и меток, рисуется после
-        // DrawPlayerEspOverlay из общего прохода OnGUI.
+        // P1: двойной тонкий контур под каждым игроком (кроме локального):
+        // серо-голубой у живых, серый у мёртвых. Живёт отдельно от боксов и
+        // меток, рисуется после DrawPlayerEspOverlay из общего прохода OnGUI.
         private void DrawPlayerEspRingOverlay()
         {
             if (!EspShouldDraw())
@@ -245,6 +362,8 @@ namespace RepoInsighware
                     ring.Radius = radius;
                     ring.Color = isDead ? EspPlayerRingDeadColor : EspPlayerRingColor;
                     ring.Alpha = 0.72f * distAlpha;
+                    ring.Style = EspRingStyle.PlayerDouble;
+                    ring.Seed = 0;
                     espRingRequests.Add(ring);
                 }
 

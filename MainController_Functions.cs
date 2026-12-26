@@ -6140,9 +6140,13 @@ namespace RepoInsighware
                         string nameOnly = GetPlayerEspName(player);
                         if (!string.IsNullOrEmpty(nameOnly))
                         {
-                            ESPStyle.DrawStyled(
-                                new Vector2(boxCenterX, boxRect.yMin - 2f),
-                                BuildEspLabelText(nameOnly, 0, false),
+                            string chipText = BuildEspLabelText(nameOnly, 0, false);
+                            Vector2 chipSize = ESPStyle.GetChipSize(chipText);
+                            float chipCenterY = boxRect.yMin - 2f -
+                                ESPStyle.TopExtent(chipText) + 1f + chipSize.y * 0.5f;
+                            ESPStyle.DrawChip(
+                                new Vector2(boxCenterX, chipCenterY),
+                                chipText,
                                 labelColor);
                         }
                     }
@@ -6150,9 +6154,13 @@ namespace RepoInsighware
                     if (espPlayerShowDistance)
                     {
                         string distanceOnly = BuildEspLabelText(null, meters, true);
-                        float distanceAnchorY = boxRect.yMax + 2f + ESPStyle.TopExtent(distanceOnly);
-                        ESPStyle.DrawStyled(
-                            new Vector2(boxCenterX, distanceAnchorY),
+                        Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
+                        float distanceExtent = ESPStyle.TopExtent(distanceOnly);
+                        float distanceAnchorY = boxRect.yMax + 2f + distanceExtent;
+                        float chipCenterY = distanceAnchorY -
+                            distanceExtent + 1f + chipSize.y * 0.5f;
+                        ESPStyle.DrawChip(
+                            new Vector2(boxCenterX, chipCenterY),
                             distanceOnly,
                             labelColor);
                     }
@@ -6511,9 +6519,10 @@ namespace RepoInsighware
         private readonly Dictionary<int, EspLabelCacheEntry> playerLabelCache =
             new Dictionary<int, EspLabelCacheEntry>(16);
 
-        // Shared formatting for every text-based ESP label. When a primary label exists,
+        // Shared formatting for monster/player ESP labels. When a primary label exists,
         // the rounded distance is rendered as a second, centered line by ESPStyle.
         // Distance-only labels stay on one line because there is no name to place above them.
+        // IL1 items use BuildEspItemLabelText instead: one line in the same plate.
         private static string BuildEspLabelText(string primaryText, int roundedDistance, bool showDistance)
         {
             if (!showDistance)
@@ -6524,6 +6533,22 @@ namespace RepoInsighware
                 return distanceText;
 
             return primaryText + "\n[" + distanceText + "]";
+        }
+
+        // IL1: item and pile labels keep the distance in the same glass plate.
+        // This helper is intentionally item-only; PL/ML fallback labels keep
+        // the existing combined two-line layout.
+        private static string BuildEspItemLabelText(
+            string primaryText, int roundedDistance, bool showDistance)
+        {
+            if (!showDistance)
+                return primaryText;
+
+            string distanceText = roundedDistance.ToString() + "m";
+            if (string.IsNullOrEmpty(primaryText))
+                return distanceText;
+
+            return primaryText + " · " + distanceText;
         }
 
         private string GetMonsterEspLabel(int key, string name, float distance)
@@ -6619,8 +6644,8 @@ namespace RepoInsighware
                 string.Equals(entry.Name, name, StringComparison.Ordinal))
                 return entry.Text;
 
-            // Same name / distance layout as monsters and item labels; an empty
-            // primary yields a distance-only or fully empty label.
+            // Same name / distance layout as monsters; IL1 items have their own
+            // single-line format. An empty primary yields distance-only/empty text.
             string primaryText = showName ? name : null;
             string text = BuildEspLabelText(primaryText, rounded, showDistance);
 
@@ -6698,7 +6723,7 @@ namespace RepoInsighware
                     bool hasMonsterBounds = false;
                     if (espMonsterBox || espMonsterRing || espMonsterHealth)
                         hasMonsterBounds = DrawMonsterEspExtras(
-                            cam, enemy, smoothed, distance, out monsterBounds);
+                            cam, parent, enemy, smoothed, distance, out monsterBounds);
 
                     string name = !string.IsNullOrEmpty(parent.enemyName)
                         ? CleanMonsterName(parent.enemyName)
@@ -6723,8 +6748,11 @@ namespace RepoInsighware
                         if (espShowName && !string.IsNullOrEmpty(name))
                         {
                             string nameOnly = BuildEspLabelText(name, 0, false);
-                            ESPStyle.DrawStyled(
-                                new Vector2(boxCenterX, monsterBounds.yMin - 2f),
+                            Vector2 chipSize = ESPStyle.GetChipSize(nameOnly);
+                            float chipCenterY = monsterBounds.yMin - 2f -
+                                ESPStyle.TopExtent(nameOnly) + 1f + chipSize.y * 0.5f;
+                            ESPStyle.DrawChip(
+                                new Vector2(boxCenterX, chipCenterY),
                                 nameOnly,
                                 labelColor);
                         }
@@ -6732,10 +6760,13 @@ namespace RepoInsighware
                         if (espShowDistance)
                         {
                             string distanceOnly = BuildEspLabelText(null, meters, true);
-                            float distanceAnchorY =
-                                monsterBounds.yMax + 2f + ESPStyle.TopExtent(distanceOnly);
-                            ESPStyle.DrawStyled(
-                                new Vector2(boxCenterX, distanceAnchorY),
+                            Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
+                            float distanceExtent = ESPStyle.TopExtent(distanceOnly);
+                            float distanceAnchorY = monsterBounds.yMax + 2f + distanceExtent;
+                            float chipCenterY = distanceAnchorY -
+                                distanceExtent + 1f + chipSize.y * 0.5f;
+                            ESPStyle.DrawChip(
+                                new Vector2(boxCenterX, chipCenterY),
                                 distanceOnly,
                                 labelColor);
                         }
@@ -6926,7 +6957,7 @@ namespace RepoInsighware
         // Returns the fitted screen rect (when the projection is usable) so
         // the caller can park the label under the box.
         private bool DrawMonsterEspExtras(
-            Camera cam, Enemy enemy, Vector3 smoothed, float distance, out Rect boundsRect)
+            Camera cam, EnemyParent parent, Enemy enemy, Vector3 smoothed, float distance, out Rect boundsRect)
         {
             boundsRect = default(Rect);
 
@@ -6973,10 +7004,9 @@ namespace RepoInsighware
                     : 0f;
             }
 
-            // Ring at the feet: a REAL 3D circle lying on the ground plane in the
-            // "halo" design (EspHaloRings.cs): a bright thin core with a soft
-            // glow falloff, cold red, no shimmering. Drawn through the
-            // WorldVisuals pipeline (queued, one GL pass per frame).
+            // Ring at the feet: a REAL 3D circle lying on the ground plane.
+            // M3 uses a calm contour plus a seed-synchronised breathing wave
+            // (EspHaloRings.cs), drawn through the WorldVisuals GL pipeline.
             Vector3 feetWorld = smoothed + fit.FeetRel;
             if (espMonsterRing && halfW >= 3f)
             {
@@ -6999,6 +7029,8 @@ namespace RepoInsighware
                     ring.Radius = worldRadius;
                     ring.Color = EspMonsterRingColor;
                     ring.Alpha = Mathf.Lerp(0.85f, 0.35f, big) * distAlpha;
+                    ring.Style = EspRingStyle.MonsterBreath;
+                    ring.Seed = GetEspMonsterRingSeed(parent, enemy);
                     espRingRequests.Add(ring);
                 }
             }
@@ -7536,7 +7568,9 @@ namespace RepoInsighware
                         pile.Center = pileCenter + Vector3.up * 0.02f;
                         pile.Radius = pileRadius;
                         pile.Color = EspItemRingColor;
-                        pile.Alpha = 0.75f * pileAlpha;
+                        pile.Alpha = pileAlpha;
+                        pile.Style = EspRingStyle.Item;
+                        pile.Seed = 0;
                         espRingRequests.Add(pile);
                         continue;
                     }
@@ -7596,13 +7630,15 @@ namespace RepoInsighware
 
             float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
 
-            // Холодный жёлтый нимб под предметом (EspHaloRings.cs):
-            // яркое ядро + мягкое гало, статично.
+            // I2: тонкий контур и едва заметная подложка под предметом
+            // (EspHaloRings.cs), в том же WorldVisuals GL-пайплайне.
             Esp3DRingRequest ring;
             ring.Center = ringCenter + Vector3.up * 0.02f;
             ring.Radius = radius;
             ring.Color = EspItemRingColor;
-            ring.Alpha = 0.75f * distAlpha;
+            ring.Alpha = distAlpha;
+            ring.Style = EspRingStyle.Item;
+            ring.Seed = 0;
             espRingRequests.Add(ring);
         }
 
@@ -8091,14 +8127,14 @@ namespace RepoInsighware
                 sb.Append(count).Append(" items");
             if (roundedValue > 0)
             {
-                if (sb.Length > 0) sb.Append("  ");
+                if (sb.Length > 0) sb.Append(" ");
                 sb.Append('$').Append(roundedValue);
             }
 
             if (sb.Length == 0 && !showDistance)
                 return null;
 
-            cluster.CachedText = BuildEspLabelText(sb.ToString(), roundedDistance, showDistance);
+            cluster.CachedText = BuildEspItemLabelText(sb.ToString(), roundedDistance, showDistance);
             cluster.CachedFlags = flags;
             cluster.CachedCount = count;
             cluster.CachedValue = roundedValue;
@@ -8135,12 +8171,11 @@ namespace RepoInsighware
                 sb.Append(target.Name);
             if (showValue)
             {
-                if (sb.Length > 0) sb.Append("  ");
+                if (sb.Length > 0) sb.Append(" ");
                 sb.Append('$').Append(roundedValue);
             }
-            // Keep the item title (and optional value) together on the first line.
-            // BuildEspLabelText adds the distance as a separate line underneath it.
-            cache.Text = BuildEspLabelText(sb.ToString(), roundedDistance, showDistance);
+            // The distance stays in the same plate as the item title/value.
+            cache.Text = BuildEspItemLabelText(sb.ToString(), roundedDistance, showDistance);
             cache.Flags = flags;
             cache.Value = roundedValue;
             cache.Distance = roundedDistance;

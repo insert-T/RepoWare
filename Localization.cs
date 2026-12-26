@@ -885,7 +885,7 @@ namespace RepoInsighware
             { "Arrival Time (seconds + ms)", "Время прибытия (секунды + мс)" },
             { "Attack Field Grid (3D)", "Сетка поля атаки (3D)" },
             { "Duration (s)", "Длительность (с)" },
-            { "Expanding 3D sound spheres at the real hearing radius (host / solo).", "Расходящиеся 3D-сферы звука в реальном радиусе слышимости (хост / соло)." },
+            { "Three flat ground rings, staggered by 0.45 s (host / solo).", "Три плоских кольца на полу с разносом 0.45 с (хост / соло)." },
             { "Find me", "Найти меня" },
             { "ISLAND", "ОСТРОВ" },
             { "Jitter (random ping)", "Джиттер (случайный пинг)" },
