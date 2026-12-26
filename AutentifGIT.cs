@@ -66,6 +66,12 @@ namespace Insightware
         private const string BANS_PATH = "scc_bans.dat";
         private const string BINDINGS_DIR = "b";
 
+        // Handoff file written by the Windows WPF loader next to the game exe:
+        // it carries the key typed into the loader so the game activates without
+        // its own key window. The mod still verifies online as usual (and binds
+        // HWID with its own token); the file is deleted once the license is stored.
+        private const string HANDOFF_FILE = ".insightware_handoff.dat";
+
         // Paste both values from PAN1 > Setup > "Client constants".
         private static readonly string REGISTRY_PUBLIC_MODULUS = "2fGaQj1nGC+lxvMK3ZwQdiWrpdTEeivyKaRUGyps/odErqpDNB0CZg5lo0N1k9i1ePZFa9msIMKu/BnI6QFl/CkmchZwp3akwi53qlBpjOT+9ZsORJNUW9m19Y1j42At69yuC952A0Vt/TwGzh23epd2gA4UxrAdbsOVbfUKWIH7UDNMyNIW7CFqCDgnlVVpjfioxrxyU2Sol4vd1KjJ6Rfk3fSNK7UC7lDffaIGjG3eDzxFSROZFMI4q+drkFuDOxoHsksWJMhCzVCjnfLKpITWrmK5v9IKmUnsQOyyqwQSfDptDV27Q4H3h+kIEUPRu0yCqv7L0XsC5gSqMNLHRw==";
         private static readonly string REGISTRY_PUBLIC_EXPONENT = "AQAB";
@@ -250,6 +256,8 @@ namespace Insightware
 
             string saved = LoadStored();
             if (string.IsNullOrEmpty(saved))
+                saved = ReadHandoffKey();
+            if (string.IsNullOrEmpty(saved))
             {
                 ShowWindow("Enter your license key (lifetime or timed).", false);
                 StartCoroutine(RecheckLoop());
@@ -423,6 +431,9 @@ namespace Insightware
                 pLastVerified = o.ServerNow; pLastSeen = o.ServerNow; pSeq = o.Seq;
             }
 
+            // The loader handoff did its job: the license is now local.
+            DeleteHandoff();
+
             // If Boot has already completed, report a changed session state immediately.
             if (sccScheduleStarted)
             {
@@ -503,6 +514,64 @@ namespace Insightware
             return true;
         }
 
+        // ============================================================
+        // LOADER HANDOFF (file written by the Windows WPF loader)
+        // ============================================================
+
+        private static string HandoffPath()
+        {
+            try
+            {
+                // Application.dataPath = <game>/R.E.P.O._Data, so ".." is the game root.
+                return Path.GetFullPath(Path.Combine(Application.dataPath, "..", HANDOFF_FILE));
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        // Reads (but does not consume) the key the loader stored next to the game.
+        private static string ReadHandoffKey()
+        {
+            try
+            {
+                string p = HandoffPath();
+                if (string.IsNullOrEmpty(p) || !File.Exists(p))
+                    return "";
+
+                string[] lines = File.ReadAllLines(p);
+                if (lines.Length < 3 || lines[0] != "IWH1")
+                    return "";
+
+                string key = NormalizeKey(Encoding.UTF8.GetString(Convert.FromBase64String(lines[1].Trim())));
+                string check = lines[2].Trim();
+                if (!IsValidFormat(key))
+                    return "";
+                if (!string.Equals(Sha256Hex("IWH1|" + key).Substring(0, 16), check, StringComparison.OrdinalIgnoreCase))
+                    return "";
+                return key;
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static void DeleteHandoff()
+        {
+            try
+            {
+                string p = HandoffPath();
+                if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                    File.Delete(p);
+            }
+            catch
+            {
+                // Never let a handoff problem break the license flow.
+            }
+        }
+
         private void ShowWindow(string message, bool isError)
         {
             try { S.Revoke(); } catch { }
@@ -528,6 +597,7 @@ namespace Insightware
             pKey = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L;
             // pLastSeen is kept in memory so the rollback guard survives a re-login.
             try { S.Revoke(); S.K(""); } catch { }
+            DeleteHandoff();
             IsAuthorized = false;
             LicenseKey = "";
             LicenseExpiresAtUtc = 0L;

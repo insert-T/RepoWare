@@ -6119,15 +6119,6 @@ namespace RepoInsighware
                 int meters;
                 Vector2 labelPos = SnapEsp(id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
 
-                // With a box the label rides just above it; otherwise it stays over the head.
-                if (hasBox)
-                    labelPos = new Vector2(Mathf.Floor(boxRect.center.x), boxRect.yMin - 2f);
-
-                string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
-
-                if (string.IsNullOrEmpty(label) && !hasBox)
-                    continue;
-
                 Color labelColor = isDead
                     ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
                     : new Color(0.72f, 0.84f, 0.90f, 0.94f);
@@ -6139,12 +6130,40 @@ namespace RepoInsighware
                         boxRect,
                         ApplyEspDistanceFade(isDead ? playerBoxDead : playerBoxAlive, distance),
                         ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
+
+                    // Box on: NAME rides ABOVE the box, DISTANCE sits BELOW it -
+                    // the same two-group layout as the monster ESP.
+                    float boxCenterX = Mathf.Floor(boxRect.center.x);
+
+                    if (espPlayerShowName)
+                    {
+                        string nameOnly = GetPlayerEspName(player);
+                        if (!string.IsNullOrEmpty(nameOnly))
+                        {
+                            ESPStyle.DrawStyled(
+                                new Vector2(boxCenterX, boxRect.yMin - 2f),
+                                BuildEspLabelText(nameOnly, 0, false),
+                                labelColor);
+                        }
+                    }
+
+                    if (espPlayerShowDistance)
+                    {
+                        string distanceOnly = BuildEspLabelText(null, meters, true);
+                        float distanceAnchorY = boxRect.yMax + 2f + ESPStyle.TopExtent(distanceOnly);
+                        ESPStyle.DrawStyled(
+                            new Vector2(boxCenterX, distanceAnchorY),
+                            distanceOnly,
+                            labelColor);
+                    }
                 }
-
-                if (string.IsNullOrEmpty(label))
-                    continue;
-
-                ESPStyle.DrawStyled(labelPos, label, labelColor);
+                else
+                {
+                    // Box off: one combined label over the head, as before.
+                    string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
+                    if (!string.IsNullOrEmpty(label))
+                        ESPStyle.DrawStyled(labelPos, label, labelColor);
+                }
             }
 
             GUI.color = previousColor;
@@ -7492,42 +7511,50 @@ namespace RepoInsighware
                 // не создаются (см. EspHaloRings.cs).
                 EnsureEspRingProjection(cam);
 
-                int added = 0;
+                // Кольца живут в тех же кучах, что и лейблы: слитая куча
+                // (тележка, лежбище лута) получает ОДНО кольцо вокруг всего
+                // скопления, иначе десятки колец сливаются в кашу.
+                for (int c = 0; c < itemEspClusters.Count && espRingRequests.Count < 48; c++)
+                {
+                    ItemEspCluster cluster = itemEspClusters[c];
 
-                for (int i = 0; i < itemEspTargets.Count && added < 48; i++)
+                    if (cluster.Merged)
+                    {
+                        Vector3 pileCenter;
+                        float pileRadius;
+                        float pileDistance;
+                        if (!TryGetClusterRing(playerPosition, cluster,
+                                out pileCenter, out pileRadius, out pileDistance))
+                            continue;
+
+                        if (VisualDepth(pileCenter) < 0.05f)
+                            continue;
+
+                        float pileAlpha = ApplyEspDistanceFade(Color.white, pileDistance).a;
+
+                        Esp3DRingRequest pile;
+                        pile.Center = pileCenter + Vector3.up * 0.02f;
+                        pile.Radius = pileRadius;
+                        pile.Color = EspItemRingColor;
+                        pile.Alpha = 0.75f * pileAlpha;
+                        espRingRequests.Add(pile);
+                        continue;
+                    }
+
+                    // Одиночки и малые группы — по кольцу на предмет.
+                    List<ItemEspTarget> members = cluster.Members;
+                    for (int m = 0; m < members.Count && espRingRequests.Count < 48; m++)
+                        AddItemRingRequest(members[m], playerPosition);
+                }
+
+                // Предметы вне куч (например, ценности, скрытые из лейблов) —
+                // по-прежнему по кольцу на предмет.
+                for (int i = 0; i < itemEspTargets.Count && espRingRequests.Count < 48; i++)
                 {
                     ItemEspTarget target = itemEspTargets[i];
-                    if (target == null || target.Root == null || !target.Root.activeInHierarchy)
+                    if (target == null || target.Cluster != null)
                         continue;
-
-                    Vector3 anchorPosition = target.Anchor != null
-                        ? target.Anchor.position
-                        : target.Root.transform.position;
-                    float distance = Vector3.Distance(playerPosition, anchorPosition);
-                    if (distance > espItemMaxDistance)
-                        continue;
-
-                    // Ground-hugging placement measured from the item's own
-                    // renderers and eased by the label cache.
-                    ItemLabelCache cache = GetItemLabelCache(target);
-                    Vector3 liveCenter = GetItemLiveCenter(target, cache);
-                    Vector3 ringCenter = liveCenter + cache.RingOffset;
-                    float radius = Mathf.Clamp(cache.RingRadius * 1.1f, 0.22f, 2.2f);
-
-                    if (VisualDepth(ringCenter) < 0.05f)
-                        continue;
-
-                    float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
-
-                    // Холодный жёлтый нимб под предметом (EspHaloRings.cs):
-                    // яркое ядро + мягкое гало, статично.
-                    Esp3DRingRequest ring;
-                    ring.Center = ringCenter + Vector3.up * 0.02f;
-                    ring.Radius = radius;
-                    ring.Color = EspItemRingColor;
-                    ring.Alpha = 0.75f * distAlpha;
-                    espRingRequests.Add(ring);
-                    added++;
+                    AddItemRingRequest(target, playerPosition);
                 }
 
                 FlushEspRingRequests(cam);
@@ -7542,6 +7569,99 @@ namespace RepoInsighware
                 }
                 espRingRequests.Clear();
             }
+        }
+
+        // Одно кольцо под предметом — общий код одиночек и предметов вне куч.
+        private void AddItemRingRequest(ItemEspTarget target, Vector3 playerPosition)
+        {
+            if (target == null || target.Root == null || !target.Root.activeInHierarchy)
+                return;
+
+            Vector3 anchorPosition = target.Anchor != null
+                ? target.Anchor.position
+                : target.Root.transform.position;
+            float distance = Vector3.Distance(playerPosition, anchorPosition);
+            if (distance > espItemMaxDistance)
+                return;
+
+            // Ground-hugging placement measured from the item's own
+            // renderers and eased by the label cache.
+            ItemLabelCache cache = GetItemLabelCache(target);
+            Vector3 liveCenter = GetItemLiveCenter(target, cache);
+            Vector3 ringCenter = liveCenter + cache.RingOffset;
+            float radius = Mathf.Clamp(cache.RingRadius * 1.1f, 0.22f, 2.2f);
+
+            if (VisualDepth(ringCenter) < 0.05f)
+                return;
+
+            float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
+
+            // Холодный жёлтый нимб под предметом (EspHaloRings.cs):
+            // яркое ядро + мягкое гало, статично.
+            Esp3DRingRequest ring;
+            ring.Center = ringCenter + Vector3.up * 0.02f;
+            ring.Radius = radius;
+            ring.Color = EspItemRingColor;
+            ring.Alpha = 0.75f * distAlpha;
+            espRingRequests.Add(ring);
+        }
+
+        // Кольцо слитой кучи. Центр — среднее «земляных» точек участников
+        // (уже сглаженных кэшем предметов), радиус покрывает самый дальний
+        // предмет плюс его собственный радиус с небольшим запасом. Второй
+        // проход дешёвый: центр и офсеты кэшируются на кадр.
+        private bool TryGetClusterRing(
+            Vector3 playerPosition, ItemEspCluster cluster,
+            out Vector3 center, out float radius, out float distance)
+        {
+            center = default(Vector3);
+            radius = 0f;
+            distance = 0f;
+
+            List<ItemEspTarget> members = cluster.Members;
+            Vector3 sum = Vector3.zero;
+            float maxMemberRadius = 0f;
+            int count = 0;
+
+            for (int m = 0; m < members.Count; m++)
+            {
+                ItemEspTarget member = members[m];
+                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
+                    continue;
+
+                ItemLabelCache cache = GetItemLabelCache(member);
+                sum += GetItemLiveCenter(member, cache) + cache.RingOffset;
+                if (cache.RingRadius > maxMemberRadius)
+                    maxMemberRadius = cache.RingRadius;
+                count++;
+            }
+
+            if (count == 0)
+                return false;
+
+            center = sum / count;
+
+            float spreadSqr = 0f;
+            for (int m = 0; m < members.Count; m++)
+            {
+                ItemEspTarget member = members[m];
+                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
+                    continue;
+
+                ItemLabelCache cache = GetItemLabelCache(member);
+                Vector3 offset = GetItemLiveCenter(member, cache) + cache.RingOffset - center;
+                offset.y = 0f;
+                if (offset.sqrMagnitude > spreadSqr)
+                    spreadSqr = offset.sqrMagnitude;
+            }
+
+            // Дальний предмет + его собственное кольцо + запас, но не «шляпа»
+            // на всю комнату: тележка целиком — да, зал — нет.
+            radius = Mathf.Sqrt(spreadSqr) + maxMemberRadius * 1.1f + 0.12f;
+            radius = Mathf.Clamp(radius, 0.35f, 4.5f);
+
+            distance = Vector3.Distance(playerPosition, center);
+            return distance <= espItemMaxDistance;
         }
 
         private bool TryPlaceItemLabel(

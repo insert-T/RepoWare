@@ -468,7 +468,6 @@ namespace RepoInsighware
             { "Danger Speed Bar", "Полоса опасной скорости" },
             { "SESSION STATS", "СТАТИСТИКА СЕССИИ" },
             { "Show Session Plaque", "Показывать табличку сессии" },
-            { "Count-Up Animation", "Анимация счётчика" },
             { "Session Time", "Время сессии" },
             { "FPS", "FPS" },
             { "Ping", "Пинг" },

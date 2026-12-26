@@ -204,7 +204,6 @@ namespace RepoInsighware
             ConfigBool(visualizer, "CartDangerBar", () => ref cartHudDangerBar);
             ConfigFloat(visualizer, "CartRange", () => ref cartHudMaxDistance, 8f, 60f);
             ConfigBool(visualizer, "SessionStats", () => ref sessionStatsEnabled);
-            ConfigBool(visualizer, "SessionStatsAnimation", () => ref sessionStatsAnimate);
             ConfigBool(visualizer, "PlaqueTime", () => ref plaqueShowTime);
             ConfigBool(visualizer, "PlaqueFps", () => ref plaqueShowFps);
             ConfigBool(visualizer, "PlaquePing", () => ref plaqueShowPing);

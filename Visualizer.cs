@@ -30,7 +30,8 @@ namespace RepoInsighware
         private float cartHudMaxDistance = 35f;
 
         private bool sessionStatsEnabled = true;
-        private bool sessionStatsAnimate = true;
+        // Count-up animation is always on - no user toggle (design decision).
+        private const bool sessionStatsAnimate = true;
 
         // Session Plaque gear settings: which fields the plaque shows, a
         // compact one-line mode and the plaque opacity.
@@ -57,7 +58,7 @@ namespace RepoInsighware
         private readonly HashSet<int> sessionCountedDeadIds = new HashSet<int>();
 
         private const float VisualizerCartCardHeight = 118f;
-        private const float VisualizerStatsCardHeight = 104f;
+        private const float VisualizerStatsCardHeight = 79f;   // count-up is always on, no toggle row
         private const float VisualizerIslandCardHeight = 82f;
         private const float VisualizerPlaqueDrawerHeight = 126f;
 
@@ -395,11 +396,9 @@ namespace RepoInsighware
             if (plaqueT > 0.004f)
                 DrawPlaqueDrawer(statsCard, plaqueRow.y + 20f, plaqueT);
 
-            DrawToggle(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 20f),
-                "Count-Up Animation", ref sessionStatsAnimate);
-            GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 82f + plaqueExtra, statsCard.width - 24f, 18f),
+            GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 18f),
                 Loc.T("Drag the plaque anywhere while the menu is open."), featureStatusStyle);
-            y += VisualizerStatsCardHeight + plaqueExtra + 12f;
+            y += VisualizerStatsCardHeight + plaqueExtra - 25f + 12f;
 
             Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
             DrawCard(islandCard, "ISLAND");
@@ -742,14 +741,11 @@ namespace RepoInsighware
                 statsAnimStart = now;
             }
 
-            float animT = sessionStatsAnimate
-                ? Mathf.Clamp01((now - statsAnimStart) / 0.85f)
-                : 1f;
-            float ease = Anim.EaseOutCubic(animT);
+            float ease = Anim.EaseOutCubic(Mathf.Clamp01((now - statsAnimStart) / 0.85f));
             if (ease <= 0.001f)
                 return;
 
-            float countEase = sessionStatsAnimate ? ease : 1f;
+            float countEase = ease;
             float sessionSeconds = statsSessionStart >= 0f ? now - statsSessionStart : 0f;
             int shownSeconds = Mathf.FloorToInt(sessionSeconds * countEase);
             int shownFps = Mathf.RoundToInt(statsFpsSmooth * countEase);
