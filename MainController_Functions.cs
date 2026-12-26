@@ -67,9 +67,6 @@ namespace RepoInsighware
         private static int camBasisFrame = -1;
         private static Vector3 camBasisPos, camBasisFwd, camBasisRight, camBasisUp;
         private static float camBasisTanH, camBasisTanV, camBasisNormH, camBasisNormV;
-        // The camera's REAL projection matrix, the same one the GL world visuals
-        // project with. Labels and lines must never disagree.
-        private static Matrix4x4 camProj = Matrix4x4.identity;
 
         private static void EnsureCameraBasis(Camera cam)
         {
@@ -86,7 +83,6 @@ namespace RepoInsighware
             camBasisFwd = rotation * Vector3.forward;
             camBasisRight = rotation * Vector3.right;
             camBasisUp = rotation * Vector3.up;
-            camProj = cam.projectionMatrix;
 
             float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             float tanH = tanV * cam.aspect;
@@ -107,36 +103,18 @@ namespace RepoInsighware
 
         // Managed equivalent of Camera.WorldToViewportPoint (perspective camera):
         // z <= 0 means behind the camera.
-        //
-        // Built from the camera's ACTUAL projectionMatrix - the very same matrix
-        // the GL world visuals use (VisualRefreshProjection) - instead of being
-        // rebuilt from fieldOfView * aspect. R.E.P.O. renders the world into a
-        // render texture and may hand the camera a custom projection matrix
-        // (its own aspect handling, lens offsets, per-frame jitter); the old
-        // FOV-based rebuild silently assumed a plain centred frustum and drifted
-        // against the real picture whenever that assumption did not hold. For a
-        // standard perspective camera this computes exactly the same numbers as
-        // before, plus it now reproduces a custom matrix exactly, so every label
-        // and every world line agree with each other AND with the rendered image.
         private static Vector3 EspWorldToViewport(Camera cam, Vector3 w)
         {
             EnsureCameraBasis(cam);
 
             Vector3 d = w - camBasisPos;
-            float zv = Vector3.Dot(d, camBasisFwd);
-            if (zv <= 0.0001f)
+            float z = Vector3.Dot(d, camBasisFwd);
+            if (z <= 0.0001f)
                 return new Vector3(0f, 0f, -1f);
 
-            // Unity camera space looks down -Z: the point is (xv, yv, -zv).
-            float xv = Vector3.Dot(d, camBasisRight);
-            float yv = Vector3.Dot(d, camBasisUp);
-            float cx = camProj.m00 * xv + camProj.m01 * yv - camProj.m02 * zv + camProj.m03;
-            float cy = camProj.m10 * xv + camProj.m11 * yv - camProj.m12 * zv + camProj.m13;
-            float cw = camProj.m30 * xv + camProj.m31 * yv - camProj.m32 * zv + camProj.m33;
-            if (cw <= 0.0001f)
-                return new Vector3(0f, 0f, -1f);
-
-            return new Vector3((cx / cw) * 0.5f + 0.5f, (cy / cw) * 0.5f + 0.5f, zv);
+            float x = Vector3.Dot(d, camBasisRight) / (z * camBasisTanH);
+            float y = Vector3.Dot(d, camBasisUp) / (z * camBasisTanV);
+            return new Vector3(x * 0.5f + 0.5f, y * 0.5f + 0.5f, z);
         }
 
         // IMGUI calls OnGUI for Layout, input and Repaint events. The overlays only
@@ -363,17 +341,11 @@ namespace RepoInsighware
             if (invincible && health != null)
                 health.InvincibleSet(1f);
 
-            // Unlimited Range is implemented purely by the grab patches below
-            // (IW_PhysGrabLogicPatch / IW_PhysGrabRayCheckPatch extend grabRange
-            // and IW_PhysicsRaycastPatch extends every Physics.Raycast), so the
-            // reach is already unlimited. This method must NOT touch
-            // OverrideGrabDistance / OverrideMinimumGrabDistance any more:
-            // overriding the HOLD distance to 999999 parked the hold point far
-            // in front of the camera, so every grabbed (or just touched) item
-            // was pushed forward forever, and a minimum hold distance of 0 let
-            // point-blank items clip into the player and get shoved by the
-            // collision solver. With the overrides gone, reach stays unlimited
-            // while holding and dropping items behave exactly like vanilla.
+            if (unlimitedGrabDistance && grabber != null)
+            {
+                grabber.OverrideGrabDistance(999999f);
+                grabber.OverrideMinimumGrabDistance(0f);
+            }
 
             if (highStrength)
             {
@@ -415,8 +387,7 @@ namespace RepoInsighware
             }
 
             ApplyCameraFeatures();
-            // ApplyFlashlightSettings() runs from LateUpdate, after the game's own
-            // FlashlightController.Update has written its intensity for this frame.
+            ApplyFlashlightSettings();
         }
 
         private void RestoreContinuousFeatures()
@@ -1718,20 +1689,6 @@ namespace RepoInsighware
             "PaniniProjection", "Tonemapping", "AmbientOcclusion"
         };
 
-        // Extra effects disabled only with "Don't Blind From Bright": the
-        // blinding white / glare effects some rooms and events apply.
-        private static readonly string[] VisionBrightEffectNames =
-        {
-            "LightLeak", "Anamorphic", "SunBeams", "LensFlare", "Glare", "Flash"
-        };
-
-        // How far the enhanced view reaches. "Remove Darkness Fully" (gear of
-        // Enhanced Vision) pushes this far beyond the default.
-        private float CurrentVisionDistance
-        {
-            get { return visionRemoveDarkness ? 120f : EnhancedVisionDistance; }
-        }
-
         private void ApplyEnhancedVisionPostProcessing()
         {
             // Re-scan on a throttle rather than once: REPO can load extra volume
@@ -1796,42 +1753,16 @@ namespace RepoInsighware
                             }
                         }
 
-                        // "Don't Blind From Bright" (Enhanced Vision gear): also
-                        // switch off the glare / flash effects.
-                        if (visionNoBlindBright)
-                        {
-                            for (int e = 0; e < VisionBrightEffectNames.Length; e++)
-                            {
-                                if (settingName.IndexOf(VisionBrightEffectNames[e], StringComparison.OrdinalIgnoreCase) >= 0)
-                                {
-                                    SetVisionMember(setting, "active", false);
-                                    applied = true;
-                                    break;
-                                }
-                            }
-                        }
-
                         if (settingName.IndexOf("ColorGrading", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             settingName.IndexOf("ColorAdjustments", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             // Brighten and sharpen hard: a strong exposure lift plus
                             // contrast and saturation, and a neutral colour filter so any
                             // tint the game applies washes out to a clean, readable scene.
-                            // Contrast and saturation come from the gear sliders; the
-                            // two gear switches reshape the exposure: "Remove Darkness
-                            // Fully" lifts it far beyond the default, "Don't Blind From
-                            // Bright" caps it so nothing whites out.
-                            float targetExposure = visionRemoveDarkness ? 2.4f
-                                : (visionNoBlindBright ? 1.0f : 1.25f);
-                            float targetExposure2 = visionRemoveDarkness ? 2.0f
-                                : (visionNoBlindBright ? 0.6f : 1.0f);
-                            float targetContrast = Mathf.Clamp(visionContrast, 0f, 50f);
-                            float targetSaturation = Mathf.Clamp(visionSaturation, 0f, 50f);
-
-                            AdjustVisionParameter(setting, "postExposure", targetExposure);
-                            AdjustVisionParameter(setting, "exposure", targetExposure2);
-                            AdjustVisionParameter(setting, "contrast", targetContrast);
-                            AdjustVisionParameter(setting, "saturation", targetSaturation);
+                            AdjustVisionParameter(setting, "postExposure", 1.25f);
+                            AdjustVisionParameter(setting, "exposure", 1.0f);
+                            AdjustVisionParameter(setting, "contrast", 22f);
+                            AdjustVisionParameter(setting, "saturation", 28f);
                             AdjustVisionParameter(setting, "hueShift", 0f);
                             SetVisionColorValue(setting, "colorFilter", new Color(1f, 1f, 1f, 1f));
                             applied = true;
@@ -2252,7 +2183,7 @@ namespace RepoInsighware
                 // How far walls, floor and decor are drawn inside the map.
                 float mapDistance = trackedCameraOriginalFarClip;
                 if (betterVision && !deathCamera)
-                    mapDistance = Mathf.Max(mapDistance, CurrentVisionDistance);
+                    mapDistance = Mathf.Max(mapDistance, EnhancedVisionDistance);
 
                 float requiredFarClip = mapDistance;
                 if (outside)
@@ -2285,9 +2216,9 @@ namespace RepoInsighware
                 if (betterVision && targetFog)
                 {
                     RenderSettings.fogStartDistance = Mathf.Max(
-                        RenderSettings.fogStartDistance, CurrentVisionDistance * EnhancedVisionFogStart);
+                        RenderSettings.fogStartDistance, EnhancedVisionDistance * EnhancedVisionFogStart);
                     RenderSettings.fogEndDistance = Mathf.Max(
-                        RenderSettings.fogEndDistance, CurrentVisionDistance);
+                        RenderSettings.fogEndDistance, EnhancedVisionDistance);
                 }
 
                 if (deathCamera || !(outside || betterVision || anyChams))
@@ -2312,64 +2243,23 @@ namespace RepoInsighware
 
             // FULLBRIGHT - flat, bright ambient light that survives the game's
             // own environment lighting updates. Captured once on first apply
-            // and restored the moment the toggle goes off. The gear adds a
-            // brightness slider and "only in dark zones": in that mode the
-            // game's own ambient light is sampled first (the game rewrites it
-            // every frame, so a value that differs from what we wrote last
-            // frame is a fresh reading of the current zone) and fullbright
-            // engages only while that reading is dark.
+            // and restored the moment the toggle goes off.
             if (fullbright)
             {
-                bool applyNow = true;
-                if (fullbrightOnlyDark)
+                if (!fullbrightCaptured)
                 {
-                    Color currentAmbient = RenderSettings.ambientLight;
-                    bool freshReading = !fullbrightWroteLastFrame ||
-                                        !AmbientColorsClose(currentAmbient, fullbrightWrittenColor);
-                    if (freshReading)
-                        fullbrightZoneDark =
-                            (currentAmbient.r + currentAmbient.g + currentAmbient.b) / 3f < 0.36f;
-                    applyNow = fullbrightZoneDark;
+                    fullbrightOriginalMode = RenderSettings.ambientMode;
+                    fullbrightOriginalLight = RenderSettings.ambientLight;
+                    fullbrightCaptured = true;
                 }
 
-                if (applyNow)
-                {
-                    if (!fullbrightCaptured)
-                    {
-                        fullbrightOriginalMode = RenderSettings.ambientMode;
-                        fullbrightOriginalLight = RenderSettings.ambientLight;
-                        fullbrightCaptured = true;
-                    }
-
-                    float brightness = Mathf.Clamp(fullbrightBrightness, 0.3f, 1.5f);
-                    Color written = new Color(
-                        Mathf.Clamp01(0.82f * brightness),
-                        Mathf.Clamp01(0.85f * brightness),
-                        Mathf.Clamp01(0.90f * brightness));
-                    RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-                    RenderSettings.ambientLight = written;
-                    fullbrightWrittenColor = written;
-                    fullbrightWroteLastFrame = true;
-                }
-                else
-                {
-                    if (fullbrightCaptured)
-                        RestoreFullbright();
-                    fullbrightWroteLastFrame = false;
-                }
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+                RenderSettings.ambientLight = new Color(0.82f, 0.85f, 0.9f);
             }
-            else if (fullbrightCaptured || fullbrightWroteLastFrame)
+            else if (fullbrightCaptured)
             {
                 RestoreFullbright();
-                fullbrightWroteLastFrame = false;
             }
-        }
-
-        private static bool AmbientColorsClose(Color a, Color b)
-        {
-            return Mathf.Abs(a.r - b.r) < 0.004f &&
-                   Mathf.Abs(a.g - b.g) < 0.004f &&
-                   Mathf.Abs(a.b - b.b) < 0.004f;
         }
 
         private void RestoreFullbright()
@@ -2420,97 +2310,90 @@ namespace RepoInsighware
         // FLASHLIGHT
         // ============================================================
 
-        // The game rewrites spotlight.intensity in its own Update every frame and
-        // never touches spotAngle or innerSpotAngle. That asymmetry is the
-        // whole design:
-        //
-        //   INTENSITY - while the switch is on we multiply the value the game
-        //     itself wrote this very frame (its Update ran before LateUpdate,
-        //     so spotlight.intensity IS the game's live value). When the switch
-        //     goes off we write NOTHING: the game's next Update puts its own
-        //     value back by itself. (The old code overwrote the game's value
-        //     with a stale captured one every single frame, which froze the
-        //     flashlight and made "off" change nothing at all.)
-        //
-        //   ANGLE - the game never writes it, so we remember the game's own value
-        //     immediately before our very first write and hand it back exactly
-        //     once when the switch is turned off. Nothing else ever touches it,
-        //     so the remembered value cannot go stale.
-        //
-        // Runs in LateUpdate, after every game Update, so the values written
-        // here are exactly the ones the frame is rendered with. Sliders apply
-        // instantly - what you drag is what the light gets the next frame.
         private void ApplyFlashlightSettings()
         {
-            List<FlashlightController> found = sceneFlashlights.Get();
+            bool any = flashlightIntensityEnabled || flashlightAngleEnabled;
+            flashlightRefreshTimer -= Time.unscaledDeltaTime;
 
-            for (int i = 0; i < found.Count; i++)
+            if (!any)
             {
-                FlashlightController controller = found[i];
-                if (controller == null || !controller.enabled || controller.spotlight == null ||
-                    !controller.gameObject.activeInHierarchy)
+                if (flashlightStates.Count > 0)
+                    RestoreFlashlightStates();
+                return;
+            }
+
+            if (flashlightRefreshTimer <= 0f)
+            {
+                flashlightRefreshTimer = 0.75f;
+                flashlightControllers.Clear();
+                List<FlashlightController> found = sceneFlashlights.Get();
+                for (int i = 0; i < found.Count; i++)
+                {
+                    FlashlightController controller = found[i];
+                    if (controller == null || controller.spotlight == null ||
+                        !controller.gameObject.activeInHierarchy)
+                        continue;
+
+                    flashlightControllers.Add(controller);
+                    if (!flashlightStates.ContainsKey(controller))
+                    {
+                        flashlightStates[controller] = new FlashlightState
+                        {
+                            Intensity = controller.spotlight.intensity,
+                            Angle = controller.spotlight.spotAngle
+                        };
+                    }
+                }
+            }
+
+            for (int i = 0; i < flashlightControllers.Count; i++)
+            {
+                FlashlightController controller = flashlightControllers[i];
+                if (controller == null || controller.spotlight == null)
                     continue;
 
-                // A skipped object does not run its Update, so its intensity
-                // would be our own last write - never multiply that again.
+                FlashlightState state;
+                if (!flashlightStates.TryGetValue(controller, out state))
+                    continue;
 
-                Light spotlight = controller.spotlight;
-
-                // ---- Intensity: multiply the game's own live value ----
                 if (flashlightIntensityEnabled)
                 {
-                    float gameIntensity = spotlight.intensity;
-                    spotlight.intensity = gameIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
+                    float reflectedBaseIntensity = GetFlashlightBaseIntensity(controller);
+                    float baseIntensity = reflectedBaseIntensity > 0.01f
+                        ? reflectedBaseIntensity
+                        : state.Intensity;
+                    controller.spotlight.intensity = baseIntensity * Mathf.Clamp(flashlightIntensityMultiplier, 0.1f, 10f);
                 }
-
-                // ---- Angle: the game never writes it ----
-                FlashlightState state;
-                bool hasState = flashlightStates.TryGetValue(controller, out state);
-
-                if (flashlightAngleEnabled)
+                else
                 {
-                    if (!hasState)
-                    {
-                        state = new FlashlightState();
-                        flashlightStates[controller] = state;
-                        hasState = true;
-                    }
-
-                    if (!state.WroteAngle)
-                    {
-                        // First touch: remember the game's own angle exactly once.
-                        state.RestAngle = spotlight.spotAngle;
-                        state.WroteAngle = true;
-                    }
-
-                    spotlight.spotAngle = Mathf.Clamp(flashlightAngle, 1f, 180f);
+                    controller.spotlight.intensity = state.Intensity;
                 }
-                else if (hasState && state.WroteAngle)
-                {
-                    // Switched off: hand the game's own angle back, exactly once.
-                    spotlight.spotAngle = state.RestAngle;
-                    state.WroteAngle = false;
-                }
+
+                controller.spotlight.spotAngle = flashlightAngleEnabled
+                    ? Mathf.Clamp(flashlightAngle, 10f, 179f)
+                    : state.Angle;
             }
+        }
 
-            // Forget flashlights that no longer exist (level change, respawn).
-            if (flashlightStates.Count > 0 && Time.frameCount % 300 == 0)
+        private static Func<FlashlightController, float> flashlightBaseIntensityGetter;
+        private static bool flashlightBaseIntensityGetterBuilt;
+
+        private static float GetFlashlightBaseIntensity(FlashlightController controller)
+        {
+            if (!flashlightBaseIntensityGetterBuilt)
             {
-                List<FlashlightController> dead = null;
-                foreach (KeyValuePair<FlashlightController, FlashlightState> pair in flashlightStates)
-                {
-                    if (pair.Key == null)
-                    {
-                        if (dead == null)
-                            dead = new List<FlashlightController>();
-                        dead.Add(pair.Key);
-                    }
-                }
-
-                if (dead != null)
-                    for (int i = 0; i < dead.Count; i++)
-                        flashlightStates.Remove(dead[i]);
+                flashlightBaseIntensityGetterBuilt = true;
+                flashlightBaseIntensityGetter = FastAccess.Getter<FlashlightController, float>(
+                    CollectorGetCachedField(typeof(FlashlightController), "baseIntensity"));
             }
+
+            if (flashlightBaseIntensityGetter != null)
+            {
+                try { return flashlightBaseIntensityGetter(controller); }
+                catch { }
+            }
+
+            return GetMemberFloat(controller, typeof(FlashlightController), "baseIntensity");
         }
 
         private void RestoreFlashlightStates()
@@ -2522,15 +2405,12 @@ namespace RepoInsighware
                 if (controller == null || controller.spotlight == null || state == null)
                     continue;
 
-                // Only the values we actually changed are handed back, each of
-                // them exactly once. Intensity is never restored here: the game
-                // rewrites it in its own Update every frame, so simply not
-                // writing it restores it by itself.
-                if (state.WroteAngle)
-                    controller.spotlight.spotAngle = state.RestAngle;
+                controller.spotlight.intensity = state.Intensity;
+                controller.spotlight.spotAngle = state.Angle;
             }
 
             flashlightStates.Clear();
+            flashlightControllers.Clear();
         }
 
         private void CleanupFlashlights()
@@ -2658,170 +2538,18 @@ namespace RepoInsighware
                 if (baseValue <= 0f)
                     continue;
 
-                // Gear settings: "Only Items In Cart" limits the multiplier to
-                // valuables lying in a cart, "Skip Below $" leaves cheap items
-                // at their original price. Filtered items are restored to the
-                // original value, so changing the scope un-does itself cleanly.
-                bool included = true;
-                if (priceMinValue > 0f && baseValue < priceMinValue)
-                    included = false;
-                if (included && priceOnlyCart && !IsValuableInCart(valuable))
-                    included = false;
-
-                float target = included ? baseValue * mult : baseValue;
+                float target = baseValue * mult;
 
                 try
                 {
                     currentField.SetValue(valuable, target);
-                    if (included)
-                        changed++;
+                    changed++;
                 }
                 catch { }
             }
 
             featureStatus = "Price multiplier x" + mult.ToString("0.0") +
-                " applied to " + changed + " valuables." +
-                (priceOnlyCart ? " (cart only)" : "") +
-                (priceMinValue > 0f ? " (skipping below $" + priceMinValue.ToString("0") + ")" : "");
-        }
-
-        // True when the valuable lies inside the footprint of any cart in the
-        // scene (same footprint test the Cart HUD's fallback uses).
-        private bool IsValuableInCart(ValuableObject valuable)
-        {
-            if (valuable == null)
-                return false;
-
-            List<PhysGrabCart> carts = sceneCarts.Get();
-            if (carts == null || carts.Count == 0)
-                return false;
-
-            Vector3 position = valuable.transform.position;
-            for (int i = 0; i < carts.Count; i++)
-            {
-                PhysGrabCart cart = carts[i];
-                if (cart == null)
-                    continue;
-
-                Vector3 center = cart.transform.position;
-                float dx = position.x - center.x;
-                float dz = position.z - center.z;
-                float dy = Mathf.Abs(position.y - center.y);
-                if (dx * dx + dz * dz < 2.9f && dy < 1.8f)
-                    return true;
-            }
-
-            return false;
-        }
-
-        // ============================================================
-        // SPEND ALL TOKENS (gear of Fast Token Spend)
-        //
-        // Every Tax Token is spent through the same reward logic the machine
-        // uses (locked cosmetic of the token's rarity -> unlock -> token
-        // removed), split into three small batches over 1.7 seconds so a big
-        // pile of tokens never freezes the game.
-        // ============================================================
-
-        private const float TokenSpendAllInterval = 1.7f / 3f;
-
-        private void StartSpendAllTokens()
-        {
-            if (tokenSpendAllActive)
-            {
-                featureStatus = "Already spending tokens...";
-                return;
-            }
-
-            MetaManager meta = MetaManager.instance;
-            if (meta == null)
-            {
-                featureStatus = "MetaManager is not ready yet.";
-                return;
-            }
-
-            List<int> tokens = GetCosmeticTokens(meta);
-            if (tokens == null)
-            {
-                featureStatus = "Token list not found in this game version.";
-                return;
-            }
-
-            if (tokens.Count == 0)
-            {
-                featureStatus = "No Tax Tokens to spend.";
-                return;
-            }
-
-            tokenSpendAllActive = true;
-            tokenSpendAllTotal = tokens.Count;
-            tokenSpendAllDone = 0;
-            tokenSpendAllNextAt = Time.unscaledTime;
-            featureStatus = "Spending " + tokens.Count + " tokens in 3 steps...";
-        }
-
-        // Called from Update; a no-op while nothing is being spent.
-        private void TickSpendAllTokens()
-        {
-            if (!tokenSpendAllActive)
-                return;
-
-            if (Time.unscaledTime < tokenSpendAllNextAt)
-                return;
-
-            MetaManager meta = MetaManager.instance;
-            List<int> tokens = meta != null ? GetCosmeticTokens(meta) : null;
-            if (tokens == null)
-            {
-                tokenSpendAllActive = false;
-                featureStatus = "Token spending stopped: MetaManager disappeared.";
-                return;
-            }
-
-            int batch = Mathf.Max(1, Mathf.CeilToInt(tokenSpendAllTotal / 3f));
-
-            try
-            {
-                for (int i = 0; i < batch && tokens.Count > 0; i++)
-                {
-                    int rarity = tokens[tokens.Count - 1];
-                    CosmeticAsset reward = meta.CosmeticLockedGet((SemiFunc.Rarity)rarity);
-                    if (reward != null)
-                        meta.CosmeticUnlock(reward);
-                    meta.CosmeticTokenRemove();
-                    tokenSpendAllDone++;
-                }
-
-                tokenSpendAllNextAt = Time.unscaledTime + TokenSpendAllInterval;
-
-                // Keep the machine's token display in sync when it exists.
-                try
-                {
-                    if (CosmeticTokenUI.instance != null)
-                        CosmeticTokenUI.instance.Setup();
-                }
-                catch { }
-            }
-            catch (Exception ex)
-            {
-                tokenSpendAllActive = false;
-                featureStatus = "Token spending failed: " + (ex.InnerException ?? ex).Message;
-                return;
-            }
-
-            if (tokens.Count == 0 || tokenSpendAllDone >= tokenSpendAllTotal)
-            {
-                tokenSpendAllActive = false;
-                featureStatus = "Spent " + tokenSpendAllDone + " Tax Tokens.";
-            }
-        }
-
-        // cosmeticTokens is internal in the game's assembly - read it through
-        // reflection so this mod assembly stays compilable against any build.
-        private static List<int> GetCosmeticTokens(MetaManager meta)
-        {
-            object raw = InsightwarePatchUtil.GetField(meta, typeof(MetaManager), "cosmeticTokens");
-            return raw as List<int>;
+                " applied to " + changed + " valuables.";
         }
 
         // ============================================================
@@ -6119,6 +5847,15 @@ namespace RepoInsighware
                 int meters;
                 Vector2 labelPos = SnapEsp(id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
 
+                // With a box the label rides just above it; otherwise it stays over the head.
+                if (hasBox)
+                    labelPos = new Vector2(Mathf.Floor(boxRect.center.x), boxRect.yMin - 2f);
+
+                string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
+
+                if (string.IsNullOrEmpty(label) && !hasBox)
+                    continue;
+
                 Color labelColor = isDead
                     ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
                     : new Color(0.72f, 0.84f, 0.90f, 0.94f);
@@ -6130,40 +5867,12 @@ namespace RepoInsighware
                         boxRect,
                         ApplyEspDistanceFade(isDead ? playerBoxDead : playerBoxAlive, distance),
                         ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
-
-                    // Box on: NAME rides ABOVE the box, DISTANCE sits BELOW it -
-                    // the same two-group layout as the monster ESP.
-                    float boxCenterX = Mathf.Floor(boxRect.center.x);
-
-                    if (espPlayerShowName)
-                    {
-                        string nameOnly = GetPlayerEspName(player);
-                        if (!string.IsNullOrEmpty(nameOnly))
-                        {
-                            ESPStyle.DrawStyled(
-                                new Vector2(boxCenterX, boxRect.yMin - 2f),
-                                BuildEspLabelText(nameOnly, 0, false),
-                                labelColor);
-                        }
-                    }
-
-                    if (espPlayerShowDistance)
-                    {
-                        string distanceOnly = BuildEspLabelText(null, meters, true);
-                        float distanceAnchorY = boxRect.yMax + 2f + ESPStyle.TopExtent(distanceOnly);
-                        ESPStyle.DrawStyled(
-                            new Vector2(boxCenterX, distanceAnchorY),
-                            distanceOnly,
-                            labelColor);
-                    }
                 }
-                else
-                {
-                    // Box off: one combined label over the head, as before.
-                    string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
-                    if (!string.IsNullOrEmpty(label))
-                        ESPStyle.DrawStyled(labelPos, label, labelColor);
-                }
+
+                if (string.IsNullOrEmpty(label))
+                    continue;
+
+                ESPStyle.DrawStyled(labelPos, label, labelColor);
             }
 
             GUI.color = previousColor;
@@ -6356,13 +6065,7 @@ namespace RepoInsighware
         // the eyes; goes through the ESP mask like every other overlay element.
         private static void DrawEspSnapline(Vector2 target, Color color)
         {
-            DrawEspSnapline(new Vector2(Screen.width * 0.5f, Screen.height + 2f), target, color);
-        }
-
-        // Same gradient line between two arbitrary points; the ESP tab preview
-        // starts it at the bottom of its stage instead of the screen edge.
-        private static void DrawEspSnapline(Vector2 origin, Vector2 target, Color color)
-        {
+            Vector2 origin = new Vector2(Screen.width * 0.5f, Screen.height + 2f);
             const int segments = 14;
 
             Rect bbox = Rect.MinMaxRect(
@@ -6755,24 +6458,9 @@ namespace RepoInsighware
                     if (!loggedMonsterEspError)
                     {
                         loggedMonsterEspError = true;
-                        UnityEngine.Debug.LogWarning("[RepoInsight] Monster ESP draw failed: " + ex);
+                        Debug.LogWarning("[RepoInsight] Monster ESP draw failed: " + ex);
                     }
                 }
-            }
-
-            // All queued 3D monster rings go out in one GL pass.
-            try
-            {
-                FlushEspRingRequests(cam);
-            }
-            catch (Exception ex)
-            {
-                if (!loggedMonsterEspError)
-                {
-                    loggedMonsterEspError = true;
-                    UnityEngine.Debug.LogWarning("[RepoInsight] Monster ESP ring pass failed: " + ex);
-                }
-                espRingRequests.Clear();
             }
 
             GUI.color = previousColor;
@@ -6902,6 +6590,96 @@ namespace RepoInsighware
             return true;
         }
 
+        // Bloody 3D "tube" ring texture generated once and stretched into an
+        // ellipse at draw time. Directional lighting from the top-left,
+        // a white-hot specular streak along the lit side, deep blood red in
+        // the shadowed part and a soft red glow around it - so the ring
+        // reads as a volumetric object lying on the ground. No GL, no
+        // per-frame mesh.
+        private static Texture2D monsterGroundRingTexture;
+
+        private static Texture2D GetMonsterGroundRingTexture()
+        {
+            if (monsterGroundRingTexture != null)
+                return monsterGroundRingTexture;
+
+            const int size = 128;
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            float center = (size - 1) * 0.5f;
+
+            const float ringRadius = 0.84f; // stroke centreline
+            const float ringWidth = 0.13f;  // stroke half-width
+            Color bloodRed = new Color(0.80f, 0.05f, 0.05f);
+            Color bloodDark = new Color(0.30f, 0.01f, 0.02f);
+            Color hot = new Color(1f, 0.93f, 0.90f);
+            Vector2 light = new Vector2(-0.45f, -0.85f).normalized; // top-left
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - center) / center;
+                    float dy = (y - center) / center;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+
+                    Color color;
+                    float u = (d - ringRadius) / ringWidth; // -1..1 across the tube
+                    if (Mathf.Abs(u) < 1f)
+                    {
+                        float h = Mathf.Sqrt(1f - u * u);           // tube height profile
+                        float invD = d > 0.0001f ? 1f / d : 0f;
+                        float ndl = (dx * invD) * light.x + (dy * invD) * light.y;
+
+                        // Lit side rolls from dark blood red into hot red.
+                        float diffuse = Mathf.Clamp01(h * (0.45f + 0.55f * ndl));
+                        Color tube = Color.Lerp(bloodDark, bloodRed, Mathf.Clamp01(diffuse * 1.7f));
+
+                        // White-hot specular streak on the lit shoulder.
+                        float spec = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.30f, 0.95f, h)) *
+                            Mathf.Clamp01(ndl * 0.5f + 0.5f);
+                        color = Color.Lerp(tube, hot, Mathf.Clamp01(spec));
+
+                        // Soft anti-aliased edges instead of a hard cut.
+                        color.a = Mathf.Clamp01((1f - Mathf.Abs(u)) * 3.5f);
+                    }
+                    else
+                    {
+                        // Blood-red glow spilling outwards (weaker inwards).
+                        float beyond = d > ringRadius
+                            ? d - ringRadius
+                            : (ringRadius - d) * 0.55f;
+                        color = new Color(bloodRed.r, bloodRed.g, bloodRed.b,
+                            Mathf.Exp(-beyond * 13f) * 0.40f);
+                    }
+
+                    texture.SetPixel(x, y, color);
+                }
+            }
+
+            texture.Apply(false);
+            texture.filterMode = FilterMode.Bilinear;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            monsterGroundRingTexture = texture;
+            return texture;
+        }
+
+        private void DrawMonsterEspRing(Rect rect, Color color)
+        {
+            if (color.a <= 0.004f || rect.width < 6f || rect.height < 3f)
+                return;
+
+            Color previous = GUI.color;
+            GUI.color = color;
+            Texture2D texture = GetMonsterGroundRingTexture();
+            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
+            {
+                EspMask.Enter(i);
+                GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true);
+                EspMask.Leave();
+            }
+            GUI.color = previous;
+        }
+
         private void DrawMonsterEspBar(Rect rect, Color color)
         {
             if (color.a <= 0.004f || rect.width < 1f || rect.height < 1f)
@@ -6973,34 +6751,40 @@ namespace RepoInsighware
                     : 0f;
             }
 
-            // Ring at the feet: a REAL 3D circle lying on the ground plane in the
-            // "halo" design (EspHaloRings.cs): a bright thin core with a soft
-            // glow falloff, cold red, no shimmering. Drawn through the
-            // WorldVisuals pipeline (queued, one GL pass per frame).
-            Vector3 feetWorld = smoothed + fit.FeetRel;
-            if (espMonsterRing && halfW >= 3f)
+            // Ring at the feet: slightly wider than the model, shimmering
+            // blood-red/white, and darkening as the on-screen size grows.
+            Vector3 feetVp = EspWorldToViewport(cam, smoothed + fit.FeetRel);
+            if (espMonsterRing && feetVp.z > 0.05f && halfW >= 3f)
             {
-                // VisualDepth читает проекцию visualVP — без этого обновления
-                // она нулевая и ринг никогда не рисовался.
-                EnsureEspRingProjection(cam);
+                Vector2 feetScreen = EspViewportToScreen(feetVp);
 
-                if (VisualDepth(feetWorld) > 0.05f)
-                {
-                    float worldRadius = Mathf.Clamp(
-                        Mathf.Max(fit.Size.x, fit.Size.z) * 0.5f * 1.15f + 0.05f,
-                        0.25f, 4.5f);
+                float rx = halfW * 1.1f;          // a touch wider than the model
+                float ry = rx * 0.34f;            // foreshortened ground ellipse
+                float drawRx = rx / 0.84f;        // stroke sits at 0.84 of the texture radius
+                float drawRy = ry / 0.84f;
 
-                    // Крупный монстр заполняет экран — приглушаем, чтобы не резало глаз.
-                    float big = Mathf.Clamp01((halfW * 2f - 150f) / 380f);
-                    float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
+                float screenW = halfW * 2f;
+                float big = Mathf.Clamp01((screenW - 150f) / 380f);
+                float shimmer = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.4f);
 
-                    Esp3DRingRequest ring;
-                    ring.Center = feetWorld + Vector3.up * 0.02f;
-                    ring.Radius = worldRadius;
-                    ring.Color = EspMonsterRingColor;
-                    ring.Alpha = Mathf.Lerp(0.85f, 0.35f, big) * distAlpha;
-                    espRingRequests.Add(ring);
-                }
+                // Soft blood pool glowing on the ground under the ring.
+                float haloScale = 1.5f;
+                float haloRx = drawRx * haloScale;
+                float haloRy = drawRy * haloScale;
+                Color haloColor = new Color(0.85f, 0.05f, 0.05f,
+                    Mathf.Lerp(0.22f, 0.07f, big) * (0.7f + 0.3f * shimmer));
+                DrawMonsterEspRing(
+                    new Rect(feetScreen.x - haloRx, feetScreen.y - haloRy, haloRx * 2f, haloRy * 2f),
+                    ApplyEspDistanceFade(haloColor, distance));
+
+                // The 3D tube itself: baked lighting + breathing shimmer.
+                Color ringColor = Color.Lerp(new Color(1f, 0.62f, 0.58f), Color.white, shimmer);
+                ringColor = Color.Lerp(ringColor, ringColor * 0.45f, big); // темнеет для больших
+                ringColor.a = Mathf.Lerp(0.88f, 0.30f, big) * (0.78f + 0.22f * shimmer);
+
+                DrawMonsterEspRing(
+                    new Rect(feetScreen.x - drawRx, feetScreen.y - drawRy, drawRx * 2f, drawRy * 2f),
+                    ApplyEspDistanceFade(ringColor, distance));
             }
 
             // Health: slim bar on the right side of the silhouette.
@@ -7367,7 +7151,7 @@ namespace RepoInsighware
                 // or neither category can be shown.
                 if (valuable != null)
                 {
-                    if (!espItemShowValuables)
+                    if (!espItemShowValuables && !valuableRingEnabled)
                         continue;
                 }
                 else
@@ -7381,7 +7165,10 @@ namespace RepoInsighware
 
                 Vector3 basePosition = root.transform.position;
                 float distance = Vector3.Distance(playerPosition, basePosition);
-                if (distance > espItemMaxDistance)
+                float maxTargetDistance = Mathf.Max(
+                    espItemMaxDistance,
+                    valuableRingEnabled ? valuableRingMaxDistance : 0f);
+                if (distance > maxTargetDistance)
                     continue;
 
                 Rigidbody body = rootCache.Body;
@@ -7482,186 +7269,6 @@ namespace RepoInsighware
             }
 
             GUI.color = previous;
-        }
-
-        // ---- Item 3D rings ------------------------------------------------
-        // One true-3D blood-red/white ring lying on the ground under every
-        // item of the items list, drawn through the WorldVisuals GL pipeline:
-        // perspective-correct, near-plane clipped, cut around open menu
-        // windows. Runs standalone of the item labels.
-        private void DrawItemEspRingOverlay()
-        {
-            if (!EspShouldDraw())
-                return;
-
-            Camera cam = GetEspCamera();
-            if (cam == null || !cam.isActiveAndEnabled || cam.orthographic)
-                return;
-
-            try
-            {
-                PlayerAvatar avatar = PlayerAvatar.instance;
-                Vector3 playerPosition = avatar != null
-                    ? avatar.transform.position
-                    : cam.transform.position;
-
-                espRingRequests.Clear();
-
-                // До любого VisualDepth — иначе проекция нулевая и ринги
-                // не создаются (см. EspHaloRings.cs).
-                EnsureEspRingProjection(cam);
-
-                // Кольца живут в тех же кучах, что и лейблы: слитая куча
-                // (тележка, лежбище лута) получает ОДНО кольцо вокруг всего
-                // скопления, иначе десятки колец сливаются в кашу.
-                for (int c = 0; c < itemEspClusters.Count && espRingRequests.Count < 48; c++)
-                {
-                    ItemEspCluster cluster = itemEspClusters[c];
-
-                    if (cluster.Merged)
-                    {
-                        Vector3 pileCenter;
-                        float pileRadius;
-                        float pileDistance;
-                        if (!TryGetClusterRing(playerPosition, cluster,
-                                out pileCenter, out pileRadius, out pileDistance))
-                            continue;
-
-                        if (VisualDepth(pileCenter) < 0.05f)
-                            continue;
-
-                        float pileAlpha = ApplyEspDistanceFade(Color.white, pileDistance).a;
-
-                        Esp3DRingRequest pile;
-                        pile.Center = pileCenter + Vector3.up * 0.02f;
-                        pile.Radius = pileRadius;
-                        pile.Color = EspItemRingColor;
-                        pile.Alpha = 0.75f * pileAlpha;
-                        espRingRequests.Add(pile);
-                        continue;
-                    }
-
-                    // Одиночки и малые группы — по кольцу на предмет.
-                    List<ItemEspTarget> members = cluster.Members;
-                    for (int m = 0; m < members.Count && espRingRequests.Count < 48; m++)
-                        AddItemRingRequest(members[m], playerPosition);
-                }
-
-                // Предметы вне куч (например, ценности, скрытые из лейблов) —
-                // по-прежнему по кольцу на предмет.
-                for (int i = 0; i < itemEspTargets.Count && espRingRequests.Count < 48; i++)
-                {
-                    ItemEspTarget target = itemEspTargets[i];
-                    if (target == null || target.Cluster != null)
-                        continue;
-                    AddItemRingRequest(target, playerPosition);
-                }
-
-                FlushEspRingRequests(cam);
-            }
-            catch (Exception ex)
-            {
-                // Never take the rest of the ESP pass down with us.
-                if (!loggedMonsterEspError)
-                {
-                    loggedMonsterEspError = true;
-                    UnityEngine.Debug.LogWarning("[RepoInsight] Item ESP ring pass failed: " + ex);
-                }
-                espRingRequests.Clear();
-            }
-        }
-
-        // Одно кольцо под предметом — общий код одиночек и предметов вне куч.
-        private void AddItemRingRequest(ItemEspTarget target, Vector3 playerPosition)
-        {
-            if (target == null || target.Root == null || !target.Root.activeInHierarchy)
-                return;
-
-            Vector3 anchorPosition = target.Anchor != null
-                ? target.Anchor.position
-                : target.Root.transform.position;
-            float distance = Vector3.Distance(playerPosition, anchorPosition);
-            if (distance > espItemMaxDistance)
-                return;
-
-            // Ground-hugging placement measured from the item's own
-            // renderers and eased by the label cache.
-            ItemLabelCache cache = GetItemLabelCache(target);
-            Vector3 liveCenter = GetItemLiveCenter(target, cache);
-            Vector3 ringCenter = liveCenter + cache.RingOffset;
-            float radius = Mathf.Clamp(cache.RingRadius * 1.1f, 0.22f, 2.2f);
-
-            if (VisualDepth(ringCenter) < 0.05f)
-                return;
-
-            float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
-
-            // Холодный жёлтый нимб под предметом (EspHaloRings.cs):
-            // яркое ядро + мягкое гало, статично.
-            Esp3DRingRequest ring;
-            ring.Center = ringCenter + Vector3.up * 0.02f;
-            ring.Radius = radius;
-            ring.Color = EspItemRingColor;
-            ring.Alpha = 0.75f * distAlpha;
-            espRingRequests.Add(ring);
-        }
-
-        // Кольцо слитой кучи. Центр — среднее «земляных» точек участников
-        // (уже сглаженных кэшем предметов), радиус покрывает самый дальний
-        // предмет плюс его собственный радиус с небольшим запасом. Второй
-        // проход дешёвый: центр и офсеты кэшируются на кадр.
-        private bool TryGetClusterRing(
-            Vector3 playerPosition, ItemEspCluster cluster,
-            out Vector3 center, out float radius, out float distance)
-        {
-            center = default(Vector3);
-            radius = 0f;
-            distance = 0f;
-
-            List<ItemEspTarget> members = cluster.Members;
-            Vector3 sum = Vector3.zero;
-            float maxMemberRadius = 0f;
-            int count = 0;
-
-            for (int m = 0; m < members.Count; m++)
-            {
-                ItemEspTarget member = members[m];
-                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
-                    continue;
-
-                ItemLabelCache cache = GetItemLabelCache(member);
-                sum += GetItemLiveCenter(member, cache) + cache.RingOffset;
-                if (cache.RingRadius > maxMemberRadius)
-                    maxMemberRadius = cache.RingRadius;
-                count++;
-            }
-
-            if (count == 0)
-                return false;
-
-            center = sum / count;
-
-            float spreadSqr = 0f;
-            for (int m = 0; m < members.Count; m++)
-            {
-                ItemEspTarget member = members[m];
-                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
-                    continue;
-
-                ItemLabelCache cache = GetItemLabelCache(member);
-                Vector3 offset = GetItemLiveCenter(member, cache) + cache.RingOffset - center;
-                offset.y = 0f;
-                if (offset.sqrMagnitude > spreadSqr)
-                    spreadSqr = offset.sqrMagnitude;
-            }
-
-            // Дальний предмет + его собственное кольцо + запас, но не «шляпа»
-            // на всю комнату: тележка целиком — да, зал — нет.
-            radius = Mathf.Sqrt(spreadSqr) + maxMemberRadius * 1.1f + 0.12f;
-            radius = Mathf.Clamp(radius, 0.35f, 4.5f);
-
-            distance = Vector3.Distance(playerPosition, center);
-            return distance <= espItemMaxDistance;
         }
 
         private bool TryPlaceItemLabel(
@@ -9287,60 +8894,6 @@ namespace RepoInsighware
             return value is bool b && b;
         }
 
-        // Field OR property, walked up the hierarchy; null when missing. For
-        // game members that may be implemented either way (e.g. the player's
-        // "tumble" object).
-        internal static object GetMemberValue(object instance, Type type, string memberName)
-        {
-            if (instance == null)
-                return null;
-
-            MemberInfo member = InsightwareReflectionCache.MemberDeclaredWalk(type, memberName);
-            if (member == null)
-                return null;
-
-            try
-            {
-                FieldInfo field = member as FieldInfo;
-                if (field != null)
-                    return field.GetValue(instance);
-
-                return ((PropertyInfo)member).GetValue(instance, null);
-            }
-            catch { return null; }
-        }
-
-        internal static bool GetBoolMember(object instance, Type type, string memberName)
-        {
-            object value = GetMemberValue(instance, type, memberName);
-            return value is bool b && b;
-        }
-
-        internal static void SetMemberValue(object instance, Type type, string memberName, object value)
-        {
-            if (instance == null)
-                return;
-
-            MemberInfo member = InsightwareReflectionCache.MemberDeclaredWalk(type, memberName);
-            if (member == null)
-                return;
-
-            try
-            {
-                FieldInfo field = member as FieldInfo;
-                if (field != null)
-                {
-                    field.SetValue(instance, value);
-                    return;
-                }
-
-                PropertyInfo property = member as PropertyInfo;
-                if (property != null && property.CanWrite)
-                    property.SetValue(instance, value, null);
-            }
-            catch { }
-        }
-
         internal static int GetIntField(object instance, Type type, string fieldName)
         {
             object value = GetField(instance, type, fieldName);
@@ -9454,18 +9007,7 @@ namespace RepoInsighware
         static bool Prefix(PlayerAvatar __instance)
         {
             MainController controller = InsightwarePatchUtil.Controller;
-            if (controller == null)
-                return true;
-
-            bool local = controller.IsLocalPlayer(__instance);
-            bool deathAllowed = !controller.InvincibleEnabled || !local;
-
-            // Session Plaque "Deaths": count the local player's real deaths
-            // (a death prevented by Immortality is not a death).
-            if (local && deathAllowed)
-                controller.NotifyLocalPlayerDeath();
-
-            return deathAllowed;
+            return controller == null || !controller.InvincibleEnabled || !controller.IsLocalPlayer(__instance);
         }
     }
 
@@ -10438,55 +9980,16 @@ namespace RepoInsighware
         }
     }
 
-    // "Works While Crawling" - keeps the local player's flashlight on through
-    // crouching, crawling, sliding and falling. Built directly against the
-    // game's FlashlightController source (0.5.4):
-    //
-    //   * Update computes: active = !(isDisabled || isCrouching || isTumbling)
-    //     from the PlayerAvatar state flags, and the state machine
-    //     (Hidden -> Intro -> LightOn -> Idle -> LightOff -> Outro) switches the
-    //     spotlight off whenever active is false. isSliding additionally
-    //     fast-forwards the off animation.
-    //   * So during the local flashlight's Update exactly those flags are
-    //     cleared and restored right after: the game itself computes
-    //     active = true and its own state machine keeps the light on - or
-    //     brings it back through the normal Intro/LightOn path when it was
-    //     already off (e.g. the player crouched before enabling the toggle, or
-    //     a fall set isTumbling). No forcing of spotlight.enabled - that would
-    //     fight the state machine, whose LightOff() writes enabled = false
-    //     every frame (the reason earlier patch versions flickered).
-    //   * The avatar comes from the flashlight's own public PlayerAvatar field.
-    //     The transform hierarchy cannot be used: Start() reparents the
-    //     flashlight to FollowTransformLocal, so GetComponentsInParent found no
-    //     owner and the old patch silently did nothing.
-    //   * Covered: the local real flashlight AND its mirror-reflection copy
-    //     (both belong to the local avatar, isLocal == true). Untouched on
-    //     purpose: isDisabled (death/spectate - the light must go out) and
-    //     hideFlashlight / lobby / shop / menu gating in Update - all of that
-    //     keeps vanilla behaviour. Manually hiding the flashlight therefore
-    //     still works.
     [HarmonyPatch]
     internal static class IW_FlashlightCrawlPatch
     {
         private struct State
         {
             public bool Active;
-            public PlayerAvatar Avatar;
             public bool OriginalCrouch;
-            public bool OriginalCrawl;
-            public bool OriginalTumble;
-            public bool OriginalSlide;
         }
 
-        static MethodBase TargetMethod() =>
-            InsightwarePatchUtil.FindMethod(typeof(FlashlightController), "Update", 0);
-
-        static bool Prepare()
-        {
-            // Skipped (never crashes the other patches) if a game update
-            // renames the method.
-            return TargetMethod() != null;
-        }
+        static MethodBase TargetMethod() => InsightwarePatchUtil.FindMethod(typeof(FlashlightController), "Update", 0);
 
         static void Prefix(FlashlightController __instance, out State __state)
         {
@@ -10495,55 +9998,25 @@ namespace RepoInsighware
             if (controller == null || !controller.FlashlightCrawlEnabled || __instance == null)
                 return;
 
-            // Gear settings: which states keep the light on (all four by
-            // default).
-            bool keepCrouch = controller.FlashlightKeepCrouchEnabled;
-            bool keepCrawl = controller.FlashlightKeepCrawlEnabled;
-            bool keepFall = controller.FlashlightKeepFallEnabled;
-            bool keepSlide = controller.FlashlightKeepSlideEnabled;
-            if (!(keepCrouch || keepCrawl || keepFall || keepSlide))
-                return;   // the gear switched every state protection off
-
-            // The flashlight's own avatar reference (public field). Falls back
-            // to the avatar's own isLocal flag, so both the real flashlight and
-            // its mirror copy are covered while other players' flashlights are
-            // never touched.
-            PlayerAvatar avatar = __instance.PlayerAvatar;
-            if (avatar == null)
-                return;
-            if (!controller.IsLocalPlayer(avatar) &&
-                !InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isLocal"))
+            PlayerAvatar[] avatars = __instance.GetComponentsInParent<PlayerAvatar>(true);
+            PlayerAvatar owner = avatars != null && avatars.Length > 0 ? avatars[0] : null;
+            if (owner == null || !controller.IsLocalPlayer(owner))
                 return;
 
             __state.Active = true;
-            __state.Avatar = avatar;
-
-            // Member access goes through reflection that accepts fields AND
-            // properties, whatever visibility the game assembly gave them.
-            __state.OriginalCrouch = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isCrouching");
-            __state.OriginalCrawl = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isCrawling");
-            __state.OriginalTumble = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isTumbling");
-            __state.OriginalSlide = InsightwarePatchUtil.GetBoolMember(avatar, typeof(PlayerAvatar), "isSliding");
-
-            if (keepCrouch)
-                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrouching", false);
-            if (keepCrawl)
-                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isCrawling", false);
-            if (keepFall)
-                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isTumbling", false);
-            if (keepSlide)
-                InsightwarePatchUtil.SetMemberValue(avatar, typeof(PlayerAvatar), "isSliding", false);
+            __state.OriginalCrouch = InsightwarePatchUtil.GetBoolField(owner, typeof(PlayerAvatar), "isCrouching");
+            InsightwarePatchUtil.SetField(owner, typeof(PlayerAvatar), "isCrouching", false);
         }
 
         static void Postfix(FlashlightController __instance, State __state)
         {
-            if (!__state.Active || __state.Avatar == null)
+            if (!__state.Active || __instance == null)
                 return;
 
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isCrawling", __state.OriginalCrawl);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isTumbling", __state.OriginalTumble);
-            InsightwarePatchUtil.SetMemberValue(__state.Avatar, typeof(PlayerAvatar), "isSliding", __state.OriginalSlide);
+            PlayerAvatar[] avatars = __instance.GetComponentsInParent<PlayerAvatar>(true);
+            PlayerAvatar owner = avatars != null && avatars.Length > 0 ? avatars[0] : null;
+            if (owner != null)
+                InsightwarePatchUtil.SetField(owner, typeof(PlayerAvatar), "isCrouching", __state.OriginalCrouch);
         }
     }
 
