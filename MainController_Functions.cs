@@ -6060,7 +6060,6 @@ namespace RepoInsighware
                 return;
 
             Camera cam = GetEspCamera();
-
             if (cam == null || !cam.isActiveAndEnabled)
                 return;
 
@@ -6074,6 +6073,7 @@ namespace RepoInsighware
             bool drawBox = espPlayerShowBox;
             Color previousColor = GUI.color;
             SyncEspFontSize(EspLabelFontSize);
+            Rect screenClip = new Rect(0f, 0f, Screen.width, Screen.height);
 
             for (int i = 0; i < playerEntries.Count; i++)
             {
@@ -6090,24 +6090,25 @@ namespace RepoInsighware
                 Vector3 position = FollowEsp(id, body.position);
                 PlayerEspShape shape = GetPlayerEspShape(player, body, position);
 
-                // The box is optional and independent from the two label lines.
+                // Measure the silhouette even with the box hidden: the design
+                // points are positioned around the object, not around a label.
                 Rect boxRect = default(Rect);
-                bool hasBox = drawBox && TryGetPlayerEspBoxRect(cam, player, shape, position, out boxRect);
+                bool hasBounds = (drawBox || drawLabel) &&
+                                 TryGetPlayerEspBoxRect(cam, player, shape, position, out boxRect);
+                bool hasBox = drawBox && hasBounds;
 
                 Vector3 world = position + Vector3.up * shape.Top;
                 Vector3 viewport = EspWorldToViewport(cam, world);
+                float distance = Vector3.Distance(playerPosition, position);
 
-                // Snapline: gentle line from the bottom of the screen, drawn even
-                // for targets outside the viewport so off-screen players stay aware.
+                // Every snapline starts at the bottom centre of the screen.
                 if (espPlayerSnaplines && viewport.z > 0f)
                 {
-                    float snapDistance = Vector3.Distance(playerPosition, position);
-                    Color snapColor = isDead
-                        ? new Color(0.62f, 0.66f, 0.72f, 1f)
-                        : new Color(0.58f, 0.76f, 0.88f, 1f);
+                    Color snapColor = GetEspDesignColor(EspTargetPlayers);
+                    snapColor.a = 1f;
                     DrawEspSnapline(
                         EspViewportToScreen(viewport),
-                        ApplyEspDistanceFade(snapColor, snapDistance));
+                        ApplyEspDistanceFade(snapColor, distance));
                 }
 
                 if (!hasBox &&
@@ -6115,63 +6116,29 @@ namespace RepoInsighware
                      viewport.y < 0f || viewport.y > 1f))
                     continue;
 
-                float distance = Vector3.Distance(playerPosition, position);
-                int meters;
-                Vector2 labelPos = SnapEsp(id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
-
-                Color labelColor = isDead
-                    ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
-                    : new Color(0.72f, 0.84f, 0.90f, 0.94f);
-                labelColor = ApplyEspDistanceFade(labelColor, distance);
-
                 if (hasBox)
                 {
                     DrawEspScreenBox(
                         boxRect,
                         ApplyEspDistanceFade(isDead ? playerBoxDead : playerBoxAlive, distance),
                         ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
-
-                    // Box on: NAME rides ABOVE the box, DISTANCE sits BELOW it -
-                    // the same two-group layout as the monster ESP.
-                    float boxCenterX = Mathf.Floor(boxRect.center.x);
-
-                    if (espPlayerShowName)
-                    {
-                        string nameOnly = GetPlayerEspName(player);
-                        if (!string.IsNullOrEmpty(nameOnly))
-                        {
-                            string chipText = BuildEspLabelText(nameOnly, 0, false);
-                            Vector2 chipSize = ESPStyle.GetChipSize(chipText);
-                            float chipCenterY = boxRect.yMin - 2f -
-                                ESPStyle.TopExtent(chipText) + 1f + chipSize.y * 0.5f;
-                            ESPStyle.DrawChip(
-                                new Vector2(boxCenterX, chipCenterY),
-                                chipText,
-                                labelColor);
-                        }
-                    }
-
-                    if (espPlayerShowDistance)
-                    {
-                        string distanceOnly = BuildEspLabelText(null, meters, true);
-                        Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
-                        float distanceExtent = ESPStyle.TopExtent(distanceOnly);
-                        float distanceAnchorY = boxRect.yMax + 2f + distanceExtent;
-                        float chipCenterY = distanceAnchorY -
-                            distanceExtent + 1f + chipSize.y * 0.5f;
-                        ESPStyle.DrawChip(
-                            new Vector2(boxCenterX, chipCenterY),
-                            distanceOnly,
-                            labelColor);
-                    }
                 }
-                else
-                {
-                    // Box off: one combined label over the head, as before.
-                    string label = drawLabel ? GetPlayerEspLabel(player, meters) : null;
-                    if (!string.IsNullOrEmpty(label))
-                        ESPStyle.DrawStyled(labelPos, label, labelColor);
-                }
+
+                if (!drawLabel)
+                    continue;
+
+                int meters;
+                Vector2 labelPos = SnapEsp(
+                    id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
+                Color labelColor = GetEspDesignColor(EspTargetPlayers);
+                labelColor.a = isDead ? 0.88f : 0.94f;
+                labelColor = ApplyEspDistanceFade(labelColor, distance);
+
+                string name = espPlayerShowName ? GetPlayerEspName(player) : null;
+                DrawEspDesignLabels(
+                    EspTargetPlayers, id, hasBounds ? boxRect : default(Rect), labelPos,
+                    name, meters, espPlayerShowName, espPlayerShowDistance,
+                    labelColor, distance, screenClip, false);
             }
 
             GUI.color = previousColor;
@@ -6680,8 +6647,10 @@ namespace RepoInsighware
                 ? avatar.transform.position
                 : cam.transform.position;
 
+            bool drawLabel = espShowName || espShowDistance;
             Color previousColor = GUI.color;
             SyncEspFontSize(EspLabelFontSize);
+            Rect screenClip = new Rect(0f, 0f, Screen.width, Screen.height);
 
             for (int i = 0; i < director.enemiesSpawned.Count; i++)
             {
@@ -6708,81 +6677,49 @@ namespace RepoInsighware
                     if (viewport.z <= 0f)
                         continue;
 
-                    // Snapline: same gentle gradient line, monsters only (players
-                    // have their own).
                     if (espMonsterSnaplines)
                     {
+                        Color snapColor = GetEspDesignColor(EspTargetMonsters);
+                        snapColor.a = 1f;
                         DrawEspSnapline(
                             EspViewportToScreen(viewport),
-                            ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 1f), distance));
+                            ApplyEspDistanceFade(snapColor, distance));
                     }
 
-                    // Box / ground ring / health share one smoothed anchor so the
-                    // stack moves as a unit instead of sliding apart.
                     Rect monsterBounds = default(Rect);
                     bool hasMonsterBounds = false;
-                    if (espMonsterBox || espMonsterRing || espMonsterHealth)
+                    // Bounds are needed by the design points even when Box,
+                    // Ring and Health are all switched off.
+                    if (espMonsterBox || espMonsterRing || espMonsterHealth || drawLabel)
+                    {
                         hasMonsterBounds = DrawMonsterEspExtras(
                             cam, parent, enemy, smoothed, distance, out monsterBounds);
+                    }
+
+                    if (!drawLabel)
+                        continue;
 
                     string name = !string.IsNullOrEmpty(parent.enemyName)
                         ? CleanMonsterName(parent.enemyName)
                         : CleanMonsterName(enemy.gameObject.name);
 
-                    if (!espShowName && !espShowDistance)
-                        continue;
-
                     int meters;
-                    Vector2 screenPos = SnapEsp(id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+                    Vector2 screenPos = SnapEsp(
+                        id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+                    Color labelColor = GetEspDesignColor(EspTargetMonsters);
+                    labelColor.a = 0.92f;
+                    labelColor = ApplyEspDistanceFade(labelColor, distance);
 
-                    // Muted rose rather than a saturated red: readable at a
-                    // glance without burning the eyes during long sessions.
-                    Color labelColor = ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance);
-
-                    if (espMonsterBox && hasMonsterBounds)
-                    {
-                        // Box on: NAME rides ABOVE the box, DISTANCE sits
-                        // BELOW it - two small groups instead of one stack.
-                        float boxCenterX = Mathf.Floor(monsterBounds.center.x);
-
-                        if (espShowName && !string.IsNullOrEmpty(name))
-                        {
-                            string nameOnly = BuildEspLabelText(name, 0, false);
-                            Vector2 chipSize = ESPStyle.GetChipSize(nameOnly);
-                            float chipCenterY = monsterBounds.yMin - 2f -
-                                ESPStyle.TopExtent(nameOnly) + 1f + chipSize.y * 0.5f;
-                            ESPStyle.DrawChip(
-                                new Vector2(boxCenterX, chipCenterY),
-                                nameOnly,
-                                labelColor);
-                        }
-
-                        if (espShowDistance)
-                        {
-                            string distanceOnly = BuildEspLabelText(null, meters, true);
-                            Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
-                            float distanceExtent = ESPStyle.TopExtent(distanceOnly);
-                            float distanceAnchorY = monsterBounds.yMax + 2f + distanceExtent;
-                            float chipCenterY = distanceAnchorY -
-                                distanceExtent + 1f + chipSize.y * 0.5f;
-                            ESPStyle.DrawChip(
-                                new Vector2(boxCenterX, chipCenterY),
-                                distanceOnly,
-                                labelColor);
-                        }
-                    }
-                    else
-                    {
-                        // Box off: one combined label over the head, as before.
-                        string monsterLabel = GetMonsterEspLabel(id, name, meters);
-                        ESPStyle.DrawStyled(screenPos, monsterLabel, labelColor);
-                    }
+                    DrawEspDesignLabels(
+                        EspTargetMonsters, id,
+                        hasMonsterBounds ? monsterBounds : default(Rect), screenPos,
+                        espShowName ? name : null, meters,
+                        espShowName, espShowDistance,
+                        labelColor, distance, screenClip, false);
                 }
                 catch (Exception ex)
                 {
-                    // Monsters draw FIRST in the ESP pass - one broken enemy
-                    // used to black out everything else on screen. Keep the
-                    // frame alive and leave a single breadcrumb in the log.
+                    // One broken enemy must never black out the rest of ESP.
                     if (!loggedMonsterEspError)
                     {
                         loggedMonsterEspError = true;
@@ -6791,7 +6728,6 @@ namespace RepoInsighware
                 }
             }
 
-            // All queued 3D monster rings go out in one GL pass.
             try
             {
                 FlushEspRingRequests(cam);
@@ -7469,10 +7405,13 @@ namespace RepoInsighware
             }
 
             int drawn = 0;
+            int snaplinesDrawn = 0;
             Color previous = GUI.color;
             SyncEspFontSize(espItemFontSize);
 
-            for (int c = 0; c < itemEspClusters.Count && drawn < espItemMaxLabels; c++)
+            for (int c = 0; c < itemEspClusters.Count &&
+                         (drawn < espItemMaxLabels ||
+                          (espItemSnaplines && snaplinesDrawn < espItemMaxLabels)); c++)
             {
                 ItemEspCluster cluster = itemEspClusters[c];
 
@@ -7486,7 +7425,7 @@ namespace RepoInsighware
                     int meters;
                     Vector2 screenPos;
                     if (!TryPlaceItemLabel(cam, playerPosition, center, cluster.Id, EspKindItemPile,
-                            out screenPos, out meters))
+                            ref snaplinesDrawn, out screenPos, out meters))
                         continue;
 
                     if (DrawItemLabel(screenPos, BuildMergedItemLabel(cluster, meters, Time.unscaledTime), meters))
@@ -7496,7 +7435,9 @@ namespace RepoInsighware
 
                 // Small groups and single items keep one label per item.
                 List<ItemEspTarget> members = cluster.Members;
-                for (int m = 0; m < members.Count && drawn < espItemMaxLabels; m++)
+                for (int m = 0; m < members.Count &&
+                             (drawn < espItemMaxLabels ||
+                              (espItemSnaplines && snaplinesDrawn < espItemMaxLabels)); m++)
                 {
                     ItemEspTarget target = members[m];
                     if (target.Root == null || !target.Root.activeInHierarchy)
@@ -7505,7 +7446,8 @@ namespace RepoInsighware
                     int meters;
                     Vector2 screenPos;
                     if (!TryPlaceItemLabel(cam, playerPosition, GetItemLabelWorldPosition(target),
-                            target.Root.GetInstanceID(), EspKindItem, out screenPos, out meters))
+                            target.Root.GetInstanceID(), EspKindItem, ref snaplinesDrawn,
+                            out screenPos, out meters))
                         continue;
 
                     if (DrawItemLabel(screenPos, BuildItemLabel(target, meters), meters))
@@ -7702,7 +7644,7 @@ namespace RepoInsighware
 
         private bool TryPlaceItemLabel(
             Camera cam, Vector3 playerPosition, Vector3 world, int id, int kind,
-            out Vector2 screenPos, out int meters)
+            ref int snaplinesDrawn, out Vector2 screenPos, out int meters)
         {
             screenPos = default(Vector2);
             meters = 0;
@@ -7712,7 +7654,21 @@ namespace RepoInsighware
                 return false;
 
             Vector3 viewport = EspWorldToViewport(cam, world);
-            if (viewport.z <= 0f || viewport.x < 0.01f || viewport.x > 0.99f ||
+            if (viewport.z <= 0f)
+                return false;
+
+            // Items use the very same bottom-centre snapline origin as the
+            // player and monster overlays. Off-screen labels remain hidden,
+            // but an in-front item can still provide directional awareness.
+            if (espItemSnaplines && snaplinesDrawn < espItemMaxLabels)
+            {
+                DrawEspSnapline(
+                    EspViewportToScreen(viewport),
+                    ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 1f), distance));
+                snaplinesDrawn++;
+            }
+
+            if (viewport.x < 0.01f || viewport.x > 0.99f ||
                 viewport.y < 0.01f || viewport.y > 0.99f)
                 return false;
 

@@ -42,6 +42,7 @@ namespace RepoInsighware.Design
         private static Texture2D panelMask;
         private static Texture2D outlineMask;
         private static Texture2D dotMask;
+        private static Texture2D designRingMask;
 
         // One GUIStyle per (size, weight, alignment). Monster, item and player labels use
         // different sizes within the same frame; a single shared style would be rebuilt on
@@ -392,6 +393,147 @@ namespace RepoInsighware.Design
             GUI.color = previous;
         }
 
+        // ------------------------------------------------------------
+        // Independent design labels
+        // ------------------------------------------------------------
+        // DrawStyled/DrawChip are kept for the existing item and world overlays.
+        // These methods are used by EspDesign.cs for player/monster name and
+        // distance chips, which can have different perimeter anchors.
+
+        public static void DrawDesignMarker(
+            Vector2 center, float diameter, Color color, float alpha, bool ring)
+        {
+            Init();
+
+            diameter = Mathf.Max(2f, diameter);
+            Rect rect = new Rect(
+                center.x - diameter * 0.5f,
+                center.y - diameter * 0.5f,
+                diameter,
+                diameter);
+            Texture2D texture = ring ? designRingMask : dotMask;
+            Color previous = GUI.color;
+
+            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
+            {
+                EspMask.Enter(i);
+                GUI.color = new Color(
+                    color.r, color.g, color.b,
+                    color.a * alpha * previous.a);
+                GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true);
+                EspMask.Leave();
+            }
+
+            GUI.color = previous;
+        }
+
+        private static Vector2 ClosestPointOnDesignRect(Vector2 point, Rect rect)
+        {
+            return new Vector2(
+                Mathf.Clamp(point.x, rect.xMin, rect.xMax),
+                Mathf.Clamp(point.y, rect.yMin, rect.yMax));
+        }
+
+        private static void DrawDesignConnector(
+            Vector2 from, Rect rect, Color color, float alpha)
+        {
+            Vector2 to = ClosestPointOnDesignRect(from, rect);
+            float dx = to.x - from.x;
+            float dy = to.y - from.y;
+            float length = Mathf.Sqrt(dx * dx + dy * dy);
+            if (length < 3f)
+                return;
+
+            Vector2 mid = (from + to) * 0.5f;
+            float angle = Mathf.Atan2(dy, dx) * Mathf.Rad2Deg;
+            Rect bounds = Rect.MinMaxRect(
+                Mathf.Min(from.x, to.x) - 2f,
+                Mathf.Min(from.y, to.y) - 2f,
+                Mathf.Max(from.x, to.x) + 2f,
+                Mathf.Max(from.y, to.y) + 2f);
+
+            Color previous = GUI.color;
+            int parts = EspMask.Split(bounds);
+            for (int i = 0; i < parts; i++)
+            {
+                EspMask.Enter(i);
+                Matrix4x4 oldMatrix = GUI.matrix;
+                GUIUtility.RotateAroundPivot(angle, mid);
+                GUI.color = new Color(
+                    color.r, color.g, color.b,
+                    alpha * 0.22f);
+                GUI.DrawTexture(
+                    new Rect(mid.x - length * 0.5f, mid.y - 0.5f, length, 1f),
+                    Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                GUI.matrix = oldMatrix;
+                EspMask.Leave();
+            }
+            GUI.color = previous;
+        }
+
+        public static void DrawDesignChip(
+            Vector2 center,
+            string text,
+            Color color,
+            bool shadow,
+            bool outline,
+            bool dotMarker,
+            Vector2 anchor)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            Init();
+            ChipLayout layout = GetChipLayout(text);
+            Vector2 size = layout.Size;
+            Rect rect = new Rect(
+                center.x - size.x * 0.5f,
+                center.y - size.y * 0.5f,
+                size.x,
+                size.y);
+
+            Color previous = GUI.color;
+            float alpha = previous.a * color.a;
+
+            DrawDesignConnector(anchor, rect, color, alpha);
+            if (dotMarker)
+                DrawDesignMarker(anchor, 6f, color, 0.95f, false);
+
+            for (int i = 0, parts = EspMask.Split(rect); i < parts; i++)
+            {
+                EspMask.Enter(i);
+
+                GUI.color = new Color(
+                    Panel.r, Panel.g, Panel.b,
+                    BackgroundAlpha * alpha);
+                GUI.Box(rect, GUIContent.none, panelStyle);
+
+                if (outline)
+                {
+                    GUI.color = new Color(
+                        color.r, color.g, color.b,
+                        0.62f * alpha);
+                    GUI.Box(rect, GUIContent.none, outlineStyle);
+                }
+
+                Color oldTextColor = labelStyle.normal.textColor;
+                labelStyle.normal.textColor = Color.white;
+
+                if (shadow)
+                {
+                    GUI.color = new Color(0f, 0f, 0f, 0.52f * alpha);
+                    GUI.Label(Offset(rect, new Vector2(1f, 1f)), layout.Content, labelStyle);
+                }
+
+                GUI.color = new Color(color.r, color.g, color.b, alpha);
+                GUI.Label(rect, layout.Content, labelStyle);
+                labelStyle.normal.textColor = oldTextColor;
+                EspMask.Leave();
+            }
+
+            GUI.color = previous;
+        }
+
         // Vertical extent of the whole label group above its anchor dot
         // (plate + distance + gap). Lets a caller park a label cleanly
         // underneath a box: anchor = box bottom + gap + TopExtent(text).
@@ -409,6 +551,7 @@ namespace RepoInsighware.Design
             DestroyTexture(ref panelMask);
             DestroyTexture(ref outlineMask);
             DestroyTexture(ref dotMask);
+            DestroyTexture(ref designRingMask);
 
             panelStyle = null;
             outlineStyle = null;
@@ -429,6 +572,9 @@ namespace RepoInsighware.Design
 
             if (dotMask == null)
                 dotMask = CreateRoundedMask("IW_ESP_Dot", 16, 8f, false);
+
+            if (designRingMask == null)
+                designRingMask = CreateDesignRingMask("IW_ESP_DesignRing", 32, 1.5f);
 
             if (panelStyle == null || panelStyle.normal.background != panelMask)
                 panelStyle = CreateSurfaceStyle(panelMask);
@@ -508,6 +654,43 @@ namespace RepoInsighware.Design
                     }
 
                     pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                }
+            }
+
+            texture.SetPixels(pixels);
+            texture.Apply(false, true);
+            return texture;
+        }
+
+        private static Texture2D CreateDesignRingMask(
+            string textureName, int size, float thickness)
+        {
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false, true)
+            {
+                name = textureName,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+
+            Color[] pixels = new Color[size * size];
+            float half = size * 0.5f;
+            float radius = half - 1f;
+            float innerRadius = Mathf.Max(0f, radius - thickness);
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x + 0.5f - half;
+                    float dy = y + 0.5f - half;
+                    float distance = Mathf.Sqrt(dx * dx + dy * dy);
+                    float outer = 1f - Mathf.SmoothStep(
+                        radius - 0.75f, radius + 0.75f, distance);
+                    float inner = 1f - Mathf.SmoothStep(
+                        innerRadius - 0.75f, innerRadius + 0.75f, distance);
+                    pixels[y * size + x] = new Color(
+                        1f, 1f, 1f, Mathf.Clamp01(outer - inner));
                 }
             }
 

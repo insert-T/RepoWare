@@ -149,8 +149,32 @@ namespace RepoInsighware
             ConfigBool(esp, "MonsterRing", () => ref espMonsterRing);
             ConfigBool(esp, "MonsterHealth", () => ref espMonsterHealth);
             ConfigBool(esp, "ItemRings", () => ref espItemRing);
+            ConfigBool(esp, "ItemSnaplines", () => ref espItemSnaplines);
             ConfigBool(esp, "PlayerRing", () => ref espPlayerRing);
             ConfigBool(esp, "DistanceFade", () => ref espDistanceFadeEnabled);
+
+            // Independent player/monster label design. Item and world labels
+            // deliberately have no design settings in this section.
+            ConfigInt(esp, "MonsterDesignColor", () => ref espMonsterDesign.ColorIndex, 0, 7);
+            ConfigInt(esp, "MonsterDesignNamePoint", () => ref espMonsterDesign.NamePoint, 0, 7);
+            ConfigInt(esp, "MonsterDesignDistancePoint", () => ref espMonsterDesign.DistancePoint, 0, 7);
+            ConfigBool(esp, "MonsterDesignDrag", () => ref espMonsterDesign.DragInPreview);
+            ConfigFloat(esp, "MonsterDesignOffset", () => ref espMonsterDesign.Offset, 0f, 24f);
+            ConfigFloat(esp, "MonsterDesignOpacity", () => ref espMonsterDesign.Opacity, 0.30f, 1f);
+            ConfigBool(esp, "MonsterDesignShadow", () => ref espMonsterDesign.Shadow);
+            ConfigBool(esp, "MonsterDesignOutline", () => ref espMonsterDesign.Outline);
+            ConfigBool(esp, "MonsterDesignDot", () => ref espMonsterDesign.DotMarker);
+
+            ConfigInt(esp, "PlayerDesignColor", () => ref espPlayerDesign.ColorIndex, 0, 7);
+            ConfigInt(esp, "PlayerDesignNamePoint", () => ref espPlayerDesign.NamePoint, 0, 7);
+            ConfigInt(esp, "PlayerDesignDistancePoint", () => ref espPlayerDesign.DistancePoint, 0, 7);
+            ConfigBool(esp, "PlayerDesignDrag", () => ref espPlayerDesign.DragInPreview);
+            ConfigFloat(esp, "PlayerDesignOffset", () => ref espPlayerDesign.Offset, 0f, 24f);
+            ConfigFloat(esp, "PlayerDesignOpacity", () => ref espPlayerDesign.Opacity, 0.30f, 1f);
+            ConfigBool(esp, "PlayerDesignShadow", () => ref espPlayerDesign.Shadow);
+            ConfigBool(esp, "PlayerDesignOutline", () => ref espPlayerDesign.Outline);
+            ConfigBool(esp, "PlayerDesignDot", () => ref espPlayerDesign.DotMarker);
+
             // Shop keycard (ESP row never persisted before this line).
             ConfigBool(esp, "ShopKeycard", () => ref espShopKeycard);
 

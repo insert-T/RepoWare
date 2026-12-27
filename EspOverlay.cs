@@ -160,6 +160,12 @@ namespace RepoInsighware
             espSnapStates.Clear();
             espFollowStates.Clear();
             playerEspShapes.Clear();
+            espDesignMotions.Clear();
+            espDesignMotionPrune.Clear();
+            espDesignMotionPruneFrame = -1;
+            espDesignDistanceTextCache.Clear();
+            espDesignPreviewLayoutValid = false;
+            CancelEspDesignPreviewDrag();
         }
 
         // ============================================================

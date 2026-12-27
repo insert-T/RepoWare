@@ -9,8 +9,8 @@
 //   * Right card: settings of the selected target only. A switch turns a feature on,
 //     chips choose what the label contains, sliders hold the numeric limits.
 //
-// The page always fills the window, so there is no scrolling at the menu's own
-// minimum size (840 x 570) and above. Artwork lives in Design/EspPreviewArt.cs.
+// The page fills the window; taller settings cards scroll inside the right-hand
+// card so the live stage stays fixed. Artwork lives in Design/EspPreviewArt.cs.
 
 using System;
 using System.Collections.Generic;
@@ -62,6 +62,7 @@ namespace RepoInsighware
         private const float EspLabelColumn = 88f;
         private const float EspValueColumn = 50f;
         private const float EspStageFooter = 36f;
+        private const float EspSettingsGap = 10f;
 
         // Title height of a DrawCard card; also used by WorldVisuals.cs.
         private const float EspCardHeaderHeight = 36f;
@@ -185,16 +186,35 @@ namespace RepoInsighware
                 settings.y, settings.width, settings.height));
             try
             {
-                Rect inner = new Rect(
+                Rect viewport = new Rect(
                     EspPanelPadX, EspPanelPadY,
-                    settings.width - EspPanelPadX * 2f, settings.height - EspPanelPadY * 2f);
+                    settings.width - EspPanelPadX * 2f,
+                    settings.height - EspPanelPadY * 2f);
+                float contentHeight = GetEspSettingsContentHeight(espTarget, viewport.height);
+                bool needsScroll = contentHeight > viewport.height + 1f;
+                float contentWidth = Mathf.Max(
+                    1f, viewport.width - (needsScroll ? 12f : 0f));
 
-                switch (espTarget)
+                // The preview stays fixed while the taller Design card scrolls.
+                // This avoids making the whole ESP page (and its live stage) grow.
+                UIThemeStyleRender.BeginRectScrollView(
+                    viewport, ref espSettingsScroll,
+                    new Rect(0f, 0f, contentWidth, contentHeight),
+                    false, needsScroll, true);
+                try
                 {
-                    case EspTargetMonsters: DrawEspMonsterSettings(inner); break;
-                    case EspTargetPlayers: DrawEspPlayerSettings(inner); break;
-                    case EspTargetItems: DrawEspItemSettings(inner); break;
-                    default: DrawEspWorldSettings(inner); break;
+                    Rect inner = new Rect(0f, 0f, contentWidth, contentHeight);
+                    switch (espTarget)
+                    {
+                        case EspTargetMonsters: DrawEspMonsterSettings(inner); break;
+                        case EspTargetPlayers: DrawEspPlayerSettings(inner); break;
+                        case EspTargetItems: DrawEspItemSettings(inner); break;
+                        default: DrawEspWorldSettings(inner); break;
+                    }
+                }
+                finally
+                {
+                    UIThemeStyleRender.EndRectScrollView();
                 }
             }
             finally
@@ -215,6 +235,9 @@ namespace RepoInsighware
 
             espTargetDirection = target > espTarget ? 1f : -1f;
             espTarget = target;
+            espSettingsScroll = Vector2.zero;
+            espDesignPreviewLayoutValid = false;
+            CancelEspDesignPreviewDrag();
             Anim.RestartLocalTransition();
         }
 
@@ -267,15 +290,34 @@ namespace RepoInsighware
         // SETTINGS PANELS
         // ============================================================
 
-        // Vertical rhythm of the settings card. It is computed for the tallest target
-        // (Items: three master-height rows, seven control rows, eleven gaps), so
-        // shared rows keep their position when the target changes and the page still
-        // fits the menu's minimum size without scrolling.
+        // A fixed rhythm keeps the scroll content height deterministic. The
+        // settings viewport, rather than the whole page, owns overflow.
         private static float EspRowGap(float innerHeight)
         {
-            const float rows = EspMasterRowHeight * 3f + EspRowHeight * 7f;
-            const float gapCount = 11f;
-            return Mathf.Clamp((innerHeight - rows) / gapCount, 6f, 12f);
+            return EspSettingsGap;
+        }
+
+        private static float GetEspSettingsContentHeight(int target, float viewportHeight)
+        {
+            const float gap = EspSettingsGap;
+            float chamsHeight = gap * 3f + EspMasterRowHeight + gap +
+                                EspMasterRowHeight + (gap + EspRowHeight) * 2f;
+            float monsterHeight = EspMasterRowHeight + (gap + EspRowHeight) * 3f +
+                                  chamsHeight + GetEspDesignBlockHeight();
+            float playerHeight = EspMasterRowHeight + gap + EspRowHeight +
+                                 chamsHeight + GetEspDesignBlockHeight();
+            float itemHeight = EspMasterRowHeight + (gap + EspRowHeight) * 5f + chamsHeight;
+
+            float required;
+            switch (target)
+            {
+                case EspTargetMonsters: required = monsterHeight; break;
+                case EspTargetPlayers: required = playerHeight; break;
+                case EspTargetItems: required = itemHeight; break;
+                default: return Mathf.Max(1f, viewportHeight);
+            }
+
+            return Mathf.Max(viewportHeight, required + 4f);
         }
 
         private void DrawEspMonsterSettings(Rect inner)
@@ -301,9 +343,10 @@ namespace RepoInsighware
             DrawEspSlider(inner, ref y, gap, "Range", "monster.range", ref espMaxDistance, 25f, 300f, 1f, "0m");
             espUiAlpha = restore;
 
-            DrawEspChamsSettings(
+            float afterChams = DrawEspChamsSettings(
                 inner, y, gap, "Chams", "Monster Chams", ref monsterChams,
                 ref monsterChamsShowVisible, ref monsterChamsOpacity, ref monsterChamsMaxDistance);
+            DrawEspDesignSettings(inner, afterChams, gap, EspTargetMonsters);
         }
 
         private void DrawEspPlayerSettings(Rect inner)
@@ -323,9 +366,10 @@ namespace RepoInsighware
             y += EspRowHeight;
             espUiAlpha = restore;
 
-            DrawEspChamsSettings(
+            float afterChams = DrawEspChamsSettings(
                 inner, y, gap, "Chams", "Player Chams", ref playerChams,
                 ref playerChamsShowVisible, ref playerChamsOpacity, ref playerChamsMaxDistance);
+            DrawEspDesignSettings(inner, afterChams, gap, EspTargetPlayers);
         }
 
         private void DrawEspItemSettings(Rect inner)
@@ -358,6 +402,7 @@ namespace RepoInsighware
             // up (in the preview and in the world) when the master switch is on.
             x = BeginEspChipRow(inner, ref y, gap, "Ground");
             DrawEspChip(ref x, y, "3D Ring", "Item 3D Ring", ref espItemRing);
+            DrawEspChip(ref x, y, "Lines", "Item Snaplines", ref espItemSnaplines);
             y += EspRowHeight;
             espUiAlpha = restore;
 
@@ -368,7 +413,7 @@ namespace RepoInsighware
                 ref itemChamsShowVisible, ref itemChamsOpacity, ref itemChamsMaxDistance);
         }
 
-        private void DrawEspChamsSettings(
+        private float DrawEspChamsSettings(
             Rect inner,
             float y,
             float gap,
@@ -396,6 +441,7 @@ namespace RepoInsighware
             DrawEspSlider(inner, ref y, gap, "Opacity", statusName, ref opacity, 0.10f, 1.00f, 0.01f, "0%");
             DrawEspSlider(inner, ref y, gap, "Range", statusName, ref maxDistance, 100f, 3000f, 10f, "0m");
             espUiAlpha = restore;
+            return y;
         }
 
         private void DrawEspWorldSettings(Rect inner)
@@ -800,12 +846,23 @@ namespace RepoInsighware
 
         private void DrawEspStage(Rect card, float transition)
         {
-            if (Event.current.type != EventType.Repaint)
-                return;
-
             Rect stage = new Rect(
                 card.x + 1f, card.y + 1f,
                 Mathf.Floor(card.width - 2f), Mathf.Floor(card.height - 1f - EspStageFooter));
+
+            // IMGUI sends input separately from Repaint. Handle the preview in
+            // its own stage group so dragging does not depend on a repaint event.
+            if (Event.current.type != EventType.Repaint)
+            {
+                if (espTarget == EspTargetMonsters || espTarget == EspTargetPlayers)
+                {
+                    GUI.BeginGroup(stage);
+                    try { HandleEspDesignPreviewInput(stage); }
+                    finally { GUI.EndGroup(); }
+                }
+                return;
+            }
+
             float baseAlpha = espUiAlpha;
             bool world = espTarget == EspTargetWorld;
 
@@ -825,7 +882,7 @@ namespace RepoInsighware
                 {
                     case EspTargetMonsters: DrawEspMonsterPreview(map, stage); break;
                     case EspTargetPlayers: DrawEspPlayerPreview(map, stage); break;
-                    case EspTargetItems: DrawEspItemPreview(map, stage.width); break;
+                    case EspTargetItems: DrawEspItemPreview(map, stage); break;
                     default: DrawEspWorldPreview(map, stage); break;
                 }
             }
@@ -852,11 +909,12 @@ namespace RepoInsighware
             float lineFade = EspPreviewFade("monster.lines", espMonsters && espMonsterSnaplines);
             if (lineFade > 0.002f)
             {
+                Color snapColor = GetEspDesignColor(EspTargetMonsters);
+                snapColor.a = lineFade;
                 DrawEspSnapline(
                     new Vector2(stage.width * 0.5f, stage.height + 2f),
                     map.Point(160f, 214f),
-                    ApplyEspDistanceFade(
-                        new Color(0.82f, 0.65f, 0.62f, lineFade), EspPreviewFarDistance));
+                    ApplyEspDistanceFade(snapColor, EspPreviewFarDistance));
             }
 
             DrawEspFigure(
@@ -925,57 +983,21 @@ namespace RepoInsighware
                     new Color(0.55f, 0.86f, 0.58f, 0.70f * healthFade));
             }
 
-            float label = EspPreviewFade("monster.label", espMonsters && (espShowName || espShowDistance));
-            string text = BuildEspLabelText(
-                espShowName ? "Shadow Child" : null,
-                Mathf.RoundToInt(EspPreviewFarDistance), espShowDistance);
-
-            Vector2 head = map.Point(161f, 101f);
-
-            // Box off: one combined label over the head.
-            float headLabelFade = label * (1f - boxFade);
-            if (headLabelFade > 0.002f)
-            {
-                DrawEspPreviewLabel(
-                    head, text, espPreviewMonsterText,
-                    EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
-            }
-
-            // Box on: NAME above the box, DISTANCE below it - exactly like
-            // the in-game overlay.
-            float splitLabelFade = label * boxFade;
-            if (splitLabelFade > 0.002f)
-            {
-                float boxCenterX = figureRect.center.x;
-                SyncEspFontSize(EspLabelFontSize);
-
-                if (espShowName)
-                {
-                    string nameText = BuildEspLabelText("Shadow Child", 0, false);
-                    Vector2 chipSize = ESPStyle.GetChipSize(nameText);
-                    float chipCenterY = figureRect.yMin - 2f -
-                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
-                    DrawEspPreviewChip(
-                        new Vector2(boxCenterX, chipCenterY),
-                        nameText, espPreviewMonsterText,
-                        EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
-                }
-
-                if (espShowDistance)
-                {
-                    string distanceText = BuildEspLabelText(
-                        null, Mathf.RoundToInt(EspPreviewFarDistance), true);
-                    Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
-                    float distanceExtent = ESPStyle.TopExtent(distanceText);
-                    float distanceAnchorY = figureRect.yMax + 2f + distanceExtent;
-                    float chipCenterY = distanceAnchorY -
-                        distanceExtent + 1f + chipSize.y * 0.5f;
-                    DrawEspPreviewChip(
-                        new Vector2(boxCenterX, chipCenterY),
-                        distanceText, espPreviewMonsterText,
-                        EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
-                }
-            }
+            float labelFade = EspPreviewFade(
+                "monster.design", espMonsters && (espShowName || espShowDistance));
+            Color labelColor = ApplyEspDistanceFade(
+                espPreviewMonsterText, EspPreviewFarDistance);
+            labelColor.a *= labelFade;
+            Rect designBounds = GetEspDesignPreviewObjectRect(EspTargetMonsters, stage);
+            EspDesignLabelLayout designLayout = DrawEspDesignLabels(
+                EspTargetMonsters, 0, designBounds, map.Point(161f, 101f),
+                "Shadow Child", Mathf.RoundToInt(EspPreviewFarDistance),
+                espMonsters && espShowName, espMonsters && espShowDistance,
+                labelColor, EspPreviewFarDistance,
+                new Rect(0f, 0f, stage.width, stage.height), true);
+            StoreEspDesignPreviewLayout(
+                EspTargetMonsters, stage, designBounds, designLayout,
+                designLayout.NameRect.center, designLayout.DistanceRect.center);
         }
 
         private void DrawEspPlayerPreview(EspStageTransform map, Rect stage)
@@ -986,11 +1008,12 @@ namespace RepoInsighware
             float lineFade = EspPreviewFade("player.lines", espPlayers && espPlayerSnaplines);
             if (lineFade > 0.002f)
             {
+                Color snapColor = GetEspDesignColor(EspTargetPlayers);
+                snapColor.a = lineFade;
                 DrawEspSnapline(
                     new Vector2(stage.width * 0.5f, stage.height + 2f),
                     map.Point(160f, 139f),
-                    ApplyEspDistanceFade(
-                        new Color(0.58f, 0.76f, 0.88f, lineFade), EspPreviewFarDistance));
+                    ApplyEspDistanceFade(snapColor, EspPreviewFarDistance));
             }
 
             DrawEspFigure(
@@ -1037,59 +1060,35 @@ namespace RepoInsighware
                     ApplyEspDistanceFade(echoColor, EspPreviewFarDistance));
             }
 
-            float label = EspPreviewFade("player.label", espPlayers && (espPlayerShowName || espPlayerShowDistance));
-            string text = BuildEspLabelText(
-                espPlayerShowName ? "Semibot" : null,
-                Mathf.RoundToInt(EspPreviewFarDistance), espPlayerShowDistance);
-
-            // Box off keeps the old combined label; box on uses the same two
-            // glass chips as the in-game PL overlay.
-            Vector2 head = map.Point(160f, 139f);
-            float headLabelFade = label * (1f - boxFade);
-            if (headLabelFade > 0.002f)
-            {
-                DrawEspPreviewLabel(
-                    head, text, espPreviewPlayerText,
-                    EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
-            }
-
-            float boxLabelFade = label * boxFade;
-            if (boxLabelFade > 0.002f)
-            {
-                float boxCenterX = box.center.x;
-                SyncEspFontSize(EspLabelFontSize);
-
-                if (espPlayerShowName)
-                {
-                    string nameText = BuildEspLabelText("Semibot", 0, false);
-                    Vector2 chipSize = ESPStyle.GetChipSize(nameText);
-                    float chipCenterY = box.yMin - 2f -
-                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
-                    DrawEspPreviewChip(
-                        new Vector2(boxCenterX, chipCenterY),
-                        nameText, espPreviewPlayerText,
-                        EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
-                }
-
-                if (espPlayerShowDistance)
-                {
-                    string distanceText = BuildEspLabelText(
-                        null, Mathf.RoundToInt(EspPreviewFarDistance), true);
-                    Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
-                    float distanceExtent = ESPStyle.TopExtent(distanceText);
-                    float distanceAnchorY = box.yMax + 2f + distanceExtent;
-                    float chipCenterY = distanceAnchorY -
-                        distanceExtent + 1f + chipSize.y * 0.5f;
-                    DrawEspPreviewChip(
-                        new Vector2(boxCenterX, chipCenterY),
-                        distanceText, espPreviewPlayerText,
-                        EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
-                }
-            }
+            float labelFade = EspPreviewFade(
+                "player.design", espPlayers && (espPlayerShowName || espPlayerShowDistance));
+            Color labelColor = ApplyEspDistanceFade(
+                espPreviewPlayerText, EspPreviewFarDistance);
+            labelColor.a *= labelFade;
+            Rect designBounds = GetEspDesignPreviewObjectRect(EspTargetPlayers, stage);
+            EspDesignLabelLayout designLayout = DrawEspDesignLabels(
+                EspTargetPlayers, 0, designBounds, map.Point(160f, 139f),
+                "Semibot", Mathf.RoundToInt(EspPreviewFarDistance),
+                espPlayers && espPlayerShowName, espPlayers && espPlayerShowDistance,
+                labelColor, EspPreviewFarDistance,
+                new Rect(0f, 0f, stage.width, stage.height), true);
+            StoreEspDesignPreviewLayout(
+                EspTargetPlayers, stage, designBounds, designLayout,
+                designLayout.NameRect.center, designLayout.DistanceRect.center);
         }
 
-        private void DrawEspItemPreview(EspStageTransform map, float stageWidth)
+        private void DrawEspItemPreview(EspStageTransform map, Rect stage)
         {
+            float itemLineFade = EspPreviewFade("item.lines", espItems && espItemSnaplines);
+            if (itemLineFade > 0.002f)
+            {
+                DrawEspSnapline(
+                    new Vector2(stage.width * 0.5f, stage.height + 2f),
+                    map.Point(254f, 273f),
+                    ApplyEspDistanceFade(
+                        new Color(0.82f, 0.76f, 0.60f, itemLineFade), EspPreviewItemDistance));
+            }
+
             // Regular item: labels only, chams never apply to it.
             DrawEspShadow(map, 254f, 321f, 60f, 10f);
             GUI.color = EspTint(espPreviewBody);
@@ -1152,7 +1151,7 @@ namespace RepoInsighware
                 espItems && espItemShowRegular && (espItemShowName || espItemShowDistance) &&
                 EspPreviewItemDistance <= espItemMaxDistance);
             Vector2 anchor = map.Point(254f, 273f);
-            anchor.x = Mathf.Min(anchor.x, stageWidth - 32f);
+            anchor.x = Mathf.Min(anchor.x, stage.width - 32f);
             DrawEspPreviewLabel(
                 anchor,
                 BuildEspItemLabelText(

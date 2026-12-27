@@ -451,8 +451,8 @@ namespace RepoInsighware
         private bool espCosmeticBoxes;
         private bool espShopKeycard;
 
-        // Snaplines: soft gradient lines from the bottom of the screen to the
-        // target (players and monsters only).
+        // Snaplines: soft gradient lines from the bottom centre of the screen
+        // to the target. ItemSnaplines lives with the ESP design state.
         private bool espPlayerSnaplines;
         private bool espMonsterSnaplines;
         private bool espMonsterBox;
@@ -10204,7 +10204,7 @@ namespace RepoInsighware
 
             if (value && label == "Item Labels" &&
                 !(espItemShowName || espItemShowValue || espItemShowDistance ||
-                  espItemRing || espItemShowRegular || espItemShowValuables))
+                  espItemRing || espItemSnaplines || espItemShowRegular || espItemShowValuables))
             {
                 espItemShowName = true;
                 espItemShowValue = true;

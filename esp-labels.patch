@@ -1,0 +1,1601 @@
+diff --git a/Configs.cs b/Configs.cs
+index 8fc5893..944b48b 100644
+--- a/Configs.cs
++++ b/Configs.cs
+@@ -131,6 +131,7 @@ namespace RepoInsighware
+             ConfigBool(esp, "PlayerName", () => ref espPlayerShowName);
+             ConfigBool(esp, "PlayerDistance", () => ref espPlayerShowDistance);
+             ConfigBool(esp, "PlayerBox", () => ref espPlayerShowBox);
++            ConfigFloat(esp, "PlayerRange", () => ref espPlayerMaxDistance, 25f, 300f);
+             ConfigBool(esp, "Items", () => ref espItems);
+             ConfigBool(esp, "ItemName", () => ref espItemShowName);
+             ConfigBool(esp, "ItemValue", () => ref espItemShowValue);
+@@ -168,6 +169,42 @@ namespace RepoInsighware
+             ConfigFloat(chams, "ItemOpacity", () => ref itemChamsOpacity, 0.1f, 1f);
+             ConfigFloat(chams, "ItemRange", () => ref itemChamsMaxDistance, 100f, 3000f);
+ 
++            // ---- look of the labels, per category (Design/EspLabelProfile.cs) ----
++            const string look = "ESPLabels";
++
++            ConfigColor(look, "MonsterColor", () => ref espDesignMonster.Color);
++            ConfigEnumName(look, "MonsterAnchor", () => espDesignMonster.Anchor, v => espDesignMonster.Anchor = v);
++            ConfigEnumName(look, "MonsterMode", () => espDesignMonster.Mode, v => espDesignMonster.Mode = v);
++            ConfigEnumName(look, "MonsterSeparator", () => espDesignMonster.Separator, v => espDesignMonster.Separator = v);
++            ConfigEnumName(look, "MonsterPreset", () => espDesignMonster.Preset, v => espDesignMonster.Preset = v);
++            ConfigFloat(look, "MonsterOpacity", () => ref espDesignMonster.Opacity, 0.3f, 1f);
++            ConfigFloat(look, "MonsterGap", () => ref espDesignMonster.Gap, 0f, 24f);
++            ConfigBool(look, "MonsterShadow", () => ref espDesignMonster.Shadow);
++            ConfigBool(look, "MonsterOutline", () => ref espDesignMonster.Outline);
++            ConfigBool(look, "MonsterDot", () => ref espDesignMonster.Dot);
++
++            ConfigColor(look, "PlayerColor", () => ref espDesignPlayer.Color);
++            ConfigEnumName(look, "PlayerAnchor", () => espDesignPlayer.Anchor, v => espDesignPlayer.Anchor = v);
++            ConfigEnumName(look, "PlayerMode", () => espDesignPlayer.Mode, v => espDesignPlayer.Mode = v);
++            ConfigEnumName(look, "PlayerSeparator", () => espDesignPlayer.Separator, v => espDesignPlayer.Separator = v);
++            ConfigEnumName(look, "PlayerPreset", () => espDesignPlayer.Preset, v => espDesignPlayer.Preset = v);
++            ConfigFloat(look, "PlayerOpacity", () => ref espDesignPlayer.Opacity, 0.3f, 1f);
++            ConfigFloat(look, "PlayerGap", () => ref espDesignPlayer.Gap, 0f, 24f);
++            ConfigBool(look, "PlayerShadow", () => ref espDesignPlayer.Shadow);
++            ConfigBool(look, "PlayerOutline", () => ref espDesignPlayer.Outline);
++            ConfigBool(look, "PlayerDot", () => ref espDesignPlayer.Dot);
++
++            ConfigColor(look, "ItemColor", () => ref espDesignItem.Color);
++            ConfigEnumName(look, "ItemAnchor", () => espDesignItem.Anchor, v => espDesignItem.Anchor = v);
++            ConfigEnumName(look, "ItemMode", () => espDesignItem.Mode, v => espDesignItem.Mode = v);
++            ConfigEnumName(look, "ItemSeparator", () => espDesignItem.Separator, v => espDesignItem.Separator = v);
++            ConfigEnumName(look, "ItemPreset", () => espDesignItem.Preset, v => espDesignItem.Preset = v);
++            ConfigFloat(look, "ItemOpacity", () => ref espDesignItem.Opacity, 0.3f, 1f);
++            ConfigFloat(look, "ItemGap", () => ref espDesignItem.Gap, 0f, 24f);
++            ConfigBool(look, "ItemShadow", () => ref espDesignItem.Shadow);
++            ConfigBool(look, "ItemOutline", () => ref espDesignItem.Outline);
++            ConfigBool(look, "ItemDot", () => ref espDesignItem.Dot);
++
+             const string vision = "Vision";
+             ConfigBool(vision, "EnhancedVision", () => ref betterVision);
+             ConfigBool(vision, "Fullbright", () => ref fullbright);
+@@ -406,6 +443,21 @@ namespace RepoInsighware
+             });
+         }
+ 
++        // Enum-backed setting (label anchor, colour mode, separator, preset): stored by
++        // name, so the file stays readable and an unknown value keeps the old one.
++        private void ConfigEnumName<TEnum>(string section, string key, Func<TEnum> get, Action<TEnum> set)
++            where TEnum : struct
++        {
++            AddConfigSetting(section, key, () => get().ToString(), text =>
++            {
++                TEnum value;
++                if (!Enum.TryParse(text, true, out value) || !Enum.IsDefined(typeof(TEnum), value))
++                    return false;
++                set(value);
++                return true;
++            });
++        }
++
+         private void ConfigPlace(string section, string key, OverlayPlacement place)
+         {
+             AddConfigSetting(section, key, place.Save, text =>
+diff --git a/Design/ESPStyle.cs b/Design/ESPStyle.cs
+index b0d7365..1d17ff4 100644
+--- a/Design/ESPStyle.cs
++++ b/Design/ESPStyle.cs
+@@ -146,6 +146,8 @@ namespace RepoInsighware.Design
+         private sealed class LabelLayout
+         {
+             public int StyleKey;
++            public int AnchorKey;
++            public int GapKey;
+             public GUIContent Name;
+             public GUIContent Distance;     // null for a single-line label
+ 
+@@ -153,7 +155,7 @@ namespace RepoInsighware.Design
+             // whole-pixel anchor keeps exactly the same shape while it moves.
+             public Rect Plate;
+             public Rect DistanceRect;
+-            public float LineTop;
++            public Rect Line;               // connector between the dot and the group
+             public Rect Bounds;
+         }
+ 
+@@ -166,62 +168,149 @@ namespace RepoInsighware.Design
+             return Mathf.Ceil(value * 0.5f) * 2f;
+         }
+ 
++        // Direction of an anchor: -1 / 0 / 1 on each axis. TopLeft is (-1,-1),
++        // Left is (-1,0), Bottom is (0,1) and so on.
++        private static int AnchorDirX(EspLabelAnchor anchor)
++        {
++            switch (anchor)
++            {
++                case EspLabelAnchor.Left:
++                case EspLabelAnchor.TopLeft:
++                case EspLabelAnchor.BottomLeft:
++                    return -1;
++                case EspLabelAnchor.Right:
++                case EspLabelAnchor.TopRight:
++                case EspLabelAnchor.BottomRight:
++                    return 1;
++                default:
++                    return 0;
++            }
++        }
++
++        private static int AnchorDirY(EspLabelAnchor anchor)
++        {
++            switch (anchor)
++            {
++                case EspLabelAnchor.Top:
++                case EspLabelAnchor.TopLeft:
++                case EspLabelAnchor.TopRight:
++                    return -1;
++                case EspLabelAnchor.Bottom:
++                case EspLabelAnchor.BottomLeft:
++                case EspLabelAnchor.BottomRight:
++                    return 1;
++                default:
++                    return 0;
++            }
++        }
++
+         private static LabelLayout GetLayout(string text)
+         {
++            int anchorKey = (int)EspLabelContext.Anchor;
++            int gapKey = Mathf.RoundToInt(EspLabelContext.Gap);
++
+             LabelLayout layout;
+-            if (layouts.TryGetValue(text, out layout) && layout.StyleKey == cachedStyleKey)
++            if (layouts.TryGetValue(text, out layout) &&
++                layout.StyleKey == cachedStyleKey &&
++                layout.AnchorKey == anchorKey &&
++                layout.GapKey == gapKey)
+                 return layout;
+ 
+             if (layouts.Count >= MaxLayouts)
+                 layouts.Clear();
+ 
+-            layout = new LabelLayout { StyleKey = cachedStyleKey };
++            layout = new LabelLayout
++            {
++                StyleKey = cachedStyleKey,
++                AnchorKey = anchorKey,
++                GapKey = gapKey
++            };
+             layouts[text] = layout;
+ 
+             string nameText;
+             string distanceText;
++            bool split = TrySplitDistanceText(text, out nameText, out distanceText);
++
++            // The name sits in the plate, the distance rides underneath as bare muted
++            // text. Both are stacked into one block; the block is then parked around the
++            // anchor according to EspLabelContext.Anchor.
++            const float lineSpacing = 1f;
+ 
+-            // Name + distance: the name sits in the plate, the distance rides underneath as
+-            // bare muted text, so the plate never grows a mostly empty second row. The group
+-            // floats a short gap above the dot. Everything else is one centred line.
+-            if (TrySplitDistanceText(text, out nameText, out distanceText))
++            layout.Name = new GUIContent(nameText);
++            layout.Distance = split ? new GUIContent(distanceText) : null;
++
++            Vector2 nameSize = labelStyle.CalcSize(layout.Name);
++            float plateWidth = EvenCeil(nameSize.x + 12f);
++            float plateHeight = Mathf.Ceil(Mathf.Max(FontSize + 4f, nameSize.y) + 6f);
++
++            float distanceWidth = 0f;
++            float distanceHeight = 0f;
++            if (layout.Distance != null)
+             {
+-                const float anchorGap = 10f;
+-                const float lineSpacing = 1f;
+-
+-                layout.Name = new GUIContent(nameText);
+-                layout.Distance = new GUIContent(distanceText);
+-
+-                Vector2 nameSize = labelStyle.CalcSize(layout.Name);
+-                float distanceHeight = Mathf.Ceil(Mathf.Max(
+-                    FontSize + 4f, labelStyle.CalcSize(layout.Distance).y));
+-                float width = EvenCeil(nameSize.x + 12f);
+-                float height = Mathf.Ceil(Mathf.Max(FontSize + 4f, nameSize.y) + 6f);
+-
+-                float distanceTop = -anchorGap - distanceHeight;
+-                layout.Plate = new Rect(-width * 0.5f, distanceTop - lineSpacing - height, width, height);
+-                layout.DistanceRect = new Rect(-width * 0.5f, distanceTop, width, distanceHeight);
+-                layout.LineTop = -anchorGap;
++                Vector2 distanceSize = labelStyle.CalcSize(layout.Distance);
++                distanceWidth = EvenCeil(distanceSize.x);
++                distanceHeight = Mathf.Ceil(Mathf.Max(FontSize + 4f, distanceSize.y));
+             }
++
++            float blockWidth = Mathf.Max(plateWidth, distanceWidth);
++            float blockHeight = plateHeight +
++                (layout.Distance != null ? lineSpacing + distanceHeight : 0f);
++
++            float gap = EspLabelContext.Gap;
++            int dirX = AnchorDirX(EspLabelContext.Anchor);
++            int dirY = AnchorDirY(EspLabelContext.Anchor);
++
++            float blockX = dirX < 0 ? -gap - blockWidth : dirX > 0 ? gap : -blockWidth * 0.5f;
++            float blockY = dirY < 0 ? -gap - blockHeight : dirY > 0 ? gap : -blockHeight * 0.5f;
++
++            float plateX = blockX + (dirX < 0 ? blockWidth - plateWidth
++                                             : dirX > 0 ? 0f
++                                             : (blockWidth - plateWidth) * 0.5f);
++            float distanceX = blockX + (dirX < 0 ? blockWidth - distanceWidth
++                                                 : dirX > 0 ? 0f
++                                                 : (blockWidth - distanceWidth) * 0.5f);
++
++            layout.Plate = new Rect(
++                Mathf.Round(plateX), Mathf.Round(blockY), plateWidth, plateHeight);
++            layout.DistanceRect = layout.Distance != null
++                ? new Rect(
++                    Mathf.Round(distanceX),
++                    Mathf.Round(blockY + plateHeight + lineSpacing),
++                    distanceWidth, distanceHeight)
++                : Rect.zero;
++
++            // Connector: a one-pixel column (or row) from the dot to the block.
++            float thickness = Mathf.Max(1f, LineThickness);
++            if (dirY < 0)
++                layout.Line = new Rect(
++                    -thickness * 0.5f, blockY + blockHeight, thickness, -blockY - blockHeight);
++            else if (dirY > 0)
++                layout.Line = new Rect(-thickness * 0.5f, 0f, thickness, blockY);
++            else if (dirX < 0)
++                layout.Line = new Rect(
++                    blockX + blockWidth, -thickness * 0.5f, -blockX - blockWidth, thickness);
+             else
+-            {
+-                layout.Name = new GUIContent(text);
++                layout.Line = new Rect(0f, -thickness * 0.5f, blockX, thickness);
+ 
+-                Vector2 size = labelStyle.CalcSize(layout.Name);
+-                float width = EvenCeil(size.x + 12f);
+-                float height = EvenCeil(Mathf.Max(size.y + 6f, FontSize + 8f));
+-                float centre = -Mathf.Round(Mathf.Max(11f, FontSize + 5f));
++            float minX = layout.Plate.xMin;
++            float maxX = layout.Plate.xMax;
++            float minY = Mathf.Min(layout.Plate.yMin, -1f);
++            float maxY = Mathf.Max(layout.Plate.yMax, 1f);
+ 
+-                layout.Plate = new Rect(-width * 0.5f, centre - height * 0.5f, width, height);
+-                layout.LineTop = centre;
++            if (layout.Distance != null)
++            {
++                minX = Mathf.Min(minX, layout.DistanceRect.xMin);
++                maxX = Mathf.Max(maxX, layout.DistanceRect.xMax);
++                minY = Mathf.Min(minY, layout.DistanceRect.yMin);
++                maxY = Mathf.Max(maxY, layout.DistanceRect.yMax);
+             }
+ 
+-            // The distance may be wider than a very short name; the last two pixels are for
+-            // the dot and the text shadow.
+-            float half = layout.Plate.width * 0.5f;
+-            if (layout.Distance != null)
+-                half = Mathf.Max(half, Mathf.Ceil(labelStyle.CalcSize(layout.Distance).x * 0.5f));
+-            layout.Bounds = Rect.MinMaxRect(-half - 1f, layout.Plate.yMin - 1f, half + 2f, DotSize);
++            minX = Mathf.Min(minX, layout.Line.xMin);
++            maxX = Mathf.Max(maxX, layout.Line.xMax);
++            minY = Mathf.Min(minY, layout.Line.yMin);
++            maxY = Mathf.Max(maxY, layout.Line.yMax);
++
++            layout.Bounds = Rect.MinMaxRect(minX - 1f, minY - 1f, maxX + 2f, maxY + 2f);
+             return layout;
+         }
+ 
+@@ -243,20 +332,47 @@ namespace RepoInsighware.Design
+ 
+         private static void DrawGroup(Vector2 screenPos, LabelLayout layout, Color color, Color previous)
+         {
+-            DrawDot(screenPos, color, previous.a);
++            // EspLabelProfile.Opacity dims the whole group (plate, text, dot and line)
++            // without touching the GUI.color the caller set.
++            float alpha = previous.a * EspLabelContext.Opacity;
+ 
+-            // The connector always runs straight up, so it is a plain one-pixel column.
+-            GUI.color = new Color(color.r, color.g, color.b, color.a * LineAlpha * previous.a);
+-            GUI.DrawTexture(
+-                new Rect(screenPos.x, screenPos.y + layout.LineTop, LineThickness, -layout.LineTop),
+-                Texture2D.whiteTexture,
+-                ScaleMode.StretchToFill);
++            if (EspLabelContext.Dot)
++                DrawDot(screenPos, color, alpha);
++
++            // The connector runs from the dot to the block, whatever anchor is used.
++            if (layout.Line.width > 0.5f || layout.Line.height > 0.5f)
++            {
++                GUI.color = new Color(color.r, color.g, color.b, color.a * LineAlpha * alpha);
++                GUI.DrawTexture(
++                    Offset(layout.Line, screenPos),
++                    Texture2D.whiteTexture,
++                    ScaleMode.StretchToFill);
++            }
+ 
+             Rect plate = Offset(layout.Plate, screenPos);
+-            DrawLabelBackground(plate, true, previous);
++
++            // EspLabelOutline: a hairline ring just outside the plate.
++            if (EspLabelContext.Outline)
++            {
++                Rect ring = new Rect(
++                    Mathf.Round(plate.x - 1.5f), Mathf.Round(plate.y - 1.5f),
++                    plate.width + 3f, plate.height + 3f);
++                GUI.color = new Color(color.r, color.g, color.b, 0.55f * alpha);
++                GUI.Box(ring, GUIContent.none, outlineStyle);
++            }
++
++            DrawLabelBackground(plate, true, new Color(1f, 1f, 1f, alpha));
++
++            // EspLabelShadow: a dark copy of the name one pixel down, so the text stays
++            // readable over bright walls.
++            if (EspLabelContext.Shadow)
++            {
++                GUI.color = new Color(0f, 0f, 0f, 0.70f * alpha);
++                GUI.Label(Offset(plate, new Vector2(1f, 1f)), layout.Name, labelStyle);
++            }
+ 
+             labelStyle.normal.textColor = Color.white;
+-            GUI.color = new Color(color.r, color.g, color.b, color.a * previous.a);
++            GUI.color = new Color(color.r, color.g, color.b, color.a * alpha);
+             GUI.Label(plate, layout.Name, labelStyle);
+ 
+             if (layout.Distance == null)
+@@ -264,14 +380,14 @@ namespace RepoInsighware.Design
+ 
+             // A 1px dark shadow keeps the bare distance readable on bright scenes.
+             Rect distance = Offset(layout.DistanceRect, screenPos);
+-            GUI.color = new Color(0f, 0f, 0f, 0.45f * previous.a);
++            GUI.color = new Color(0f, 0f, 0f, 0.45f * alpha);
+             GUI.Label(Offset(distance, Vector2.one), layout.Distance, labelStyle);
+ 
+             GUI.color = new Color(
+                 DistanceTextColor.r,
+                 DistanceTextColor.g,
+                 DistanceTextColor.b,
+-                DistanceTextColor.a * previous.a);
++                DistanceTextColor.a * alpha);
+             GUI.Label(distance, layout.Distance, labelStyle);
+         }
+ 
+@@ -363,6 +479,7 @@ namespace RepoInsighware.Design
+                 size.y);
+ 
+             Color previous = GUI.color;
++            float opacity = EspLabelContext.Opacity;
+             int parts = EspMask.Split(rect);
+             for (int i = 0; i < parts; i++)
+             {
+@@ -372,18 +489,18 @@ namespace RepoInsighware.Design
+                     Panel.r,
+                     Panel.g,
+                     Panel.b,
+-                    BackgroundAlpha * previous.a * color.a);
++                    BackgroundAlpha * previous.a * color.a * opacity);
+                 GUI.Box(rect, GUIContent.none, panelStyle);
+ 
+                 GUI.color = new Color(
+                     color.r,
+                     color.g,
+                     color.b,
+-                    0.62f * previous.a * color.a);
++                    0.62f * previous.a * color.a * opacity);
+                 GUI.Box(rect, GUIContent.none, outlineStyle);
+ 
+                 labelStyle.normal.textColor = Color.white;
+-                GUI.color = new Color(1f, 1f, 1f, previous.a * color.a);
++                GUI.color = new Color(1f, 1f, 1f, previous.a * color.a * opacity);
+                 GUI.Label(rect, layout.Content, labelStyle);
+ 
+                 EspMask.Leave();
+@@ -392,6 +509,43 @@ namespace RepoInsighware.Design
+             GUI.color = previous;
+         }
+ 
++        // Centre of a standalone chip (the box name / distance pair) around a box.
++        // Honours EspLabelContext.Anchor: with the anchor on the right the chips move
++        // to the right of the box instead of sitting above and below it.
++        // "secondary" is the distance chip; the name chip is the primary one.
++        public static Vector2 PlaceChip(Rect box, Vector2 size, bool secondary)
++        {
++            // The gap slider is measured between the object and the label, the chips
++            // used to stand 2px away from the box, so the first 8px of the slider keep
++            // the old spacing.
++            float spacing = Mathf.Max(1f, EspLabelContext.Gap - 8f);
++
++            int dirX = AnchorDirX(EspLabelContext.Anchor);
++            int dirY = AnchorDirY(EspLabelContext.Anchor);
++
++            if (dirY == 0)
++            {
++                float x = dirX < 0
++                    ? box.xMin - spacing - size.x * 0.5f
++                    : box.xMax + spacing + size.x * 0.5f;
++                float y = secondary
++                    ? box.center.y + spacing * 0.5f + size.y * 0.5f
++                    : box.center.y - spacing * 0.5f - size.y * 0.5f;
++                return new Vector2(Mathf.Round(x), Mathf.Round(y));
++            }
++
++            float centerX = dirX < 0 ? box.xMin + size.x * 0.5f
++                          : dirX > 0 ? box.xMax - size.x * 0.5f
++                          : box.center.x;
++
++            bool above = secondary ? dirY > 0 : dirY < 0;
++            float centerY = above
++                ? box.yMin - spacing - size.y * 0.5f
++                : box.yMax + spacing + size.y * 0.5f;
++
++            return new Vector2(Mathf.Round(centerX), Mathf.Round(centerY));
++        }
++
+         // Vertical extent of the whole label group above its anchor dot
+         // (plate + distance + gap). Lets a caller park a label cleanly
+         // underneath a box: anchor = box bottom + gap + TopExtent(text).
+@@ -528,8 +682,13 @@ namespace RepoInsighware.Design
+ 
+         private static int CurrentStyleKey()
+         {
+-            // FontStyle is 0..3 and TextAnchor 0..8, so 16 slots each are plenty.
+-            return FontSize * 64 + (int)FontStyle * 16 + (int)TextAlignment;
++            // FontStyle is 0..3, TextAnchor 0..8, anchor 0..7 and the gap 0..24, so the
++            // ranges below are wide enough for every combination. The anchor and the gap
++            // change the geometry, so they must invalidate the cached layout.
++            int key = FontSize * 64 + (int)FontStyle * 16 + (int)TextAlignment;
++            key = key * 8 + (int)EspLabelContext.Anchor;
++            key = key * 32 + Mathf.RoundToInt(EspLabelContext.Gap);
++            return key;
+         }
+ 
+         private static void RefreshStyleIfNeeded(bool force = false)
+diff --git a/Localization.cs b/Localization.cs
+index 33c3f3d..a442050 100644
+--- a/Localization.cs
++++ b/Localization.cs
+@@ -828,6 +828,45 @@ namespace RepoInsighware
+             { "Player Name", "Имя игрока" },
+             { "Player Ring", "Кольцо игрока" },
+             { "Player Snaplines", "Линии к игрокам" },
++            // ---- ESP tab: label look (Design/EspLabelProfile.cs) ----
++            { "Preset", "Пресет" },
++            { "Clean", "Чистый" },
++            { "Info", "Инфо" },
++            { "Ghost", "Призрак" },
++            { "Custom", "Кастом" },
++            { "Design", "Дизайн" },
++            { "own for monsters", "свои для «Монстров»" },
++            { "own for players", "свои для «Игроков»" },
++            { "own for items", "свои для «Предметов»" },
++            { "own for markers", "свои для «Меток мира»" },
++            { "Format", "Формат" },
++            { "Mode", "Режим" },
++            { "Own", "Свой" },
++            { "Theme", "Тема" },
++            { "By distance", "По дистанции" },
++            { "Mono", "Моно" },
++            { "Anchor", "Точка" },
++            { "Offset", "Отступ" },
++            { "Label opacity", "Прозрачность" },
++            { "Effects", "Эффекты" },
++            { "Shadow", "Тень" },
++            { "Outline", "Обводка" },
++            { "Dot", "Маркер" },
++            { "Reset look", "Сброс" },
++            { "Apply to all", "Всем" },
++            { "palette", "палитра ›" },
++            { "palette close", "палитра ‹" },
++            { "Top", "Сверху" },
++            { "Top right", "Сверху справа" },
++            { "Right", "Справа" },
++            { "Bottom right", "Снизу справа" },
++            { "Bottom", "Снизу" },
++            { "Bottom left", "Снизу слева" },
++            { "Left", "Слева" },
++            { "Top left", "Сверху слева" },
++            { "ESP Label Shadow", "Тень метки" },
++            { "ESP Label Outline", "Обводка метки" },
++            { "ESP Label Dot", "Маркер точки привязки" },
+             { "ESP Distance Opacity", "Прозрачность по дистанции ESP" },
+             { "Distance opacity", "Прозрачность по дистанции" },
+             { "Activate", "Активировать" },
+diff --git a/MainController.cs b/MainController.cs
+index 838d07e..75c2c34 100644
+--- a/MainController.cs
++++ b/MainController.cs
+@@ -234,6 +234,8 @@ namespace RepoInsighware
+         // ============================================================
+ 
+         private bool espPlayers;
++        // Own range of the player labels; players used to ignore any range limit.
++        private float espPlayerMaxDistance = 300f;
+         // Player label elements are chosen independently: names, distance and the
+         // soft bracket box each get their own toggle in the ESP subtab.
+         private bool espPlayerShowName;
+@@ -283,6 +285,22 @@ namespace RepoInsighware
+         private bool espShowName;
+         private bool espShowDistance;
+         private float espMaxDistance = 250f;
++
++        // ---- look of the labels, one profile per category (Design/EspLabelProfile.cs) ----
++        // The three ESP targets used to share one hard-coded look. Each category now
++        // keeps its own anchor, colour, mode, separator, opacity, gap and effects, so
++        // switching the target never changes the look of another category.
++        private EspLabelProfile espDesignMonster =
++            new EspLabelProfile(EspLabelDefaults.Monster);
++        private EspLabelProfile espDesignPlayer =
++            new EspLabelProfile(EspLabelDefaults.Player);
++        // Items keep their one-line "Name · 25m" plate, so their separator default is Dot.
++        private EspLabelProfile espDesignItem =
++            new EspLabelProfile(EspLabelDefaults.Item) { Separator = EspSeparator.Dot };
++
++        // Settings panel scrolling and the little colour palette of the colour row.
++        private float espPanelScroll;
++        private int espPaletteTarget = -1;
+         // Fixed label metrics: no longer user-adjustable (the Text Size and Height
+         // sliders were removed from the ESP tab).
+         private const float EspLabelHeightOffset = 0.3f;
+diff --git a/MainController_EspTab.cs b/MainController_EspTab.cs
+index 74d7e85..963b278 100644
+--- a/MainController_EspTab.cs
++++ b/MainController_EspTab.cs
+@@ -81,10 +81,9 @@ namespace RepoInsighware
+         private const float EspPreviewFarDistance = 18f;
+         private const float EspPreviewItemDistance = 11f;
+ 
+-        // Same colours as the in-game label overlays.
+-        private static readonly Color espPreviewMonsterText = new Color(0.82f, 0.65f, 0.62f, 0.92f);
+-        private static readonly Color espPreviewPlayerText = new Color(0.72f, 0.84f, 0.90f, 0.94f);
+-        private static readonly Color espPreviewItemText = new Color(0.82f, 0.76f, 0.60f, 0.93f);
++        // Label colours of the three categories used to live here; they are now part of
++        // the per-category look profile (Design/EspLabelProfile.cs -> EspLabelDefaults),
++        // so a colour picked in the ESP tab is used by the preview and by the overlay.
+         private static readonly Color espPreviewBody = new Color(0.50f, 0.50f, 0.55f, 1f);
+ 
+         // ============================================================
+@@ -185,17 +184,27 @@ namespace RepoInsighware
+                 settings.y, settings.width, settings.height));
+             try
+             {
++                // The settings card scrolls: the look block added rows and the page
++                // itself still fits the menu without a scrollbar.
+                 Rect inner = new Rect(
+-                    EspPanelPadX, EspPanelPadY,
++                    EspPanelPadX, EspPanelPadY - espPanelScroll,
+                     settings.width - EspPanelPadX * 2f, settings.height - EspPanelPadY * 2f);
+ 
++                float content;
+                 switch (espTarget)
+                 {
+-                    case EspTargetMonsters: DrawEspMonsterSettings(inner); break;
+-                    case EspTargetPlayers: DrawEspPlayerSettings(inner); break;
+-                    case EspTargetItems: DrawEspItemSettings(inner); break;
+-                    default: DrawEspWorldSettings(inner); break;
++                    case EspTargetMonsters: content = DrawEspMonsterSettings(inner); break;
++                    case EspTargetPlayers: content = DrawEspPlayerSettings(inner); break;
++                    case EspTargetItems: content = DrawEspItemSettings(inner); break;
++                    default: content = DrawEspWorldSettings(inner); break;
+                 }
++
++                // Group-local card rect: inside GUI.BeginGroup both the mouse position
++                // and every rect are relative to the group.
++                EspScrollPanel(
++                    new Rect(0f, 0f, settings.width, settings.height),
++                    settings.height - EspPanelPadY * 2f,
++                    content + EspPanelPadY + 2f);
+             }
+             finally
+             {
+@@ -215,6 +224,8 @@ namespace RepoInsighware
+ 
+             espTargetDirection = target > espTarget ? 1f : -1f;
+             espTarget = target;
++            espPanelScroll = 0f;
++            espPaletteTarget = -1;
+             Anim.RestartLocalTransition();
+         }
+ 
+@@ -278,7 +289,7 @@ namespace RepoInsighware
+             return Mathf.Clamp((innerHeight - rows) / gapCount, 6f, 12f);
+         }
+ 
+-        private void DrawEspMonsterSettings(Rect inner)
++        private float DrawEspMonsterSettings(Rect inner)
+         {
+             float gap = EspRowGap(inner.height);
+             float y = inner.y;
+@@ -286,6 +297,8 @@ namespace RepoInsighware
+             DrawEspMaster(inner, ref y, "Labels", "Monster Labels", ref espMonsters);
+             float restore = BeginEspDependent(espMonsters, "Monster Labels");
+ 
++            DrawEspPresetRow(inner, ref y, gap);
++
+             float x = BeginEspChipRow(inner, ref y, gap, "Show");
+             DrawEspChip(ref x, y, "Name", "Monster Name", ref espShowName);
+             DrawEspChip(ref x, y, "Distance", "Monster Distance", ref espShowDistance);
+@@ -301,12 +314,14 @@ namespace RepoInsighware
+             DrawEspSlider(inner, ref y, gap, "Range", "monster.range", ref espMaxDistance, 25f, 300f, 1f, "0m");
+             espUiAlpha = restore;
+ 
+-            DrawEspChamsSettings(
++            y = DrawEspChamsSettings(
+                 inner, y, gap, "Chams", "Monster Chams", ref monsterChams,
+                 ref monsterChamsShowVisible, ref monsterChamsOpacity, ref monsterChamsMaxDistance);
++
++            return DrawEspLookPanel(inner, y, gap, espDesignMonster, EspTargetMonsters);
+         }
+ 
+-        private void DrawEspPlayerSettings(Rect inner)
++        private float DrawEspPlayerSettings(Rect inner)
+         {
+             float gap = EspRowGap(inner.height);
+             float y = inner.y;
+@@ -314,6 +329,8 @@ namespace RepoInsighware
+             DrawEspMaster(inner, ref y, "Labels", "Show Players Through Walls", ref espPlayers);
+             float restore = BeginEspDependent(espPlayers, "Show Players Through Walls");
+ 
++            DrawEspPresetRow(inner, ref y, gap);
++
+             float x = BeginEspChipRow(inner, ref y, gap, "Show");
+             DrawEspChip(ref x, y, "Name", "Player Name", ref espPlayerShowName);
+             DrawEspChip(ref x, y, "Distance", "Player Distance", ref espPlayerShowDistance);
+@@ -321,14 +338,18 @@ namespace RepoInsighware
+             DrawEspChip(ref x, y, "Lines", "Player Snaplines", ref espPlayerSnaplines);
+             DrawEspChip(ref x, y, "Ring", "Player Ring", ref espPlayerRing);
+             y += EspRowHeight;
++
++            DrawEspSlider(inner, ref y, gap, "Range", "player.range", ref espPlayerMaxDistance, 25f, 300f, 1f, "0m");
+             espUiAlpha = restore;
+ 
+-            DrawEspChamsSettings(
++            y = DrawEspChamsSettings(
+                 inner, y, gap, "Chams", "Player Chams", ref playerChams,
+                 ref playerChamsShowVisible, ref playerChamsOpacity, ref playerChamsMaxDistance);
++
++            return DrawEspLookPanel(inner, y, gap, espDesignPlayer, EspTargetPlayers);
+         }
+ 
+-        private void DrawEspItemSettings(Rect inner)
++        private float DrawEspItemSettings(Rect inner)
+         {
+             float gap = EspRowGap(inner.height);
+             float y = inner.y;
+@@ -336,6 +357,8 @@ namespace RepoInsighware
+             DrawEspMaster(inner, ref y, "Labels", "Item Labels", ref espItems);
+             float restore = BeginEspDependent(espItems, "Item Labels");
+ 
++            DrawEspPresetRow(inner, ref y, gap);
++
+             float x = BeginEspChipRow(inner, ref y, gap, "Show");
+             DrawEspChip(ref x, y, "Name", "Item Name", ref espItemShowName);
+             DrawEspChip(ref x, y, "Value", "Item Value", ref espItemShowValue);
+@@ -363,12 +386,14 @@ namespace RepoInsighware
+ 
+             // Valuable chams are restricted to ValuableDirector's valuableList, rather
+             // than every physics-tagged prop.
+-            DrawEspChamsSettings(
++            y = DrawEspChamsSettings(
+                 inner, y, gap, "Valuable chams", "Valuable Chams", ref itemChams,
+                 ref itemChamsShowVisible, ref itemChamsOpacity, ref itemChamsMaxDistance);
++
++            return DrawEspLookPanel(inner, y, gap, espDesignItem, EspTargetItems);
+         }
+ 
+-        private void DrawEspChamsSettings(
++        private float DrawEspChamsSettings(
+             Rect inner,
+             float y,
+             float gap,
+@@ -396,9 +421,10 @@ namespace RepoInsighware
+             DrawEspSlider(inner, ref y, gap, "Opacity", statusName, ref opacity, 0.10f, 1.00f, 0.01f, "0%");
+             DrawEspSlider(inner, ref y, gap, "Range", statusName, ref maxDistance, 100f, 3000f, 10f, "0m");
+             espUiAlpha = restore;
++            return y;
+         }
+ 
+-        private void DrawEspWorldSettings(Rect inner)
++        private float DrawEspWorldSettings(Rect inner)
+         {
+             if (Event.current.type == EventType.Repaint)
+             {
+@@ -440,6 +466,8 @@ namespace RepoInsighware
+             row.y += rowHeight;
+             DrawEspWorldRow(row, EspWorldIcons.Skull, "Dead heads", "Dead Heads Through Walls",
+                 ref espDeadHeads, null, 0f, false);
++
++            return inner.height;
+         }
+ 
+         // Icon, name, optional teleport button and the marker switch. Returns true when
+@@ -499,6 +527,543 @@ namespace RepoInsighware
+             return pressed;
+         }
+ 
++        // ============================================================
++        // LABEL LOOK  (Design/EspLabelProfile.cs)
++        // ============================================================
++
++        private static readonly string[] EspAnchorNames =
++        {
++            "Top", "Top right", "Right", "Bottom right",
++            "Bottom", "Bottom left", "Left", "Top left"
++        };
++
++        private static readonly string[] EspColorModeNames =
++        {
++            "Own", "Theme", "By distance", "Mono"
++        };
++
++        private static readonly string[] EspSeparatorNames =
++        {
++            "·", "/", "|", "↵"
++        };
++
++        private static readonly string[] EspPresetNames =
++        {
++            "Clean", "Info", "Ghost", "Custom"
++        };
++
++        // Caption of the look block: "own for monsters" / "own for players" / ...
++        private static readonly string[] EspLookOwners =
++        {
++            "own for monsters", "own for players", "own for items", "own for markers"
++        };
++
++        private static Color EspLabelNeutral { get { return new Color(0.42f, 0.46f, 0.52f, 1f); } }
++
++        private EspLabelProfile EspDesign(int target)
++        {
++            switch (target)
++            {
++                case EspTargetPlayers: return espDesignPlayer;
++                case EspTargetItems: return espDesignItem;
++                default: return espDesignMonster;
++            }
++        }
++
++        private EspLabelProfile EspDesignCurrent()
++        {
++            return EspDesign(espTarget);
++        }
++
++        // Colour of a label of this category, honouring EspColorMode.
++        private Color EspLabelColor(EspLabelProfile design, float distance)
++        {
++            Color color;
++            switch (design.Mode)
++            {
++                case EspColorMode.Theme:
++                    color = UIThemeStyleRender.Accent;
++                    break;
++
++                case EspColorMode.Mono:
++                    color = new Color(0.93f, 0.95f, 0.98f, 1f);
++                    break;
++
++                case EspColorMode.Distance:
++                {
++                    float t = Mathf.Clamp01(distance / EspDistanceFadeReference) * 0.8f;
++                    color = Color.Lerp(design.Color, EspLabelNeutral, t);
++                    break;
++                }
++
++                default:
++                    color = design.Color;
++                    break;
++            }
++
++            color.a = design.Color.a > 0.01f ? design.Color.a : 0.92f;
++            return color;
++        }
++
++        // Any manual change of a functional control knocks the preset back to Custom.
++        private void EspTouch()
++        {
++            EspDesignCurrent().Preset = EspPreset.Custom;
++        }
++
++        private void ApplyEspPreset(EspPreset preset)
++        {
++            EspLabelProfile design = EspDesignCurrent();
++            design.Preset = preset;
++
++            switch (preset)
++            {
++                case EspPreset.Clean:
++                    SetEspContent(espTarget, true, false, false, false, false, false, true);
++                    design.Separator = EspSeparator.NewLine;
++                    design.Opacity = 1f;
++                    design.Gap = EspLabelDefaults.DefaultGap;
++                    design.Shadow = false;
++                    design.Outline = false;
++                    break;
++
++                case EspPreset.Info:
++                    SetEspContent(espTarget, true, true, false, true, true, true, true);
++                    design.Opacity = 1f;
++                    design.Gap = EspLabelDefaults.DefaultGap;
++                    design.Shadow = true;
++                    design.Outline = false;
++                    break;
++
++                case EspPreset.Ghost:
++                    SetEspContent(espTarget, true, true, true, true, false, false, true);
++                    design.Opacity = 0.72f;
++                    design.Gap = 7f;
++                    design.Shadow = false;
++                    design.Outline = true;
++                    break;
++
++                default:
++                    break;
++            }
++        }
++
++        // One place that knows which switches belong to which target.
++        private void SetEspContent(
++            int target, bool name, bool distance, bool lines, bool box, bool ring, bool health, bool value)
++        {
++            switch (target)
++            {
++                case EspTargetMonsters:
++                    espShowName = name;
++                    espShowDistance = distance;
++                    espMonsterSnaplines = lines;
++                    espMonsterBox = box;
++                    espMonsterRing = ring;
++                    espMonsterHealth = health;
++                    break;
++
++                case EspTargetPlayers:
++                    espPlayerShowName = name;
++                    espPlayerShowDistance = distance;
++                    espPlayerSnaplines = lines;
++                    espPlayerShowBox = box;
++                    espPlayerRing = ring;
++                    break;
++
++                default:
++                    espItemShowName = name;
++                    espItemShowDistance = distance;
++                    espItemShowValue = value;
++                    break;
++            }
++        }
++
++        private void ResetEspLook()
++        {
++            EspLabelProfile design = EspDesignCurrent();
++            design.ResetLook();
++
++            switch (espTarget)
++            {
++                case EspTargetPlayers: design.Color = EspLabelDefaults.Player; break;
++                case EspTargetItems: design.Color = EspLabelDefaults.Item; break;
++                default: design.Color = EspLabelDefaults.Monster; break;
++            }
++
++            // Items keep their one-line "Name · 25m" look, the other two their two lines.
++            design.Separator = espTarget == EspTargetItems ? EspSeparator.Dot : EspSeparator.NewLine;
++            design.Preset = EspPreset.Custom;
++            espPaletteTarget = -1;
++        }
++
++        // "Apply to every category": the look travels, the colours stay theirs.
++        private void ApplyEspLookToAll()
++        {
++            EspLabelProfile source = EspDesignCurrent();
++            EspLabelProfile[] all = { espDesignMonster, espDesignPlayer, espDesignItem };
++            for (int i = 0; i < all.Length; i++)
++            {
++                if (all[i] == source)
++                    continue;
++                all[i].CopyDesignFrom(source, false);
++            }
++        }
++
++        // Preset chips right under the master switch.
++        private void DrawEspPresetRow(Rect inner, ref float y, float gap)
++        {
++            EspLabelProfile design = EspDesignCurrent();
++            float x = BeginEspChipRow(inner, ref y, gap, "Preset");
++
++            for (int i = 0; i < EspPresetNames.Length; i++)
++            {
++                EspPreset preset = (EspPreset)(i + 1);
++                if (i == EspPresetNames.Length - 1)
++                    preset = EspPreset.Custom;
++
++                Rect rect = new Rect(x, y, EspTextWidth(Loc.T(EspPresetNames[i])) + 14f, EspRowHeight - 2f);
++                x = rect.xMax + 4f;
++
++                bool hover = rect.Contains(Event.current.mousePosition);
++                if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hover)
++                {
++                    Event.current.Use();
++                    ApplyEspPreset(preset);
++                }
++
++                if (Event.current.type != EventType.Repaint)
++                    continue;
++
++                DrawEspOptionChip(rect, Loc.T(EspPresetNames[i]), design.Preset == preset,
++                    hover, "preset" + i);
++            }
++
++            y += EspRowHeight;
++        }
++
++        // The whole look block: separator, colour, mode, anchor, sliders, effects, buttons.
++        private float DrawEspLookPanel(Rect inner, float y, float gap, EspLabelProfile design, int target)
++        {
++            y += gap * 1.5f;
++            if (Event.current.type == EventType.Repaint)
++                DrawEspLine(inner.x, Mathf.Round(y), inner.width);
++            y += gap * 1.5f;
++
++            if (Event.current.type == EventType.Repaint)
++            {
++                GUI.color = EspTint(UIThemeStyleRender.TextHeader);
++                GUI.Label(new Rect(inner.x, y, inner.width, 18f), Loc.T("Design"), espTitleStyle);
++                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
++                GUI.Label(
++                    new Rect(inner.x, y + 16f, inner.width, 14f),
++                    Loc.T(EspLookOwners[target]), espSmallStyle);
++            }
++
++            y += 34f;
++
++            y = DrawEspOptionRow(inner, y, gap, "Format", EspSeparatorNames,
++                (int)design.Separator, v =>
++                {
++                    design.Separator = (EspSeparator)v;
++                    design.Preset = EspPreset.Custom;
++                });
++
++            y = DrawEspColorRow(inner, y, gap, design, target);
++
++            y = DrawEspOptionRow(inner, y, gap, "Mode", EspColorModeNames,
++                (int)design.Mode, v =>
++                {
++                    design.Mode = (EspColorMode)v;
++                    design.Preset = EspPreset.Custom;
++                });
++
++            y = DrawEspAnchorRow(inner, y, gap, design);
++
++            y = DrawEspLookSlider(inner, y, gap, "Offset", "esp.gap", design.Gap,
++                EspLabelDefaults.MinGap, EspLabelDefaults.MaxGap, 1f, "0",
++                v => { design.Gap = v; design.Preset = EspPreset.Custom; });
++
++            y = DrawEspLookSlider(inner, y, gap, "Label opacity", "esp.opacity", design.Opacity,
++                EspLabelDefaults.MinOpacity, EspLabelDefaults.MaxOpacity, 0.05f, "P0",
++                v => { design.Opacity = v; design.Preset = EspPreset.Custom; });
++
++            // Effects: three small chips in one row.
++            float x = BeginEspChipRow(inner, ref y, gap, "Effects");
++            DrawEspChip(ref x, y, "Shadow", "ESP Label Shadow", ref design.Shadow);
++            DrawEspChip(ref x, y, "Outline", "ESP Label Outline", ref design.Outline);
++            DrawEspChip(ref x, y, "Dot", "ESP Label Dot", ref design.Dot);
++            y += EspRowHeight;
++
++            // Panel footer: reset this category, copy the look to the other two.
++            y += gap;
++            float buttonWidth = (inner.width - 6f) * 0.5f;
++            Rect resetRect = new Rect(inner.x, y, buttonWidth, 26f);
++            Rect allRect = new Rect(inner.x + buttonWidth + 6f, y, buttonWidth, 26f);
++
++            if (DrawActionButton(resetRect, Loc.T("Reset look"), UIThemeStyleRender.TextMuted))
++                ResetEspLook();
++            if (DrawActionButton(allRect, Loc.T("Apply to all"), UIThemeStyleRender.Accent))
++                ApplyEspLookToAll();
++
++            y += 26f + gap;
++            return y - inner.y;
++        }
++
++        // A row of mutually exclusive chips; apply receives the index of the picked one.
++        private float DrawEspOptionRow(
++            Rect inner, float y, float gap, string caption, string[] labels, int selected, Action<int> apply)
++        {
++            y += gap;
++            float rowY = y;
++
++            if (Event.current.type == EventType.Repaint)
++            {
++                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
++                GUI.Label(
++                    new Rect(inner.x, rowY, EspLabelColumn, EspRowHeight),
++                    Loc.T(caption), espTextStyle);
++            }
++
++            float x = inner.x + EspLabelColumn;
++            for (int i = 0; i < labels.Length; i++)
++            {
++                Rect rect = new Rect(x, rowY, EspTextWidth(Loc.T(labels[i])) + 16f, EspRowHeight - 2f);
++                x = rect.xMax + 4f;
++
++                bool hover = rect.Contains(Event.current.mousePosition);
++                if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hover)
++                {
++                    Event.current.Use();
++                    apply(i);
++                }
++
++                if (Event.current.type != EventType.Repaint)
++                    continue;
++
++                DrawEspOptionChip(rect, Loc.T(labels[i]), i == selected, hover, caption + i);
++            }
++
++            return rowY + EspRowHeight;
++        }
++
++        private void DrawEspOptionChip(Rect rect, string text, bool selected, bool hover, string key)
++        {
++            float hovered = Anim.HoverProgress(rect, key, hover, Anim.KindToggleHover);
++            float on = Anim.ValueProgress(rect, key, selected, KindEspValue, 0.10f);
++            Color accent = UIThemeStyleRender.Accent;
++
++            DrawEspFill(rect, EspGlass(0.16f * on + 0.06f * hovered));
++            GUI.color = EspTint(Color.Lerp(
++                EspGlass(0.14f), new Color(accent.r, accent.g, accent.b, 0.60f), on));
++            DrawRoundedSurface(rect, surfaceRingControl);
++
++            GUI.color = EspTint(Color.Lerp(
++                UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader,
++                Mathf.Max(on, hovered)));
++            GUI.Label(rect, text, espChipStyle);
++        }
++
++        // Colour row: swatch + mode name; clicking opens the little palette under it.
++        private float DrawEspColorRow(Rect inner, float y, float gap, EspLabelProfile design, int target)
++        {
++            y += gap;
++            Rect row = new Rect(inner.x, y, inner.width, EspRowHeight);
++            Rect button = new Rect(inner.x + EspLabelColumn, y, 150f, EspRowHeight - 2f);
++            bool open = espPaletteTarget == target;
++            bool hover = button.Contains(Event.current.mousePosition);
++
++            if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hover)
++            {
++                Event.current.Use();
++                espPaletteTarget = open ? -1 : target;
++                open = !open;
++            }
++
++            if (Event.current.type == EventType.Repaint)
++            {
++                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
++                GUI.Label(new Rect(inner.x, row.y, EspLabelColumn, EspRowHeight), Loc.T("Color"), espTextStyle);
++
++                Rect swatch = new Rect(button.x, Mathf.Round(button.center.y - 7f), 14f, 14f);
++                Color swatchFill = design.Mode == EspColorMode.Theme
++                    ? UIThemeStyleRender.Accent
++                    : EspLabelColor(design, 0f);
++                GUI.color = EspTint(new Color(swatchFill.r, swatchFill.g, swatchFill.b, 1f));
++                DrawRoundedSurface(swatch, surfaceFillControl);
++                GUI.color = EspTint(new Color(1f, 1f, 1f, 0.18f));
++                GUI.DrawTexture(
++                    new Rect(swatch.x, swatch.y, swatch.width, 1f), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
++
++                GUI.color = EspTint(Color.Lerp(
++                    UIThemeStyleRender.TextMuted, UIThemeStyleRender.TextHeader, hover ? 1f : 0f));
++                GUI.Label(
++                    new Rect(swatch.xMax + 8f, row.y, button.width - 20f, row.height),
++                    Loc.T(EspColorModeNames[(int)design.Mode]), espTextStyle);
++
++                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
++                GUI.Label(
++                    new Rect(row.xMax - 64f, row.y, 64f, row.height),
++                    open ? Loc.T("palette close") : Loc.T("palette"), espSmallStyle);
++            }
++
++            y += EspRowHeight;
++            if (!open)
++                return y;
++
++            // The palette itself: 7 fixed swatches and the theme accent.
++            float size = 18f;
++            float sx = inner.x + EspLabelColumn;
++            for (int i = 0; i <= EspLabelDefaults.Palette.Length; i++)
++            {
++                Rect cell = new Rect(sx, y + 2f, size, size);
++                sx += size + 4f;
++
++                bool cellHover = cell.Contains(Event.current.mousePosition);
++                if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && cellHover)
++                {
++                    Event.current.Use();
++                    design.Color = i < EspLabelDefaults.Palette.Length
++                        ? EspLabelDefaults.Palette[i]
++                        : UIThemeStyleRender.Accent;
++                    design.Mode = EspColorMode.Category;
++                    design.Preset = EspPreset.Custom;
++                    espPaletteTarget = -1;
++                }
++
++                if (Event.current.type != EventType.Repaint)
++                    continue;
++
++                Color swatchColor = i < EspLabelDefaults.Palette.Length
++                    ? EspLabelDefaults.Palette[i]
++                    : UIThemeStyleRender.Accent;
++
++                GUI.color = EspTint(new Color(1f, 1f, 1f, cellHover ? 1f : 0.85f));
++                DrawRoundedSurface(cell, surfaceFillControl);
++                GUI.color = EspTint(swatchColor);
++                DrawRoundedSurface(
++                    new Rect(cell.x + 1f, cell.y + 1f, cell.width - 2f, cell.height - 2f),
++                    surfaceFillControl);
++            }
++
++            return y + size + 6f;
++        }
++
++        // 8 anchor buttons in one row; each shows a dot in the corner it represents.
++        private float DrawEspAnchorRow(Rect inner, float y, float gap, EspLabelProfile design)
++        {
++            y += gap;
++            float rowY = y;
++
++            if (Event.current.type == EventType.Repaint)
++            {
++                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
++                GUI.Label(
++                    new Rect(inner.x, rowY, EspLabelColumn, EspRowHeight),
++                    Loc.T("Anchor"), espTextStyle);
++            }
++
++            const float cellGap = 3f;
++            float width = (inner.width - EspLabelColumn - cellGap * 7f) / 8f;
++            int count = EspAnchorNames.Length;
++
++            for (int i = 0; i < count; i++)
++            {
++                Rect cell = new Rect(
++                    inner.x + EspLabelColumn + i * (width + cellGap),
++                    rowY + 1f, width, EspRowHeight - 4f);
++
++                EspLabelAnchor anchor = (EspLabelAnchor)i;
++                bool hover = cell.Contains(Event.current.mousePosition);
++
++                if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && hover)
++                {
++                    Event.current.Use();
++                    design.Anchor = anchor;
++                    design.Preset = EspPreset.Custom;
++                }
++
++                if (Event.current.type != EventType.Repaint)
++                    continue;
++
++                bool selected = design.Anchor == anchor;
++                float on = Anim.ValueProgress(cell, "anchor" + i, selected, KindEspValue, 0.10f);
++                float hovered = Anim.HoverProgress(cell, "anchor" + i, hover, Anim.KindToggleHover);
++                Color accent = UIThemeStyleRender.Accent;
++
++                DrawEspFill(cell, EspGlass(0.16f * on + 0.06f * hovered));
++                GUI.color = EspTint(Color.Lerp(
++                    EspGlass(0.13f), new Color(accent.r, accent.g, accent.b, 0.60f), on));
++                DrawRoundedSurface(cell, surfaceRingControl);
++
++                // Tiny box + the dot where the label sits.
++                Rect box = new Rect(cell.x + 5f, cell.y + 4f, cell.width - 10f, cell.height - 8f);
++                GUI.color = EspTint(new Color(1f, 1f, 1f, 0.16f));
++                GUI.DrawTexture(new Rect(box.x, box.y, box.width, 1f), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
++                GUI.DrawTexture(new Rect(box.x, box.yMax - 1f, box.width, 1f), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
++                GUI.DrawTexture(new Rect(box.x, box.y, 1f, box.height), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
++                GUI.DrawTexture(new Rect(box.xMax - 1f, box.y, 1f, box.height), Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
++
++                int dirX = anchor == EspLabelAnchor.Left || anchor == EspLabelAnchor.TopLeft ||
++                           anchor == EspLabelAnchor.BottomLeft ? -1
++                         : anchor == EspLabelAnchor.Right || anchor == EspLabelAnchor.TopRight ||
++                           anchor == EspLabelAnchor.BottomRight ? 1 : 0;
++                int dirY = anchor == EspLabelAnchor.Top || anchor == EspLabelAnchor.TopLeft ||
++                           anchor == EspLabelAnchor.TopRight ? -1
++                         : anchor == EspLabelAnchor.Bottom || anchor == EspLabelAnchor.BottomLeft ||
++                           anchor == EspLabelAnchor.BottomRight ? 1 : 0;
++
++                float dotX = Mathf.Round(box.center.x + dirX * box.width * 0.5f);
++                float dotY = Mathf.Round(box.center.y + dirY * box.height * 0.5f);
++                GUI.color = EspTint(Color.Lerp(
++                    new Color(0.62f, 0.66f, 0.72f, 1f), accent, on));
++                DrawRoundedSurface(new Rect(dotX - 2f, dotY - 2f, 4f, 4f), surfaceFillControl);
++            }
++
++            return rowY + EspRowHeight;
++        }
++
++        // Slider that writes into a value callback instead of a field.
++        private float DrawEspLookSlider(
++            Rect inner, float y, float gap, string label, string key, float value,
++            float min, float max, float step, string format, Action<float> apply)
++        {
++            float current = value;
++            DrawEspSlider(inner, ref y, gap, label, key, ref current, min, max, step, format);
++            if (!Mathf.Approximately(current, value))
++                apply(current);
++            return y;
++        }
++
++        // Wheel scrolling for the settings card, plus a thin scrollbar hint.
++        private void EspScrollPanel(Rect card, float viewport, float contentHeight)
++        {
++            float max = Mathf.Max(0f, contentHeight - viewport);
++            Event e = Event.current;
++
++            if (e.type == EventType.ScrollWheel && card.Contains(e.mousePosition))
++            {
++                espPanelScroll = Mathf.Clamp(espPanelScroll + e.delta.y * 22f, 0f, max);
++                e.Use();
++            }
++
++            espPanelScroll = Mathf.Clamp(espPanelScroll, 0f, max);
++
++            if (max <= 0.5f || e.type != EventType.Repaint)
++                return;
++
++            float trackHeight = viewport - 10f;
++            float thumbHeight = Mathf.Max(28f, trackHeight * (viewport / Mathf.Max(1f, contentHeight)));
++            float t = espPanelScroll / max;
++            Rect thumb = new Rect(
++                card.xMax - 5f,
++                Mathf.Round(card.y + 5f + (trackHeight - thumbHeight) * t),
++                3f, Mathf.Round(thumbHeight));
++
++            GUI.color = EspTint(EspGlass(0.30f));
++            DrawRoundedSurface(thumb, surfaceFillControl);
++        }
++
+         // ============================================================
+         // CONTROLS
+         // ============================================================
+@@ -579,6 +1144,7 @@ namespace RepoInsighware
+             {
+                 e.Use();
+                 value = !value;
++                EspTouch();
+                 ApplyToggleEffects(statusName, value);
+             }
+ 
+@@ -821,6 +1387,10 @@ namespace RepoInsighware
+                 espUiAlpha = baseAlpha * transition;
+                 EspStageTransform map = new EspStageTransform(stage.width, stage.height);
+ 
++                // The preview draws with the look of the target it shows: anchor,
++                // colour, separator and opacity all come from that profile.
++                EspLabelContext.Use(EspDesign(espTarget));
++
+                 switch (espTarget)
+                 {
+                     case EspTargetMonsters: DrawEspMonsterPreview(map, stage); break;
+@@ -937,7 +1507,7 @@ namespace RepoInsighware
+             if (headLabelFade > 0.002f)
+             {
+                 DrawEspPreviewLabel(
+-                    head, text, espPreviewMonsterText,
++                    head, text, EspLabelColor(espDesignMonster, EspPreviewFarDistance),
+                     EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
+             }
+ 
+@@ -946,18 +1516,17 @@ namespace RepoInsighware
+             float splitLabelFade = label * boxFade;
+             if (splitLabelFade > 0.002f)
+             {
+-                float boxCenterX = figureRect.center.x;
+                 SyncEspFontSize(EspLabelFontSize);
+ 
++                Color labelColor = EspLabelColor(espDesignMonster, EspPreviewFarDistance);
++
+                 if (espShowName)
+                 {
+                     string nameText = BuildEspLabelText("Shadow Child", 0, false);
+                     Vector2 chipSize = ESPStyle.GetChipSize(nameText);
+-                    float chipCenterY = figureRect.yMin - 2f -
+-                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
+                     DrawEspPreviewChip(
+-                        new Vector2(boxCenterX, chipCenterY),
+-                        nameText, espPreviewMonsterText,
++                        ESPStyle.PlaceChip(figureRect, chipSize, false),
++                        nameText, labelColor,
+                         EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
+                 }
+ 
+@@ -966,13 +1535,9 @@ namespace RepoInsighware
+                     string distanceText = BuildEspLabelText(
+                         null, Mathf.RoundToInt(EspPreviewFarDistance), true);
+                     Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
+-                    float distanceExtent = ESPStyle.TopExtent(distanceText);
+-                    float distanceAnchorY = figureRect.yMax + 2f + distanceExtent;
+-                    float chipCenterY = distanceAnchorY -
+-                        distanceExtent + 1f + chipSize.y * 0.5f;
+                     DrawEspPreviewChip(
+-                        new Vector2(boxCenterX, chipCenterY),
+-                        distanceText, espPreviewMonsterText,
++                        ESPStyle.PlaceChip(figureRect, chipSize, true),
++                        distanceText, labelColor,
+                         EspPreviewFarDistance, EspLabelFontSize, splitLabelFade);
+                 }
+             }
+@@ -1049,25 +1614,24 @@ namespace RepoInsighware
+             if (headLabelFade > 0.002f)
+             {
+                 DrawEspPreviewLabel(
+-                    head, text, espPreviewPlayerText,
++                    head, text, EspLabelColor(espDesignPlayer, EspPreviewFarDistance),
+                     EspPreviewFarDistance, EspLabelFontSize, headLabelFade);
+             }
+ 
+             float boxLabelFade = label * boxFade;
+             if (boxLabelFade > 0.002f)
+             {
+-                float boxCenterX = box.center.x;
+                 SyncEspFontSize(EspLabelFontSize);
+ 
++                Color labelColor = EspLabelColor(espDesignPlayer, EspPreviewFarDistance);
++
+                 if (espPlayerShowName)
+                 {
+                     string nameText = BuildEspLabelText("Semibot", 0, false);
+                     Vector2 chipSize = ESPStyle.GetChipSize(nameText);
+-                    float chipCenterY = box.yMin - 2f -
+-                        ESPStyle.TopExtent(nameText) + 1f + chipSize.y * 0.5f;
+                     DrawEspPreviewChip(
+-                        new Vector2(boxCenterX, chipCenterY),
+-                        nameText, espPreviewPlayerText,
++                        ESPStyle.PlaceChip(box, chipSize, false),
++                        nameText, labelColor,
+                         EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
+                 }
+ 
+@@ -1076,13 +1640,9 @@ namespace RepoInsighware
+                     string distanceText = BuildEspLabelText(
+                         null, Mathf.RoundToInt(EspPreviewFarDistance), true);
+                     Vector2 chipSize = ESPStyle.GetChipSize(distanceText);
+-                    float distanceExtent = ESPStyle.TopExtent(distanceText);
+-                    float distanceAnchorY = box.yMax + 2f + distanceExtent;
+-                    float chipCenterY = distanceAnchorY -
+-                        distanceExtent + 1f + chipSize.y * 0.5f;
+                     DrawEspPreviewChip(
+-                        new Vector2(boxCenterX, chipCenterY),
+-                        distanceText, espPreviewPlayerText,
++                        ESPStyle.PlaceChip(box, chipSize, true),
++                        distanceText, labelColor,
+                         EspPreviewFarDistance, EspLabelFontSize, boxLabelFade);
+                 }
+             }
+@@ -1145,7 +1705,8 @@ namespace RepoInsighware
+             DrawEspPreviewLabel(
+                 map.Point(160f, 191f),
+                 BuildEspItemLabelText(primary, Mathf.RoundToInt(EspPreviewNearDistance), espItemShowDistance),
+-                espPreviewItemText, EspPreviewNearDistance, espItemFontSize, valuable);
++                EspLabelColor(espDesignItem, EspPreviewNearDistance),
++                EspPreviewNearDistance, espItemFontSize, valuable);
+ 
+             float regular = EspPreviewFade(
+                 "item.regular",
+@@ -1158,7 +1719,8 @@ namespace RepoInsighware
+                 BuildEspItemLabelText(
+                     espItemShowName ? "Medkit" : null,
+                     Mathf.RoundToInt(EspPreviewItemDistance), espItemShowDistance),
+-                espPreviewItemText, EspPreviewItemDistance, espItemFontSize, regular);
++                EspLabelColor(espDesignItem, EspPreviewItemDistance),
++                EspPreviewItemDistance, espItemFontSize, regular);
+         }
+ 
+         private void DrawEspWorldPreview(EspStageTransform map, Rect stage)
+diff --git a/MainController_Functions.cs b/MainController_Functions.cs
+index 64733f5..d1f88a9 100644
+--- a/MainController_Functions.cs
++++ b/MainController_Functions.cs
+@@ -6074,6 +6074,7 @@ namespace RepoInsighware
+             bool drawBox = espPlayerShowBox;
+             Color previousColor = GUI.color;
+             SyncEspFontSize(EspLabelFontSize);
++            EspLabelContext.Use(espDesignPlayer);
+ 
+             for (int i = 0; i < playerEntries.Count; i++)
+             {
+@@ -6116,12 +6117,17 @@ namespace RepoInsighware
+                     continue;
+ 
+                 float distance = Vector3.Distance(playerPosition, position);
++                if (distance > espPlayerMaxDistance)
++                    continue;
++
+                 int meters;
+                 Vector2 labelPos = SnapEsp(id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
+ 
++                // Dead players keep the muted grey, the rest use the colour of the
++                // player profile.
+                 Color labelColor = isDead
+                     ? new Color(0.60f, 0.65f, 0.70f, 0.88f)
+-                    : new Color(0.72f, 0.84f, 0.90f, 0.94f);
++                    : EspLabelColor(espDesignPlayer, distance);
+                 labelColor = ApplyEspDistanceFade(labelColor, distance);
+ 
+                 if (hasBox)
+@@ -6133,8 +6139,6 @@ namespace RepoInsighware
+ 
+                     // Box on: NAME rides ABOVE the box, DISTANCE sits BELOW it -
+                     // the same two-group layout as the monster ESP.
+-                    float boxCenterX = Mathf.Floor(boxRect.center.x);
+-
+                     if (espPlayerShowName)
+                     {
+                         string nameOnly = GetPlayerEspName(player);
+@@ -6142,10 +6146,8 @@ namespace RepoInsighware
+                         {
+                             string chipText = BuildEspLabelText(nameOnly, 0, false);
+                             Vector2 chipSize = ESPStyle.GetChipSize(chipText);
+-                            float chipCenterY = boxRect.yMin - 2f -
+-                                ESPStyle.TopExtent(chipText) + 1f + chipSize.y * 0.5f;
+                             ESPStyle.DrawChip(
+-                                new Vector2(boxCenterX, chipCenterY),
++                                ESPStyle.PlaceChip(boxRect, chipSize, false),
+                                 chipText,
+                                 labelColor);
+                         }
+@@ -6155,12 +6157,8 @@ namespace RepoInsighware
+                     {
+                         string distanceOnly = BuildEspLabelText(null, meters, true);
+                         Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
+-                        float distanceExtent = ESPStyle.TopExtent(distanceOnly);
+-                        float distanceAnchorY = boxRect.yMax + 2f + distanceExtent;
+-                        float chipCenterY = distanceAnchorY -
+-                            distanceExtent + 1f + chipSize.y * 0.5f;
+                         ESPStyle.DrawChip(
+-                            new Vector2(boxCenterX, chipCenterY),
++                            ESPStyle.PlaceChip(boxRect, chipSize, true),
+                             distanceOnly,
+                             labelColor);
+                     }
+@@ -6532,7 +6530,17 @@ namespace RepoInsighware
+             if (string.IsNullOrEmpty(primaryText))
+                 return distanceText;
+ 
+-            return primaryText + "\n[" + distanceText + "]";
++            switch (EspLabelContext.Separator)
++            {
++                case EspSeparator.Dot:
++                    return primaryText + " · " + distanceText;
++                case EspSeparator.Slash:
++                    return primaryText + " / " + distanceText;
++                case EspSeparator.Bar:
++                    return primaryText + " | " + distanceText;
++                default:
++                    return primaryText + "\n[" + distanceText + "]";
++            }
+         }
+ 
+         // IL1: item and pile labels keep the distance in the same glass plate.
+@@ -6548,14 +6556,20 @@ namespace RepoInsighware
+             if (string.IsNullOrEmpty(primaryText))
+                 return distanceText;
+ 
+-            return primaryText + " · " + distanceText;
++            // Items keep their one-line "Name · 25m" look with the default separator
++            // (Dot); picking another one in the ESP tab changes it like everywhere else.
++            if (EspLabelContext.Separator == EspSeparator.Dot)
++                return primaryText + " · " + distanceText;
++
++            return BuildEspLabelText(primaryText, roundedDistance, true);
+         }
+ 
+         private string GetMonsterEspLabel(int key, string name, float distance)
+         {
+             bool showName = espShowName;
+             bool showDistance = espShowDistance;
+-            int flags = (showName ? 1 : 0) | (showDistance ? 2 : 0);
++            int flags = (showName ? 1 : 0) | (showDistance ? 2 : 0) |
++                        ((int)EspLabelContext.Separator << 4);
+             int rounded = showDistance
+                 ? (int)Math.Round(distance, MidpointRounding.AwayFromZero)
+                 : 0;
+@@ -6633,7 +6647,8 @@ namespace RepoInsighware
+             // flags live in the cache key and take effect immediately.
+             bool showName = espPlayerShowName;
+             bool showDistance = espPlayerShowDistance;
+-            int flags = (showName ? 1 : 0) | (showDistance ? 2 : 0);
++            int flags = (showName ? 1 : 0) | (showDistance ? 2 : 0) |
++                        ((int)EspLabelContext.Separator << 4);
+             int rounded = showDistance ? Mathf.RoundToInt(distance) : 0;
+             int key = player.GetInstanceID();
+ 
+@@ -6682,6 +6697,7 @@ namespace RepoInsighware
+ 
+             Color previousColor = GUI.color;
+             SyncEspFontSize(EspLabelFontSize);
++            EspLabelContext.Use(espDesignMonster);
+ 
+             for (int i = 0; i < director.enemiesSpawned.Count; i++)
+             {
+@@ -6735,24 +6751,21 @@ namespace RepoInsighware
+                     int meters;
+                     Vector2 screenPos = SnapEsp(id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+ 
+-                    // Muted rose rather than a saturated red: readable at a
+-                    // glance without burning the eyes during long sessions.
+-                    Color labelColor = ApplyEspDistanceFade(new Color(0.82f, 0.65f, 0.62f, 0.92f), distance);
++                    // Colour of the monster profile (own / theme / distance / mono),
++                    // still softened by the distance opacity of the ESP tab.
++                    Color labelColor = ApplyEspDistanceFade(
++                        EspLabelColor(espDesignMonster, distance), distance);
+ 
+                     if (espMonsterBox && hasMonsterBounds)
+                     {
+                         // Box on: NAME rides ABOVE the box, DISTANCE sits
+                         // BELOW it - two small groups instead of one stack.
+-                        float boxCenterX = Mathf.Floor(monsterBounds.center.x);
+-
+                         if (espShowName && !string.IsNullOrEmpty(name))
+                         {
+                             string nameOnly = BuildEspLabelText(name, 0, false);
+                             Vector2 chipSize = ESPStyle.GetChipSize(nameOnly);
+-                            float chipCenterY = monsterBounds.yMin - 2f -
+-                                ESPStyle.TopExtent(nameOnly) + 1f + chipSize.y * 0.5f;
+                             ESPStyle.DrawChip(
+-                                new Vector2(boxCenterX, chipCenterY),
++                                ESPStyle.PlaceChip(monsterBounds, chipSize, false),
+                                 nameOnly,
+                                 labelColor);
+                         }
+@@ -6761,12 +6774,8 @@ namespace RepoInsighware
+                         {
+                             string distanceOnly = BuildEspLabelText(null, meters, true);
+                             Vector2 chipSize = ESPStyle.GetChipSize(distanceOnly);
+-                            float distanceExtent = ESPStyle.TopExtent(distanceOnly);
+-                            float distanceAnchorY = monsterBounds.yMax + 2f + distanceExtent;
+-                            float chipCenterY = distanceAnchorY -
+-                                distanceExtent + 1f + chipSize.y * 0.5f;
+                             ESPStyle.DrawChip(
+-                                new Vector2(boxCenterX, chipCenterY),
++                                ESPStyle.PlaceChip(monsterBounds, chipSize, true),
+                                 distanceOnly,
+                                 labelColor);
+                         }
+@@ -7471,6 +7480,7 @@ namespace RepoInsighware
+             int drawn = 0;
+             Color previous = GUI.color;
+             SyncEspFontSize(espItemFontSize);
++            EspLabelContext.Use(espDesignItem);
+ 
+             for (int c = 0; c < itemEspClusters.Count && drawn < espItemMaxLabels; c++)
+             {
+@@ -7720,7 +7730,7 @@ namespace RepoInsighware
+             return true;
+         }
+ 
+-        private static bool DrawItemLabel(Vector2 screenPos, string label, float distance)
++        private bool DrawItemLabel(Vector2 screenPos, string label, float distance)
+         {
+             if (string.IsNullOrEmpty(label))
+                 return false;
+@@ -7728,7 +7738,7 @@ namespace RepoInsighware
+             ESPStyle.DrawStyled(
+                 screenPos,
+                 label,
+-                ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance));
++                ApplyEspDistanceFade(EspLabelColor(espDesignItem, distance), distance));
+             return true;
+         }
+ 
+@@ -8114,7 +8124,8 @@ namespace RepoInsighware
+ 
+             int roundedValue = (showValue && total > 0.01f) ? Mathf.RoundToInt(total) : 0;
+             int roundedDistance = showDistance ? Mathf.RoundToInt(distance) : 0;
+-            int flags = (showName ? 1 : 0) | (showValue ? 2 : 0) | (showDistance ? 4 : 0);
++            int flags = (showName ? 1 : 0) | (showValue ? 2 : 0) | (showDistance ? 4 : 0) |
++                        ((int)EspLabelContext.Separator << 4);
+ 
+             if (cluster.CachedText != null && cluster.CachedFlags == flags &&
+                 cluster.CachedCount == count && cluster.CachedValue == roundedValue &&
+@@ -8159,7 +8170,8 @@ namespace RepoInsighware
+ 
+             int roundedValue = showValue ? Mathf.RoundToInt(value) : 0;
+             int roundedDistance = showDistance ? Mathf.RoundToInt(distance) : 0;
+-            int flags = (showName ? 1 : 0) | (showValue ? 2 : 0) | (showDistance ? 4 : 0);
++            int flags = (showName ? 1 : 0) | (showValue ? 2 : 0) | (showDistance ? 4 : 0) |
++                        ((int)EspLabelContext.Separator << 4);
+ 
+             if (cache.Text != null && cache.Flags == flags &&
+                 cache.Value == roundedValue && cache.Distance == roundedDistance)
