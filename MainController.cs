@@ -711,6 +711,21 @@ namespace RepoInsighware
         private string addMoneyInput = "1000";
         private string removeMoneyInput = "1000";
 
+        // Economy Command Deck state (unified balance input + Add / Remove / Set mode).
+        private const int EconomyMoneyModeAdd = 0;
+        private const int EconomyMoneyModeRemove = 1;
+        private const int EconomyMoneyModeSet = 2;
+        private static readonly string[] economyMoneyModeLabels = { "Add", "Remove", "Set" };
+        private int economyMoneyMode = EconomyMoneyModeAdd;
+        private string economyMoneyInput = "1000";
+
+        private GUIStyle economyHeroStyle;
+        private GUIStyle economyRightValueStyle;
+        private GUIStyle economyCaptionStyle;
+        private GUIStyle economySegmentStyle;
+        private GUIStyle economyCenteredFieldStyle;
+        private readonly GUIContent economyTempContent = new GUIContent();
+
         // ============================================================
         // TAX TOKEN CONTROLS
         // ============================================================
@@ -8931,18 +8946,334 @@ namespace RepoInsighware
             }
         }
 
+        private void EnsureEconomyStyles()
+        {
+            if (economyHeroStyle == null)
+            {
+                economyHeroStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    fontSize = 20,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                economyHeroStyle.normal.textColor = Color.white;
+                economyHeroStyle.hover.textColor = Color.white;
+                economyHeroStyle.active.textColor = Color.white;
+                economyHeroStyle.focused.textColor = Color.white;
+            }
+
+            if (economyRightValueStyle == null)
+            {
+                economyRightValueStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleRight,
+                    fontSize = 10,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                economyRightValueStyle.normal.textColor = Color.white;
+                economyRightValueStyle.hover.textColor = Color.white;
+                economyRightValueStyle.active.textColor = Color.white;
+                economyRightValueStyle.focused.textColor = Color.white;
+            }
+
+            if (economyCaptionStyle == null)
+            {
+                economyCaptionStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    fontSize = 9,
+                    fontStyle = FontStyle.Normal,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                economyCaptionStyle.normal.textColor = Color.white;
+                economyCaptionStyle.hover.textColor = Color.white;
+                economyCaptionStyle.active.textColor = Color.white;
+                economyCaptionStyle.focused.textColor = Color.white;
+            }
+
+            if (economySegmentStyle == null)
+            {
+                economySegmentStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 11,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                    padding = new RectOffset(4, 4, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0)
+                };
+                economySegmentStyle.normal.textColor = Color.white;
+                economySegmentStyle.hover.textColor = Color.white;
+                economySegmentStyle.active.textColor = Color.white;
+                economySegmentStyle.focused.textColor = Color.white;
+            }
+
+            if (modernFieldStyle != null &&
+                (economyCenteredFieldStyle == null ||
+                 economyCenteredFieldStyle.normal.background != fieldBackground))
+            {
+                economyCenteredFieldStyle = new GUIStyle(modernFieldStyle)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    padding = new RectOffset(4, 4, 2, 2)
+                };
+            }
+        }
+
+        private string DrawCenteredTextField(Rect rect, string value)
+        {
+            GUIStyle style = economyCenteredFieldStyle ?? modernFieldStyle;
+            if (style == null)
+                return GUI.TextField(rect, value);
+
+            Rect expanded = new Rect(rect.x, rect.y + 1f, rect.width, rect.height - 2f);
+            return GUI.TextField(expanded, value, style);
+        }
+
+        private void ApplyEconomyMoneyAction()
+        {
+            string value = economyMoneyInput ?? string.Empty;
+
+            switch (economyMoneyMode)
+            {
+                case EconomyMoneyModeRemove:
+                    removeMoneyInput = value;
+                    RemoveMoneyFromRoundEndLogic();
+                    break;
+
+                case EconomyMoneyModeSet:
+                    setMoneyInput = value;
+                    SetMoneyExact();
+                    break;
+
+                default:
+                    addMoneyInput = value;
+                    AddMoneyFromRoundEndLogic();
+                    break;
+            }
+
+            lootRefreshAt = 0f;
+        }
+
+        private void StepTaxTokenAmount(int delta)
+        {
+            int current;
+            if (!TryParseTaxTokenAmount(taxTokenAmountInput, out current))
+                current = 1;
+
+            int next = Mathf.Clamp(current + delta, 1, 1000);
+            taxTokenAmountInput = next.ToString();
+        }
+
+        // Liquid-glass segmented selector (Add / Remove / Set).
+        private void DrawEconomyModeSegment(Rect rect, string[] labels, ref int selectedIndex)
+        {
+            Event e = Event.current;
+            const float pad = 2f;
+            const float gap = 3f;
+            float segW = (rect.width - pad * 2f - gap * (labels.Length - 1)) / labels.Length;
+            float segH = rect.height - pad * 2f;
+
+            if (IsRepaintEvent())
+            {
+                Color previous = GUI.color;
+                float uiAlpha = previous.a;
+                if (statusBackground != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0.78f * uiAlpha);
+                    DrawRoundedSurface(rect, statusBackground);
+                }
+
+                if (surfaceRingControl != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, 0.06f * uiAlpha);
+                    DrawRoundedSurface(rect, surfaceRingControl);
+                }
+                GUI.color = previous;
+            }
+
+            Color accent = UIThemeStyleRender.Accent;
+
+            for (int i = 0; i < labels.Length; i++)
+            {
+                Rect segRect = new Rect(
+                    rect.x + pad + i * (segW + gap),
+                    rect.y + pad,
+                    segW,
+                    segH
+                );
+
+                bool hover = e != null && segRect.Contains(e.mousePosition);
+                if (e != null && e.type == EventType.MouseDown && e.button == 0 && hover)
+                {
+                    e.Use();
+                    selectedIndex = i;
+                    Anim.TriggerPress(segRect, labels[i], Anim.KindButtonPress);
+                }
+
+                if (!IsRepaintEvent())
+                    continue;
+
+                bool isSelected = selectedIndex == i;
+                float hoverT = Anim.HoverProgress(segRect, labels[i], hover, Anim.KindButtonHover);
+                float activeT = Anim.ValueProgress(segRect, labels[i], isSelected, Anim.KindToggleValue, 0.14f);
+                Color previous = GUI.color;
+                float uiAlpha = previous.a;
+
+                if (hoverT > 0.001f && activeT < 0.99f && panelHoverBackground != null)
+                {
+                    GUI.color = new Color(1f, 1f, 1f, hoverT * 0.36f * (1f - activeT) * uiAlpha);
+                    DrawRoundedSurface(segRect, panelHoverBackground);
+                }
+
+                if (activeT > 0.001f)
+                {
+                    if (toggleOnBackground != null)
+                    {
+                        GUI.color = new Color(1f, 1f, 1f, activeT * uiAlpha);
+                        DrawRoundedSurface(segRect, toggleOnBackground);
+                    }
+
+                    if (surfaceFillControl != null)
+                    {
+                        GUI.color = new Color(accent.r, accent.g, accent.b, activeT * 0.10f * uiAlpha);
+                        DrawRoundedSurface(segRect, surfaceFillControl);
+                    }
+
+                    if (surfaceRingControl != null)
+                    {
+                        GUI.color = new Color(accent.r, accent.g, accent.b, activeT * 0.34f * uiAlpha);
+                        DrawRoundedSurface(segRect, surfaceRingControl);
+                    }
+
+                    GUI.color = new Color(1f, 1f, 1f, activeT * 0.11f * uiAlpha);
+                    GUI.DrawTexture(
+                        new Rect(segRect.x + RadiusControl, segRect.y + 1f,
+                            Mathf.Max(0f, segRect.width - RadiusControl * 2f), 1f),
+                        Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+                    GUI.color = new Color(accent.r, accent.g, accent.b, activeT * 0.72f * uiAlpha);
+                    GUI.DrawTexture(
+                        new Rect(segRect.x + RadiusControl, segRect.yMax - 2f,
+                            Mathf.Max(0f, segRect.width - RadiusControl * 2f), 2f),
+                        Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+                }
+
+                Color textTint = Color.Lerp(
+                    UIThemeStyleRender.TextMuted,
+                    UIThemeStyleRender.TextHeader,
+                    Mathf.Max(activeT, hoverT * 0.85f)
+                );
+                GUI.color = new Color(textTint.r, textTint.g, textTint.b, textTint.a * uiAlpha);
+                GUI.Label(segRect, Loc.T(labels[i]), economySegmentStyle);
+                GUI.color = previous;
+            }
+        }
+
+        // Compact single-line slider used in the Economy VALUABLES row so the
+        // Invulnerable toggle and Price x slider share one crisp horizontal line.
+        private void DrawEconomyInlineSlider(
+            Rect rect,
+            string label,
+            ref float value,
+            float min,
+            float max,
+            string format)
+        {
+            const float labelW = 54f;
+            const float valueW = 48f;
+            const float innerGap = 6f;
+
+            GUI.Label(
+                new Rect(rect.x, rect.y, labelW, rect.height),
+                Loc.T(label),
+                bodyStyle
+            );
+
+            float trackX = rect.x + labelW + innerGap;
+            float trackW = Mathf.Max(40f, rect.width - labelW - valueW - innerGap * 2f);
+
+            value = GUI.HorizontalSlider(
+                new Rect(trackX, rect.y + 6f, trackW, 12f),
+                value,
+                min,
+                max,
+                modernSliderStyle,
+                modernSliderThumbStyle
+            );
+
+            if (IsRepaintEvent())
+            {
+                DrawSliderValueChip(
+                    new Rect(rect.xMax - valueW, rect.y + 1f, valueW, 20f),
+                    value.ToString(format)
+                );
+            }
+        }
+
+        // Quiet live balance readout pill tucked into the top-right header of BALANCE.
+        private void DrawEconomyBalancePill(Rect card)
+        {
+            if (!IsRepaintEvent() || !runCurrencyAvailable)
+                return;
+
+            string text = "$" + runCurrencyValue.ToString(Loc.T("N0"));
+            GUIStyle style = sliderValueStyle ?? featureStatusStyle;
+            economyTempContent.text = text;
+            float textW = style != null ? style.CalcSize(economyTempContent).x : 48f;
+            float pillW = Mathf.Clamp(textW + 16f, 54f, 118f);
+            Rect pill = new Rect(card.xMax - 12f - pillW, card.y + 6f, pillW, 19f);
+
+            Color previous = GUI.color;
+            float uiAlpha = previous.a;
+            Color accent = UIThemeStyleRender.Accent;
+            Color header = UIThemeStyleRender.TextHeader;
+
+            if (statusBackground != null)
+            {
+                GUI.color = new Color(1f, 1f, 1f, 0.86f * uiAlpha);
+                DrawRoundedSurface(pill, statusBackground);
+            }
+
+            if (surfaceRingControl != null)
+            {
+                GUI.color = new Color(accent.r, accent.g, accent.b, 0.22f * uiAlpha);
+                DrawRoundedSurface(pill, surfaceRingControl);
+            }
+
+            GUI.color = new Color(header.r, header.g, header.b, header.a * uiAlpha);
+            GUI.Label(pill, text, style);
+            GUI.color = previous;
+        }
+
+        // Command Deck layout: Hero telemetry + unified balance deck on top,
+        // full-width Valuables strip in the middle, Shop & Tax Tokens side by side below.
+        private const float EconomyGap = 9f;
+        private const float EconomyHeroHeight = 124f;
+        private const float EconomyValBaseHeight = 104f;
+        private const float EconomyBottomBaseHeight = 130f;
+
         private void DrawEconomyTab(Rect area)
         {
+            EnsureEconomyStyles();
+
             DrawPageHeader(
                 area,
                 "Economy",
                 "Valuables and money."
             );
-
-            // LOOT TOTALS
-            DrawLootCard(new Rect(area.x, area.y + 49f, area.width, 124f));
-
-            float cardTop = area.y + 49f + 136f;
 
             // Gear drawer expansions (Price x, Fast Token Spend), eased.
             float priceT = Anim.Smooth01(priceDrawerT);
@@ -8950,39 +9281,84 @@ namespace RepoInsighware
             float priceExtra = OverviewPriceDrawerHeight * priceT;
             float tokenExtra = OverviewTokenDrawerHeight * tokenT;
 
-            // VALUABLES
-            Rect valCard = new Rect(
-                area.x,
-                cardTop,
-                area.width,
-                184f + priceExtra
+            // ---- TOP HERO ROW: LOOT VALUE (left) + BALANCE (right) ----
+            float heroY = area.y + 49f;
+            float heroLeftW = Mathf.Floor((area.width - EconomyGap) * 0.43f);
+            float heroRightW = area.width - heroLeftW - EconomyGap;
+
+            Rect lootCard = new Rect(area.x, heroY, heroLeftW, EconomyHeroHeight);
+            DrawLootCard(lootCard);
+
+            Rect balanceCard = new Rect(
+                lootCard.xMax + EconomyGap,
+                heroY,
+                heroRightW,
+                EconomyHeroHeight
+            );
+            DrawCard(balanceCard, "BALANCE");
+            DrawEconomyBalancePill(balanceCard);
+
+            float balInnerX = balanceCard.x + 12f;
+            float balInnerW = balanceCard.width - 24f;
+
+            // Mode selector: Add / Remove / Set.
+            DrawEconomyModeSegment(
+                new Rect(balInnerX, balanceCard.y + 36f, balInnerW, 26f),
+                economyMoneyModeLabels,
+                ref economyMoneyMode
             );
 
+            // Amount input + single Apply button (no preset chips).
+            float applySlotW = HostSlotWidth(108f);
+            float inputW = Mathf.Max(80f, balInnerW - applySlotW - 8f);
+
+            economyMoneyInput = DrawModernTextField(
+                new Rect(balInnerX, balanceCard.y + 70f, inputW, 28f),
+                economyMoneyInput
+            );
+
+            Rect applyMoneyBtn = HostSlot(new Rect(
+                balInnerX + inputW + 8f,
+                balanceCard.y + 70f,
+                applySlotW,
+                28f
+            ));
+            if (DrawActionButton(applyMoneyBtn, "Apply", UIThemeStyleRender.Accent))
+                ApplyEconomyMoneyAction();
+            DrawHostBadge(applyMoneyBtn);
+
+            DrawRestrictionNote(
+                new Rect(balInnerX, balanceCard.y + 104f, balInnerW, 14f),
+                "Run currency changes: host / solo only."
+            );
+
+            // ---- MIDDLE ROW: VALUABLES ----
+            float valY = heroY + EconomyHeroHeight + EconomyGap;
+            Rect valCard = new Rect(
+                area.x,
+                valY,
+                area.width,
+                EconomyValBaseHeight + priceExtra
+            );
             DrawCard(valCard, "VALUABLES");
 
+            float valInnerX = valCard.x + 12f;
+            float valInnerW = valCard.width - 24f;
+            float row1Y = valCard.y + 36f;
+
+            float invulnW = Mathf.Clamp(Mathf.Floor(valInnerW * 0.34f), 170f, 240f);
             DrawToggle(
-                new Rect(
-                    valCard.x + 12f,
-                    valCard.y + 35f,
-                    valCard.width - 24f,
-                    20f
-                ),
+                new Rect(valInnerX, row1Y, invulnW, 22f),
                 "Invulnerable",
                 ref valuableNoDamage
             );
 
-            Rect priceRow = new Rect(
-                valCard.x + 12f,
-                valCard.y + 58f,
-                valCard.width - 24f,
-                22f
-            );
-
+            float priceX = valInnerX + invulnW + 12f;
+            float priceTotalW = valInnerW - invulnW - 12f;
             float prevMult = valuablePriceMultiplier;
 
-            DrawSlider(
-                new Rect(priceRow.x, priceRow.y, priceRow.width - 26f, priceRow.height),
-                0f,
+            DrawEconomyInlineSlider(
+                new Rect(priceX, row1Y, priceTotalW - 26f, 22f),
                 "Price x",
                 ref valuablePriceMultiplier,
                 0.1f,
@@ -8991,14 +9367,10 @@ namespace RepoInsighware
             );
 
             if (Mathf.Abs(valuablePriceMultiplier - prevMult) > 0.001f)
-            {
                 ApplyValuablePriceMultiplier();
-            }
 
-            // Price x gear: scope (cart only / everything) and the minimum
-            // value that is left untouched.
             if (DrawGearButton(
-                    new Rect(priceRow.xMax - 20f, priceRow.y, 20f, 20f),
+                    new Rect(valCard.xMax - 12f - 20f, row1Y + 1f, 20f, 20f),
                     ref priceGearHover, priceT))
             {
                 priceDrawerOpen = !priceDrawerOpen;
@@ -9008,274 +9380,70 @@ namespace RepoInsighware
             }
 
             if (priceT > 0.004f)
-                DrawPriceDrawer(valCard, priceRow.y + 22f, priceT);
+                DrawPriceDrawer(valCard, row1Y + 24f, priceT);
 
-            float priceActionWidth = (valCard.width - 30f) * 0.5f;
-            Rect setPricesZeroBtn = HostSlot(new Rect(
-                valCard.x + 12f,
-                valCard.y + 88f + priceExtra,
-                priceActionWidth,
-                24f
-            ));
-            if (DrawActionButton(
-                setPricesZeroBtn,
-                "Set Prices to 0",
-                UIThemeStyleRender.Accent))
+            // Balanced 3-button triad: Set to 0 | Reset x1 | Set to Max.
+            const float triGap = 8f;
+            float triW = (valInnerW - triGap * 2f) / 3f;
+            float triY = valCard.y + 66f + priceExtra;
+
+            Rect setPricesZeroBtn = HostSlot(new Rect(valInnerX, triY, triW, 26f));
+            if (DrawActionButton(setPricesZeroBtn, "Set Prices to 0", UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
                 SetAllValuablesPrice(false);
             }
             DrawHostBadge(setPricesZeroBtn);
 
-            Rect setPricesMaxBtn = HostSlot(new Rect(
-                valCard.x + 18f + priceActionWidth,
-                valCard.y + 88f + priceExtra,
-                priceActionWidth,
-                24f
-            ));
-            if (DrawActionButton(
-                setPricesMaxBtn,
-                "Set Prices to Max",
-                UIThemeStyleRender.Accent))
+            Rect resetMultBtn = new Rect(valInnerX + triW + triGap, triY, triW, 26f);
+            if (DrawActionButton(resetMultBtn, "Reset x1", UIThemeStyleRender.TextMuted))
+            {
+                valuablePriceMultiplier = 1f;
+                ApplyValuablePriceMultiplier();
+            }
+
+            Rect setPricesMaxBtn = HostSlot(new Rect(valInnerX + (triW + triGap) * 2f, triY, triW, 26f));
+            if (DrawActionButton(setPricesMaxBtn, "Set Prices to Max", UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
                 SetAllValuablesPrice(true);
             }
             DrawHostBadge(setPricesMaxBtn);
 
-            if (DrawActionButton(
-                new Rect(
-                    valCard.x + 12f,
-                    valCard.y + 116f + priceExtra,
-                    valCard.width - 24f,
-                    24f
-                ),
-                "Reset Multiplier (x1)",
-                UIThemeStyleRender.Accent))
-            {
-                valuablePriceMultiplier = 1f;
-                ApplyValuablePriceMultiplier();
-            }
-
-            DrawRestrictionNote(
-                new Rect(valCard.x + 12f, valCard.y + 143f + priceExtra, valCard.width - 24f, 12f),
-                "Price changes: host / solo only."
-            );
-
-            GUI.Label(
-                new Rect(
-                    valCard.x + 12f,
-                    valCard.y + 156f + priceExtra,
-                    valCard.width - 24f,
-                    22f
-                ),
-                Loc.T("Multiplier applies to current prices. Slider: x0.1 to x10."),
-                bodyStyle
-            );
-
-            // MONEY
-            float moneyY = cardTop + 196f + priceExtra;
-
-            Rect moneyCard = new Rect(
-                area.x,
-                moneyY,
-                area.width,
-                150f
-            );
-
-            DrawCard(moneyCard, "MONEY");
-
-            GUI.Label(
-                new Rect(
-                    moneyCard.x + 12f,
-                    moneyCard.y + 35f,
-                    95f,
-                    22f
-                ),
-                Loc.T("Add amount"),
-                bodyStyle
-            );
-
-            addMoneyInput = DrawModernTextField(
-                new Rect(
-                    moneyCard.x + 105f,
-                    moneyCard.y + 35f,
-                    180f,
-                    24f
-                ),
-                addMoneyInput
-            );
-
-            Rect addMoneyBtn = HostSlot(new Rect(
-                moneyCard.x + 293f,
-                moneyCard.y + 34f,
-                170f,
-                26f
-            ));
-            if (DrawActionButton(
-                addMoneyBtn,
-                "Add money",
-                UIThemeStyleRender.Accent))
-            {
-                AddMoneyFromRoundEndLogic();
-            }
-            DrawHostBadge(addMoneyBtn);
-
-            GUI.Label(
-                new Rect(
-                    moneyCard.x + 12f,
-                    moneyCard.y + 67f,
-                    95f,
-                    22f
-                ),
-                Loc.T("Remove amount"),
-                bodyStyle
-            );
-
-            removeMoneyInput = DrawModernTextField(
-                new Rect(
-                    moneyCard.x + 105f,
-                    moneyCard.y + 67f,
-                    180f,
-                    24f
-                ),
-                removeMoneyInput
-            );
-
-            Rect removeMoneyBtn = HostSlot(new Rect(
-                moneyCard.x + 293f,
-                moneyCard.y + 66f,
-                170f,
-                26f
-            ));
-            if (DrawActionButton(
-                removeMoneyBtn,
-                "Remove money",
-                UIThemeStyleRender.Accent))
-            {
-                RemoveMoneyFromRoundEndLogic();
-            }
-            DrawHostBadge(removeMoneyBtn);
-
-            GUI.Label(
-                new Rect(moneyCard.x + 12f, moneyCard.y + 99f, 95f, 22f),
-                Loc.T("Set balance"),
-                bodyStyle
-            );
-
-            setMoneyInput = DrawModernTextField(
-                new Rect(moneyCard.x + 105f, moneyCard.y + 99f, 180f, 24f),
-                setMoneyInput
-            );
-
-            Rect setMoneyBtn = HostSlot(new Rect(moneyCard.x + 293f, moneyCard.y + 98f, 170f, 26f));
-            if (DrawActionButton(
-                setMoneyBtn,
-                "Set money",
-                UIThemeStyleRender.Accent))
-            {
-                SetMoneyExact();
-            }
-            DrawHostBadge(setMoneyBtn);
-
-            DrawRestrictionNote(
-                new Rect(moneyCard.x + 12f, moneyCard.y + 128f, moneyCard.width - 24f, 12f),
-                "Run currency changes: host / solo only."
-            );
-
-            // TAX TOKENS: local profile only. No network recipient-grant controls.
-            float tokenY = moneyY + 162f;
-
-            Rect tokenCard = new Rect(
-                area.x,
-                tokenY,
-                area.width,
-                96f
-            );
-
-            DrawCard(tokenCard, "TAX TOKENS");
-
-            float topY = tokenCard.y + 35f;
-            GUI.Label(
-                new Rect(tokenCard.x + 12f, topY, 48f, 22f),
-                Loc.T("Amount"),
-                bodyStyle
-            );
-
-            taxTokenAmountInput = DrawModernTextField(
-                new Rect(tokenCard.x + 61f, topY, 82f, 24f),
-                taxTokenAmountInput
-            );
-
-            float tokenGap = 6f;
-            float labelColW = 62f;
-            // HostSlot() takes the badge gutter out of each column.
-            float tokenButtonW =
-                (tokenCard.width - 24f - labelColW - tokenGap * 3f) / 4f;
-
-            GUI.Label(
-                new Rect(tokenCard.x + 12f, tokenCard.y + 62f, labelColW, 24f),
-                Loc.T("SELF"),
-                bodyStyle
-            );
-
-            for (int i = 0; i < taxTokenLabels.Length; i++)
-            {
-                float tokenX = tokenCard.x + 12f + labelColW + i * (tokenButtonW + tokenGap);
-                Rect tokenBtn = HostSlot(new Rect(tokenX, tokenCard.y + 61f, tokenButtonW, 24f));
-                if (DrawActionButton(
-                    tokenBtn,
-                    taxTokenLabels[i],
-                    UIThemeStyleRender.Accent))
-                {
-                    GiveTaxTokens(i);
-                }
-                DrawHostBadge(tokenBtn);
-            }
-
-            // SHOP: keep the existing no-deduction mode and add a separate
-            // option for purchases when the run balance is insufficient.
-            float shopY = tokenY + 108f;
+            // ---- BOTTOM ROW: SHOP (left) + TAX TOKENS (right) ----
+            float bottomY = valY + valCard.height + EconomyGap;
+            float bottomLeftW = Mathf.Floor((area.width - EconomyGap) * 0.50f);
+            float bottomRightW = area.width - bottomLeftW - EconomyGap;
 
             Rect shopCard = new Rect(
                 area.x,
-                shopY,
-                area.width,
-                132f + tokenExtra
+                bottomY,
+                bottomLeftW,
+                EconomyBottomBaseHeight + tokenExtra
             );
-
             DrawCard(shopCard, "SHOP");
 
-            Rect freeShopRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 32f,
-                shopCard.width - 24f, 20f));
-            DrawToggle(
-                freeShopRow,
-                "Free Shop (all items are free)",
-                ref freeShop
-            );
+            float shopInnerX = shopCard.x + 12f;
+            float shopInnerW = shopCard.width - 24f;
+
+            Rect freeShopRow = HostSlot(new Rect(shopInnerX, shopCard.y + 36f, shopInnerW, 24f));
+            DrawToggle(freeShopRow, "Free Shop", ref freeShop);
             DrawHostBadge(freeShopRow);
 
-            Rect buyWithoutFundsRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 55f,
-                shopCard.width - 24f, 20f));
-            DrawToggle(
-                buyWithoutFundsRow,
-                "Buy Without Funds (keep current balance)",
-                ref shopBuyWithoutFunds
-            );
+            Rect buyWithoutFundsRow = HostSlot(new Rect(shopInnerX, shopCard.y + 65f, shopInnerW, 24f));
+            DrawToggle(buyWithoutFundsRow, "Buy Without Funds", ref shopBuyWithoutFunds);
             DrawHostBadge(buyWithoutFundsRow);
 
-            Rect fastTokenRow = HostSlot(new Rect(shopCard.x + 12f, shopCard.y + 80f,
-                shopCard.width - 24f, 20f));
+            Rect fastTokenRow = HostSlot(new Rect(shopInnerX, shopCard.y + 94f, shopInnerW, 24f));
             DrawToggle(
-                new Rect(fastTokenRow.x, fastTokenRow.y, fastTokenRow.width - 26f, 20f),
-                "Fast Token Spend (skip machine cooldown)",
+                new Rect(fastTokenRow.x, fastTokenRow.y, fastTokenRow.width - 26f, 24f),
+                "Fast Token Spend",
                 ref fastTokenSpend
             );
             DrawHostBadge(fastTokenRow);
 
-            // Fast Token Spend gear: the "Spend All Tokens Now" function.
             if (DrawGearButton(
-                    new Rect(fastTokenRow.xMax - 20f, fastTokenRow.y, 20f, 20f),
+                    new Rect(fastTokenRow.xMax - 20f, fastTokenRow.y + 2f, 20f, 20f),
                     ref tokenGearHover, tokenT))
             {
                 tokenDrawerOpen = !tokenDrawerOpen;
@@ -9285,16 +9453,65 @@ namespace RepoInsighware
             }
 
             if (tokenT > 0.004f)
-                DrawTokenDrawer(shopCard, fastTokenRow.y + 20f, tokenT);
+                DrawTokenDrawer(shopCard, fastTokenRow.y + 26f, tokenT);
 
-            GUI.Label(
-                new Rect(shopCard.x + 12f, shopCard.y + 105f + tokenExtra,
-                    shopCard.width - 24f, 18f),
-                Loc.T("Tokens can be inserted into the reward machine without waiting for its animation."),
-                bodyStyle
+            // TAX TOKENS: local profile only, header stepper + 2x2 rarity deck.
+            Rect tokenCard = new Rect(
+                shopCard.xMax + EconomyGap,
+                bottomY,
+                bottomRightW,
+                EconomyBottomBaseHeight
+            );
+            DrawCard(tokenCard, "TAX TOKENS");
+
+            // Compact [-][qty][+] stepper in the top-right header.
+            const float stepBtnW = 22f;
+            const float stepFieldW = 44f;
+            const float stepGap = 3f;
+            float stepTotalW = stepBtnW * 2f + stepFieldW + stepGap * 2f;
+            float stepX = tokenCard.xMax - 12f - stepTotalW;
+            float stepY = tokenCard.y + 6f;
+
+            if (DrawStepButton(new Rect(stepX, stepY, stepBtnW, 22f), false, UIThemeStyleRender.Accent))
+                StepTaxTokenAmount(-1);
+
+            taxTokenAmountInput = DrawCenteredTextField(
+                new Rect(stepX + stepBtnW + stepGap, stepY, stepFieldW, 22f),
+                taxTokenAmountInput
             );
 
-            float statusY = shopY - area.y + 132f + tokenExtra + 8f;
+            if (DrawStepButton(new Rect(stepX + stepBtnW + stepFieldW + stepGap * 2f, stepY, stepBtnW, 22f), true, UIThemeStyleRender.Accent))
+                StepTaxTokenAmount(1);
+
+            // 2x2 rarity action grid.
+            const float gridColGap = 8f;
+            const float gridRowGap = 6f;
+            float tokInnerX = tokenCard.x + 12f;
+            float tokInnerW = tokenCard.width - 24f;
+            float tokBtnW = (tokInnerW - gridColGap) * 0.5f;
+            float tokGridY = tokenCard.y + 36f;
+
+            for (int i = 0; i < taxTokenLabels.Length; i++)
+            {
+                int col = i & 1;
+                int row = i >> 1;
+                Rect tokenBtn = HostSlot(new Rect(
+                    tokInnerX + col * (tokBtnW + gridColGap),
+                    tokGridY + row * (28f + gridRowGap),
+                    tokBtnW,
+                    28f
+                ));
+                if (DrawActionButton(tokenBtn, taxTokenLabels[i], UIThemeStyleRender.Accent))
+                    GiveTaxTokens(i);
+                DrawHostBadge(tokenBtn);
+            }
+
+            DrawRestrictionNote(
+                new Rect(tokInnerX, tokenCard.y + 106f, tokInnerW, 14f),
+                "Grants to self · host / solo only."
+            );
+
+            float statusY = bottomY - area.y + EconomyBottomBaseHeight + tokenExtra + EconomyGap;
             DrawStatus(area, statusY);
         }
 
@@ -9324,14 +9541,14 @@ namespace RepoInsighware
                 Rect spendBtn = new Rect(12f, 7f + slide, width - 24f, 24f);
                 string spendLabel = tokenSpendAllActive
                     ? "Spending " + tokenSpendAllDone + " / " + tokenSpendAllTotal + " ..."
-                    : "Spend All Tokens Now (3 steps / 1.7 s)";
+                    : "Spend All Tokens Now";
                 if (DrawActionButton(spendBtn, spendLabel, UIThemeStyleRender.Accent, !tokenSpendAllActive))
                     StartSpendAllTokens();
 
                 GUI.Label(
                     new Rect(12f, 34f + slide, width - 24f, 16f),
-                    Loc.T("Spends every Tax Token in three small steps so the game never freezes."),
-                    bodyStyle);
+                    Loc.T("3 steps / 1.7s — prevents freezes."),
+                    featureStatusStyle ?? bodyStyle);
             });
         }
 
@@ -9342,11 +9559,12 @@ namespace RepoInsighware
             return 606f + RapidFireDrawerHeight * Anim.Smooth01(rapidFireDrawerT);
         }
 
-        // Keep this sequence identical to DrawEconomyTab(): five workflow steps,
-        // plus the status row and the two independently expanding drawers.
+        // Keep this sequence identical to DrawEconomyTab(): page header (49) +
+        // Hero row (124) + Valuables (104) + Bottom row (130) + gaps (27) +
+        // status bar (28) + margin (6) = 468, plus the two expanding drawers.
         private float GetEconomyContentHeight()
         {
-            return 834f +
+            return 468f +
                    OverviewPriceDrawerHeight * Anim.Smooth01(priceDrawerT) +
                    OverviewTokenDrawerHeight * Anim.Smooth01(tokenDrawerT);
         }

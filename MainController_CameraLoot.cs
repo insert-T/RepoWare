@@ -403,6 +403,8 @@ namespace RepoInsighware
         private int lootLevelCount;
         private long lootCartValue;
         private int lootCartCount;
+        private bool runCurrencyAvailable;
+        private int runCurrencyValue;
         private string setMoneyInput = "100";
         private bool quotaSpawnRunning;
         private Value quotaValuePreset;
@@ -446,6 +448,17 @@ namespace RepoInsighware
 
                 lootCartCount++;
                 lootCartValue += ReadGame(cart, "haulCurrent", 0);
+            }
+
+            runCurrencyAvailable = false;
+            if (StatsManager.instance != null)
+            {
+                try
+                {
+                    runCurrencyValue = SemiFunc.StatGetRunCurrency();
+                    runCurrencyAvailable = true;
+                }
+                catch { }
             }
         }
 
@@ -686,33 +699,100 @@ namespace RepoInsighware
             }
         }
 
-        // Economy card with loot totals and the quota teleport button.
+        // Economy Hero card: prominent level loot total, cart haul and extraction quota bar.
         private void DrawLootCard(Rect card)
         {
             RefreshLootTotals();
 
-            // Everything below is text; the quota lookup walks the haul list.
+            // Everything below is display-only; the quota lookup walks the haul list.
             if (!IsRepaintEvent())
                 return;
 
+            EnsureEconomyStyles();
             DrawCard(card, "LOOT VALUE");
 
+            Color previous = GUI.color;
+            float uiAlpha = previous.a;
+            Color muted = UIThemeStyleRender.TextMuted;
+            Color header = UIThemeStyleRender.TextHeader;
+            Color mutedTint = new Color(muted.r, muted.g, muted.b, muted.a * uiAlpha);
+            Color headerTint = new Color(header.r, header.g, header.b, header.a * uiAlpha);
             float x = card.x + 12f;
             float width = card.width - 24f;
+            string numFmt = Loc.T("N0");
 
-            GUI.Label(new Rect(x, card.y + 33f, width, 20f),
-                Loc.T("On level: $") + lootLevelValue.ToString(Loc.T("N0")) + Loc.T("  (") + lootLevelCount + Loc.T(" items)"), bodyStyle);
-            GUI.Label(new Rect(x, card.y + 53f, width, 20f),
-                Loc.T("In carts: $") + lootCartValue.ToString(Loc.T("N0")) + Loc.T("  (carts: ") + lootCartCount + Loc.T(")"), bodyStyle);
+            // Hero caption + primary level loot value.
+            GUI.color = mutedTint;
+            GUI.Label(
+                new Rect(x, card.y + 32f, width, 13f),
+                Loc.T("ON LEVEL") + " · " + lootLevelCount + " " + Loc.T("items"),
+                economyCaptionStyle
+            );
 
+            GUI.color = headerTint;
+            GUI.Label(
+                new Rect(x, card.y + 44f, width, 26f),
+                "$" + lootLevelValue.ToString(numFmt),
+                economyHeroStyle
+            );
+
+            // Secondary row: loot currently in carts.
+            float cartsY = card.y + 73f;
+            GUI.color = mutedTint;
+            GUI.Label(
+                new Rect(x, cartsY, width * 0.54f, 16f),
+                Loc.T("IN CARTS") + " (" + lootCartCount + ")",
+                economyCaptionStyle
+            );
+
+            GUI.color = headerTint;
+            GUI.Label(
+                new Rect(x + width * 0.44f, cartsY, width * 0.56f, 16f),
+                "$" + lootCartValue.ToString(numFmt),
+                economyRightValueStyle
+            );
+
+            // Tertiary row: active extraction point quota + slim Liquid Glass progress bar.
             bool active = TryGetActiveQuota(out _, out int goal, out int placed, out _);
-            GUI.Label(new Rect(x, card.y + 73f, width, 20f),
-                active
-                    ? Loc.T("Extraction: $") + placed.ToString(Loc.T("N0")) + Loc.T(" of $") + goal.ToString(Loc.T("N0"))
-                    : Loc.T("Extraction: no active point"),
-                bodyStyle);
+            float extractY = card.y + 92f;
+            GUI.color = mutedTint;
+            GUI.Label(
+                new Rect(x, extractY, width * 0.44f, 16f),
+                Loc.T("EXTRACTION"),
+                economyCaptionStyle
+            );
 
-            // The quota loot action moved to the Collectors tab (Spawn Loot For Quota).
+            GUI.color = active ? headerTint : mutedTint;
+            string quotaText = active
+                ? "$" + placed.ToString(numFmt) + " / $" + goal.ToString(numFmt)
+                : Loc.T("No active point");
+            GUI.Label(
+                new Rect(x + width * 0.40f, extractY, width * 0.60f, 16f),
+                quotaText,
+                economyRightValueStyle
+            );
+
+            Rect barTrack = new Rect(x, card.yMax - 12f, width, 4f);
+            GUI.color = new Color(1f, 1f, 1f, 0.08f * uiAlpha);
+            GUI.DrawTexture(barTrack, Texture2D.whiteTexture, ScaleMode.StretchToFill, true);
+
+            if (active && goal > 0)
+            {
+                float progress = Mathf.Clamp01((float)placed / goal);
+                if (progress > 0.001f)
+                {
+                    Color accent = UIThemeStyleRender.Accent;
+                    GUI.color = new Color(accent.r, accent.g, accent.b, 0.90f * uiAlpha);
+                    GUI.DrawTexture(
+                        new Rect(barTrack.x, barTrack.y, Mathf.Max(2f, barTrack.width * progress), barTrack.height),
+                        Texture2D.whiteTexture,
+                        ScaleMode.StretchToFill,
+                        true
+                    );
+                }
+            }
+
+            GUI.color = previous;
         }
     }
 }
