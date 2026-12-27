@@ -61,8 +61,8 @@ namespace RepoInsighware
         private const int EspDesignDistance = 1;
         private const float EspDesignMoveDuration = 0.18f;
 
-        // The ordinary palette is used by players and items. Monsters have a
-        // separate, deliberately cold palette: ice, cyan, blue and violet.
+        // EspDesignPalette remains the Item palette and is also the source for
+        // the Monster palette after the requested Player/Monster swap.
         private static readonly Color[] EspDesignPalette =
         {
             new Color(0.96f, 0.38f, 0.40f, 1f),
@@ -74,7 +74,9 @@ namespace RepoInsighware
             new Color(0.76f, 0.56f, 0.96f, 1f)
         };
 
-        private static readonly Color[] EspMonsterDesignPalette =
+        // Source for the Player palette after the swap. These are the previous
+        // cold Monster colours; only their lightness is changed below.
+        private static readonly Color[] EspMonsterPaletteSource =
         {
             new Color(0.36f, 0.72f, 0.98f, 1f),
             new Color(0.42f, 0.86f, 0.94f, 1f),
@@ -84,6 +86,14 @@ namespace RepoInsighware
             new Color(0.48f, 0.66f, 0.96f, 1f),
             new Color(0.72f, 0.58f, 0.92f, 1f)
         };
+
+        // Palettes are deliberately category-swapped: Monster uses the
+        // coldised former Player palette, Player uses shaded former Monster
+        // colours. Both final palettes are cold; Item keeps EspDesignPalette.
+        private static readonly Color[] EspMonsterDesignPalette =
+            CreateEspColdPalette(EspDesignPalette);
+        private static readonly Color[] EspPlayerDesignPalette =
+            CreateEspShadePalette(EspMonsterPaletteSource, 0.12f);
 
         private EspLabelDesignSettings espMonsterDesign = CreateEspDesignSettings(EspTargetMonsters);
         private EspLabelDesignSettings espPlayerDesign = CreateEspDesignSettings(EspTargetPlayers);
@@ -182,14 +192,48 @@ namespace RepoInsighware
             return "Monster";
         }
 
+        private static Color[] CreateEspColdPalette(Color[] source)
+        {
+            Color[] result = new Color[source.Length];
+            Color cold = new Color(0.35f, 0.65f, 1f, 1f);
+            for (int i = 0; i < source.Length; i++)
+            {
+                Color color = source[i];
+                Color coldColor = Color.Lerp(color, cold, 0.65f);
+                result[i] = new Color(coldColor.r, coldColor.g, coldColor.b, color.a);
+            }
+            return result;
+        }
+
+        private static Color[] CreateEspShadePalette(Color[] source, float amount)
+        {
+            Color[] result = new Color[source.Length];
+            float shade = Mathf.Clamp01(amount);
+            for (int i = 0; i < source.Length; i++)
+            {
+                Color color = source[i];
+                // Lerping towards white changes lightness/shade, not hue.
+                Color shaded = Color.Lerp(color, Color.white, shade);
+                result[i] = new Color(shaded.r, shaded.g, shaded.b, color.a);
+            }
+            return result;
+        }
+
         private static Color GetEspDesignPaletteColor(int category, int index)
         {
-            if (index == 7)
-                return category == EspTargetMonsters
-                    ? EspMonsterDesignPalette[0] : UIThemeStyleRender.Accent;
-
             Color[] palette = category == EspTargetMonsters
-                ? EspMonsterDesignPalette : EspDesignPalette;
+                ? EspMonsterDesignPalette
+                : category == EspTargetPlayers
+                    ? EspPlayerDesignPalette : EspDesignPalette;
+
+            if (index == 7)
+            {
+                // Keep Item on the live theme accent, but do not let a warm
+                // theme accent make either swapped ESP palette warm.
+                return category == EspTargetMonsters || category == EspTargetPlayers
+                    ? palette[0] : UIThemeStyleRender.Accent;
+            }
+
             index = Mathf.Clamp(index, 0, palette.Length - 1);
             return palette[index];
         }

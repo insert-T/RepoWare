@@ -251,7 +251,9 @@ namespace RepoInsighware
         // Maximum world-space distance for remote-player chams. Kept independent
         // from monster/item ESP ranges so their controls never affect one another.
         private float playerChamsMaxDistance = 2000f;
-        private Color playerChamsHiddenColor = new Color(1f, 0.28f, 0.34f, 1f);
+        // Player chams stay cold as well: hidden is a dark shade of the
+        // visible cold blue rather than the former warm red.
+        private Color playerChamsHiddenColor = new Color(0.10f, 0.32f, 0.45f, 1f);
         private Color playerChamsVisibleColor = new Color(0.22f, 0.72f, 1f, 1f);
 
         // Independent world chams. Defaults are deliberately disabled so existing
@@ -379,6 +381,12 @@ namespace RepoInsighware
         private bool fullbrightZoneDark = true;
         private bool fullbrightWroteLastFrame;
         private Color fullbrightWrittenColor;
+        // Keep the last ambient value written by the game separately from the
+        // value written by Fullbright. Otherwise our own Flat color looks like
+        // a bright zone and "Only In Dark Zones" can never switch itself off.
+        private Color fullbrightGameLight;
+        private UnityEngine.Rendering.AmbientMode fullbrightGameMode;
+        private bool fullbrightGameStateValid;
         private bool fullbrightDrawerOpen;
         private float fullbrightDrawerT;
         private float fullbrightGearHover;
@@ -9334,7 +9342,8 @@ namespace RepoInsighware
             return 606f + RapidFireDrawerHeight * Anim.Smooth01(rapidFireDrawerT);
         }
 
-        // The Economy page grows with its open drawers (same idea as Overview).
+        // Keep this sequence identical to DrawEconomyTab(): five workflow steps,
+        // plus the status row and the two independently expanding drawers.
         private float GetEconomyContentHeight()
         {
             return 834f +
@@ -9543,7 +9552,7 @@ namespace RepoInsighware
             Rect applyCompletedBtn = HostSlot(new Rect(progressButtonX, progressButtonY, progressButtonWidth, 25f));
             if (DrawActionButton(
                 applyCompletedBtn,
-                "Apply completed level count (host / solo)",
+                "Apply completed level count",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
@@ -9567,7 +9576,7 @@ namespace RepoInsighware
             Rect nextLevelBtn = HostSlot(new Rect(progressCard.x + 12f, progressCard.y + 94f, progressCard.width - 24f, 25f));
             if (DrawActionButton(
                 nextLevelBtn,
-                "Go to Next Level (host / solo)",
+                "Go to Next Level",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
@@ -9616,7 +9625,7 @@ namespace RepoInsighware
             Rect applyMoonBtn = HostSlot(new Rect(moonCard.x + 12f, moonButtonY, moonButtonWidth, 24f));
             if (DrawActionButton(
                 applyMoonBtn,
-                "Apply Moon Level (host / solo)",
+                "Apply Moon Level",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);
@@ -9817,7 +9826,7 @@ namespace RepoInsighware
             Rect gotoSelectedBtn = HostSlot(new Rect(selectorCard.x + 12f, selectorCard.y + 116f, selectorCard.width - 24f, 25f));
             if (DrawActionButton(
                 gotoSelectedBtn,
-                "Go to Selected Level (host / solo)",
+                "Go to Selected Level",
                 UIThemeStyleRender.Accent))
             {
                 RefreshHostState(true);

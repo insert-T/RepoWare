@@ -25,11 +25,11 @@ namespace RepoInsighware
         // VISUALIZER — SETTINGS & STATE
         // ============================================================
 
-        private bool visualizerCartHud = true;
+        private bool visualizerCartHud = false;
         private bool cartHudDangerBar = true;
         private float cartHudMaxDistance = 35f;
 
-        private bool sessionStatsEnabled = true;
+        private bool sessionStatsEnabled = false;
         // Count-up animation is always on - no user toggle (design decision).
         private const bool sessionStatsAnimate = true;
 
@@ -58,8 +58,9 @@ namespace RepoInsighware
         private readonly HashSet<int> sessionCountedDeadIds = new HashSet<int>();
 
         private const float VisualizerCartCardHeight = 118f;
-        private const float VisualizerStatsCardHeight = 79f;   // count-up is always on, no toggle row
-        private const float VisualizerIslandCardHeight = 82f;
+        // One card owns both overlay controls. The plaque drawer expands this
+        // card instead of making a second card overlap it.
+        private const float VisualizerOverlayCardHeight = 139f;
         private const float VisualizerPlaqueDrawerHeight = 126f;
 
         // Cart cache (PhysGrabCart is read through reflection by type name so a
@@ -114,11 +115,14 @@ namespace RepoInsighware
 
         private float GetVisualizerContentHeight()
         {
-            return 49f + VisualizerCartCardHeight + 12f +
-                   VisualizerStatsCardHeight +
-                   VisualizerPlaqueDrawerHeight * Anim.Smooth01(plaqueDrawerT) + 12f +
-                   VisualizerIslandCardHeight + 12f +
-                   EspWorldVisualCardHeight + 8f + 39f;
+            // Keep this sequence identical to DrawVisualizerTab(). In particular,
+            // the drawer belongs to the combined overlays card, not to a separate
+            // stats card whose height could drift from the following card.
+            float y = 49f + VisualizerCartCardHeight + 12f;
+            y += VisualizerOverlayCardHeight +
+                 VisualizerPlaqueDrawerHeight * Anim.Smooth01(plaqueDrawerT) + 12f;
+            y += EspWorldVisualCardHeight + 12f;
+            return y + 8f + 28f + 8f; // status top, status height, bottom padding
         }
 
         private void EnsureVisualizerStyles()
@@ -357,7 +361,7 @@ namespace RepoInsighware
             DrawPageHeader(
                 area,
                 "Visualizer",
-                "Cart HUD, session stats and world-space indicators.");
+                "Cart HUD, overlays and world-space indicators.");
 
             float y = area.y + 49f;
 
@@ -375,12 +379,15 @@ namespace RepoInsighware
             float plaqueT = Anim.Smooth01(plaqueDrawerT);
             float plaqueExtra = VisualizerPlaqueDrawerHeight * plaqueT;
 
-            Rect statsCard = new Rect(area.x, y, area.width, VisualizerStatsCardHeight + plaqueExtra);
-            DrawCard(statsCard, "SESSION STATS");
+            // Session Plaque and Island are two overlay controls in one card.
+            // The island row moves with the plaque drawer, so the card never
+            // overlaps the next section and both controls keep their own row.
+            Rect overlaysCard = new Rect(
+                area.x, y, area.width, VisualizerOverlayCardHeight + plaqueExtra);
+            DrawCard(overlaysCard, "OVERLAYS");
 
-            // Show Session Plaque (+ gear drawer). The gear sits at the end of
-            // the row like every other gear in the menu.
-            Rect plaqueRow = new Rect(statsCard.x + 12f, statsCard.y + 35f, statsCard.width - 24f, 20f);
+            Rect plaqueRow = new Rect(
+                overlaysCard.x + 12f, overlaysCard.y + 35f, overlaysCard.width - 24f, 20f);
             DrawToggle(new Rect(plaqueRow.x, plaqueRow.y, plaqueRow.width - 26f, 20f),
                 "Show Session Plaque", ref sessionStatsEnabled);
             if (DrawGearButton(
@@ -394,22 +401,28 @@ namespace RepoInsighware
             }
 
             if (plaqueT > 0.004f)
-                DrawPlaqueDrawer(statsCard, plaqueRow.y + 20f, plaqueT);
+                DrawPlaqueDrawer(overlaysCard, plaqueRow.y + 20f, plaqueT);
 
-            GUI.Label(new Rect(statsCard.x + 12f, statsCard.y + 57f + plaqueExtra, statsCard.width - 24f, 18f),
-                Loc.T("Drag the plaque anywhere while the menu is open."), featureStatusStyle);
-            y += VisualizerStatsCardHeight + plaqueExtra - 25f + 12f;
+            GUI.Label(
+                new Rect(overlaysCard.x + 12f, overlaysCard.y + 57f + plaqueExtra,
+                    overlaysCard.width - 24f, 18f),
+                Loc.T("Drag the plaque anywhere while the menu is open."),
+                featureStatusStyle);
 
-            Rect islandCard = new Rect(area.x, y, area.width, VisualizerIslandCardHeight);
-            DrawCard(islandCard, "ISLAND");
+            float islandRowY = overlaysCard.y + 88f + plaqueExtra;
             bool islandWasEnabled = islandEnabled;
-            DrawToggle(new Rect(islandCard.x + 12f, islandCard.y + 35f, islandCard.width - 24f, 20f),
+            DrawToggle(
+                new Rect(overlaysCard.x + 12f, islandRowY, overlaysCard.width - 24f, 20f),
                 "Show Island", ref islandEnabled);
             if (islandWasEnabled != islandEnabled)
                 MarkUiCfgDirty();
-            GUI.Label(new Rect(islandCard.x + 12f, islandCard.y + 60f, islandCard.width - 24f, 18f),
-                Loc.T("Drag to move. Press its gear to choose what it shows."), featureStatusStyle);
-            y += VisualizerIslandCardHeight + 12f;
+            GUI.Label(
+                new Rect(overlaysCard.x + 12f, islandRowY + 25f,
+                    overlaysCard.width - 24f, 18f),
+                Loc.T("Drag to move. Press its gear to choose what it shows."),
+                featureStatusStyle);
+
+            y += VisualizerOverlayCardHeight + plaqueExtra + 12f;
 
             // Moved from Overview: noise indicator + enemy trajectory card.
             DrawWorldVisualsCard(new Rect(area.x, y, area.width, EspWorldVisualCardHeight));

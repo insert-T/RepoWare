@@ -2314,55 +2314,88 @@ namespace RepoInsighware
             // own environment lighting updates. Captured once on first apply
             // and restored the moment the toggle goes off. The gear adds a
             // brightness slider and "only in dark zones": in that mode the
-            // game's own ambient light is sampled first (the game rewrites it
-            // every frame, so a value that differs from what we wrote last
-            // frame is a fresh reading of the current zone) and fullbright
-            // engages only while that reading is dark.
+            // game's ambient light is sampled separately from our own write,
+            // and fullbright engages only while that game reading is dark.
             if (fullbright)
-            {
-                bool applyNow = true;
-                if (fullbrightOnlyDark)
-                {
-                    Color currentAmbient = RenderSettings.ambientLight;
-                    bool freshReading = !fullbrightWroteLastFrame ||
-                                        !AmbientColorsClose(currentAmbient, fullbrightWrittenColor);
-                    if (freshReading)
-                        fullbrightZoneDark =
-                            (currentAmbient.r + currentAmbient.g + currentAmbient.b) / 3f < 0.36f;
-                    applyNow = fullbrightZoneDark;
-                }
-
-                if (applyNow)
-                {
-                    if (!fullbrightCaptured)
-                    {
-                        fullbrightOriginalMode = RenderSettings.ambientMode;
-                        fullbrightOriginalLight = RenderSettings.ambientLight;
-                        fullbrightCaptured = true;
-                    }
-
-                    float brightness = Mathf.Clamp(fullbrightBrightness, 0.3f, 1.5f);
-                    Color written = new Color(
-                        Mathf.Clamp01(0.82f * brightness),
-                        Mathf.Clamp01(0.85f * brightness),
-                        Mathf.Clamp01(0.90f * brightness));
-                    RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-                    RenderSettings.ambientLight = written;
-                    fullbrightWrittenColor = written;
-                    fullbrightWroteLastFrame = true;
-                }
-                else
-                {
-                    if (fullbrightCaptured)
-                        RestoreFullbright();
-                    fullbrightWroteLastFrame = false;
-                }
-            }
+                ApplyFullbright();
             else if (fullbrightCaptured || fullbrightWroteLastFrame)
-            {
                 RestoreFullbright();
-                fullbrightWroteLastFrame = false;
+        }
+
+        private void ApplyFullbright()
+        {
+            Color currentLight = RenderSettings.ambientLight;
+            AmbientMode currentMode = RenderSettings.ambientMode;
+
+            // ApplyCameraFeatures() can run from both Update and LateUpdate. If
+            // the value is still ours, do not interpret it as a new zone reading;
+            // use the last ambient value supplied by the game instead.
+            bool ownWrite = fullbrightWroteLastFrame &&
+                            currentMode == AmbientMode.Flat &&
+                            AmbientColorsClose(currentLight, fullbrightWrittenColor);
+
+            Color gameLight = currentLight;
+            AmbientMode gameMode = currentMode;
+            if (ownWrite && fullbrightGameStateValid)
+            {
+                gameLight = fullbrightGameLight;
+                gameMode = fullbrightGameMode;
             }
+            else
+            {
+                fullbrightGameLight = currentLight;
+                fullbrightGameMode = currentMode;
+                fullbrightGameStateValid = true;
+            }
+
+            fullbrightZoneDark =
+                (gameLight.r + gameLight.g + gameLight.b) / 3f < 0.36f;
+            bool applyNow = !fullbrightOnlyDark || fullbrightZoneDark;
+
+            if (!applyNow)
+            {
+                if (fullbrightCaptured)
+                {
+                    // Restore the latest game reading, not our previous Flat
+                    // color. This is what makes leaving a dark zone visible.
+                    fullbrightOriginalMode = gameMode;
+                    fullbrightOriginalLight = gameLight;
+                    RestoreFullbright();
+                }
+                else if (ownWrite && fullbrightGameStateValid)
+                {
+                    // Defensive recovery if another caller cleared only the
+                    // capture flag while our write was still present.
+                    RenderSettings.ambientMode = gameMode;
+                    RenderSettings.ambientLight = gameLight;
+                }
+                fullbrightWroteLastFrame = false;
+                return;
+            }
+
+            if (!fullbrightCaptured)
+            {
+                fullbrightOriginalMode = gameMode;
+                fullbrightOriginalLight = gameLight;
+                fullbrightCaptured = true;
+            }
+            else if (!ownWrite)
+            {
+                // The game replaced ambient after our previous write. Preserve
+                // that new reading for the next dark/bright transition.
+                fullbrightOriginalMode = gameMode;
+                fullbrightOriginalLight = gameLight;
+            }
+
+            float brightness = Mathf.Clamp(fullbrightBrightness, 0.3f, 1.5f);
+            Color written = new Color(
+                Mathf.Clamp01(0.82f * brightness),
+                Mathf.Clamp01(0.85f * brightness),
+                Mathf.Clamp01(0.90f * brightness));
+            RenderSettings.ambientMode = AmbientMode.Flat;
+            RenderSettings.ambientLight = written;
+            fullbrightWrittenColor = written;
+            fullbrightWroteLastFrame = true;
         }
 
         private static bool AmbientColorsClose(Color a, Color b)
@@ -2374,17 +2407,27 @@ namespace RepoInsighware
 
         private void RestoreFullbright()
         {
-            if (!fullbrightCaptured)
+            if (!fullbrightCaptured && !fullbrightWroteLastFrame)
                 return;
 
             try
             {
-                RenderSettings.ambientMode = fullbrightOriginalMode;
-                RenderSettings.ambientLight = fullbrightOriginalLight;
+                if (fullbrightCaptured)
+                {
+                    RenderSettings.ambientMode = fullbrightOriginalMode;
+                    RenderSettings.ambientLight = fullbrightOriginalLight;
+                }
+                else if (fullbrightGameStateValid)
+                {
+                    // Also recover if only the write flag survived a restore.
+                    RenderSettings.ambientMode = fullbrightGameMode;
+                    RenderSettings.ambientLight = fullbrightGameLight;
+                }
             }
             catch { }
 
             fullbrightCaptured = false;
+            fullbrightWroteLastFrame = false;
         }
 
         private void RestoreCameraState()
