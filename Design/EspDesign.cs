@@ -35,7 +35,7 @@ namespace RepoInsighware
             Opacity = 1f;
             Shadow = true;
             Outline = true;
-            DotMarker = true;
+            DotMarker = false;
         }
 
         internal void CopyViewFrom(EspLabelDesignSettings other)
@@ -74,26 +74,32 @@ namespace RepoInsighware
             new Color(0.76f, 0.56f, 0.96f, 1f)
         };
 
-        // Source for the Player palette after the swap. These are the previous
-        // cold Monster colours; only their lightness is changed below.
-        private static readonly Color[] EspMonsterPaletteSource =
+        // Monster label/snapline palette: strictly cold violet-amethyst,
+        // frost-magenta and glacial-berry hues so threats never blend into
+        // the ice-cyan/sky-blue player palette.
+        private static readonly Color[] EspMonsterDesignPalette =
         {
-            new Color(0.36f, 0.72f, 0.98f, 1f),
-            new Color(0.42f, 0.86f, 0.94f, 1f),
-            new Color(0.55f, 0.62f, 0.98f, 1f),
-            new Color(0.35f, 0.82f, 0.88f, 1f),
-            new Color(0.66f, 0.55f, 0.96f, 1f),
-            new Color(0.48f, 0.66f, 0.96f, 1f),
-            new Color(0.72f, 0.58f, 0.92f, 1f)
+            new Color(0.80f, 0.52f, 0.98f, 1f), // Cold Amethyst (default)
+            new Color(0.92f, 0.46f, 0.78f, 1f), // Frost Magenta
+            new Color(0.90f, 0.40f, 0.58f, 1f), // Glacial Berry
+            new Color(0.66f, 0.48f, 0.98f, 1f), // Ultraviolet Indigo
+            new Color(0.76f, 0.64f, 0.98f, 1f), // Ice Lavender
+            new Color(0.86f, 0.54f, 0.90f, 1f), // Cold Orchid
+            new Color(0.58f, 0.52f, 0.92f, 1f)  // Shadow Periwinkle
         };
 
-        // Palettes are deliberately category-swapped: Monster uses the
-        // coldised former Player palette, Player uses shaded former Monster
-        // colours. Both final palettes are cold; Item keeps EspDesignPalette.
-        private static readonly Color[] EspMonsterDesignPalette =
-            CreateEspColdPalette(EspDesignPalette);
+        // Player label/snapline palette: calm ice-cyan, frost-mint and
+        // sky-blue tones, clearly separated on the colour wheel from monsters.
         private static readonly Color[] EspPlayerDesignPalette =
-            CreateEspShadePalette(EspMonsterPaletteSource, 0.12f);
+        {
+            new Color(0.42f, 0.80f, 0.98f, 1f), // Sky Ice
+            new Color(0.40f, 0.90f, 0.92f, 1f), // Glacial Cyan
+            new Color(0.44f, 0.90f, 0.78f, 1f), // Frost Mint
+            new Color(0.54f, 0.88f, 0.86f, 1f), // Arctic Aqua
+            new Color(0.60f, 0.82f, 0.96f, 1f), // Mist Blue
+            new Color(0.54f, 0.76f, 0.96f, 1f), // Ice Blue (default)
+            new Color(0.74f, 0.87f, 0.94f, 1f)  // Pale Frost
+        };
 
         private EspLabelDesignSettings espMonsterDesign = CreateEspDesignSettings(EspTargetMonsters);
         private EspLabelDesignSettings espPlayerDesign = CreateEspDesignSettings(EspTargetPlayers);
@@ -192,33 +198,6 @@ namespace RepoInsighware
             return "Monster";
         }
 
-        private static Color[] CreateEspColdPalette(Color[] source)
-        {
-            Color[] result = new Color[source.Length];
-            Color cold = new Color(0.35f, 0.65f, 1f, 1f);
-            for (int i = 0; i < source.Length; i++)
-            {
-                Color color = source[i];
-                Color coldColor = Color.Lerp(color, cold, 0.65f);
-                result[i] = new Color(coldColor.r, coldColor.g, coldColor.b, color.a);
-            }
-            return result;
-        }
-
-        private static Color[] CreateEspShadePalette(Color[] source, float amount)
-        {
-            Color[] result = new Color[source.Length];
-            float shade = Mathf.Clamp01(amount);
-            for (int i = 0; i < source.Length; i++)
-            {
-                Color color = source[i];
-                // Lerping towards white changes lightness/shade, not hue.
-                Color shaded = Color.Lerp(color, Color.white, shade);
-                result[i] = new Color(shaded.r, shaded.g, shaded.b, color.a);
-            }
-            return result;
-        }
-
         private static Color GetEspDesignPaletteColor(int category, int index)
         {
             Color[] palette = category == EspTargetMonsters
@@ -241,6 +220,30 @@ namespace RepoInsighware
         private Color GetEspDesignColor(int category)
         {
             return GetEspDesignPaletteColor(category, GetEspDesignSettings(category).ColorIndex);
+        }
+
+        // Derives box bracket + hairline edge colours from the category's
+        // selected Design colour (dead players keep their desaturated grey).
+        private void GetEspBoxColors(int category, bool isDead, out Color bracket, out Color edge)
+        {
+            if (category == EspTargetPlayers && isDead)
+            {
+                bracket = playerBoxDead;
+                edge = playerBoxDeadEdge;
+                return;
+            }
+
+            Color c = GetEspDesignColor(category);
+            if (category == EspTargetPlayers)
+            {
+                bracket = new Color(c.r, c.g, c.b, 0.72f);
+                edge = new Color(c.r, c.g, c.b, 0.22f);
+            }
+            else
+            {
+                bracket = new Color(c.r, c.g, c.b, 0.88f);
+                edge = new Color(c.r, c.g, c.b, 0.34f);
+            }
         }
 
         private void NotifyEspDesignChanged(int category)
@@ -574,14 +577,15 @@ namespace RepoInsighware
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
             EspDesignLabelLayout layout = new EspDesignLabelLayout();
 
-            if (bounds.width < 12f || bounds.height < 12f ||
-                float.IsNaN(bounds.x) || float.IsNaN(bounds.y))
+            float minBoundsSize = category == EspTargetItems ? 1f : 12f;
+            if (bounds.width < minBoundsSize || bounds.height < minBoundsSize ||
+                float.IsNaN(bounds.x) || float.IsNaN(bounds.y) ||
+                float.IsNaN(bounds.width) || float.IsNaN(bounds.height))
             {
-                // Items have no silhouette rect in the overlay. Use a small
-                // object-centred fallback instead of a large imaginary box;
-                // player/monster keep their human-sized fallback.
-                float half = category == EspTargetItems ? 8f : 40f;
-                float halfY = category == EspTargetItems ? 8f : 50f;
+                // Items use a pinpoint anchor when no projected mesh bounds are
+                // available; player/monster keep their human-sized fallback.
+                float half = category == EspTargetItems ? 1f : 40f;
+                float halfY = category == EspTargetItems ? 1f : 50f;
                 bounds = new Rect(
                     fallbackAnchor.x - half, fallbackAnchor.y - halfY,
                     half * 2f, halfY * 2f);

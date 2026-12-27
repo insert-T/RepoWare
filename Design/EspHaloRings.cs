@@ -34,8 +34,8 @@ namespace RepoInsighware
         // ПАЛИТРА (холодные приглушённые тона)
         // ============================================================
 
-        // Монстр: ледяной сине-циановый контур, без тёплого красного/оранжевого.
-        private static readonly Color EspMonsterRingColor = new Color(0.32f, 0.68f, 0.98f, 1f);
+        // Монстр: холодный аметистово-фиолетовый контур — чётко отличается от ледяного голубого игроков.
+        private static readonly Color EspMonsterRingColor = new Color(0.70f, 0.44f, 0.96f, 1f);
         // Предмет: холодный приглушённый жёлтый.
         private static readonly Color EspItemRingColor = new Color(0.80f, 0.74f, 0.32f, 1f);
         // Игрок: серо-голубой; мёртвый — нейтральный серый.
@@ -73,7 +73,7 @@ namespace RepoInsighware
         // она остаётся нулевой и ринги не рисуются вовсе.
         private void EnsureEspRingProjection(Camera cam)
         {
-            if (visualFrameCam != cam || !Mathf.Approximately(visualFrameTime, Time.unscaledTime))
+            if (visualFrameCam != cam || visualFrameCount != Time.frameCount)
                 VisualRefreshProjection(cam);
         }
 

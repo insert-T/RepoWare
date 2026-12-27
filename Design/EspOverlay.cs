@@ -175,6 +175,8 @@ namespace RepoInsighware
         private void ClearEspMotion()
         {
             espSnapStates.Clear();
+            enemyClientHealthCache.Clear();
+            monsterEspFits.Clear();
             espFollowStates.Clear();
             playerEspShapes.Clear();
             espDesignMotions.Clear();

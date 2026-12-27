@@ -148,6 +148,7 @@ namespace RepoInsighware
             ConfigBool(esp, "MonsterBox", () => ref espMonsterBox);
             ConfigBool(esp, "MonsterRing", () => ref espMonsterRing);
             ConfigBool(esp, "MonsterHealth", () => ref espMonsterHealth);
+            ConfigBool(esp, "PlayerHealth", () => ref espPlayerHealth);
             ConfigBool(esp, "ItemRings", () => ref espItemRing);
             ConfigBool(esp, "ItemSnaplines", () => ref espItemSnaplines);
             ConfigBool(esp, "PlayerRing", () => ref espPlayerRing);

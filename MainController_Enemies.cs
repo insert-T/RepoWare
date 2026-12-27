@@ -190,8 +190,11 @@ namespace RepoInsighware
 
                 Enemy enemy = GetEnemyFromParent(parent);
                 bool active = parent.EnableObject != null && parent.EnableObject.activeInHierarchy;
-                object health = enemy != null ? ReadMemberObject(enemy, "Health") : null;
-                bool dead = health != null && ReadMemberObject(health, "dead") is bool d && d;
+                int hpCurrent = 0;
+                int hpMax = 0;
+                bool dead = false;
+                bool hasHealth = enemy != null &&
+                                 TryReadEnemyHealth(enemy, parent, out hpCurrent, out hpMax, out dead);
 
                 if (enemy == null || !active || dead)
                 {
@@ -222,12 +225,10 @@ namespace RepoInsighware
                     : null;
                 info.Target = target != null ? GetPlayerDisplayName(target) : "-";
 
-                if (health != null)
+                if (hasHealth)
                 {
-                    object current = ReadMemberObject(health, "healthCurrent");
-                    object max = ReadMemberObject(health, "health");
-                    if (current is int c) info.Health = c;
-                    if (max is int m) info.MaxHealth = m;
+                    info.Health = hpCurrent;
+                    info.MaxHealth = hpMax;
                 }
 
                 enemyInfos.Add(info);

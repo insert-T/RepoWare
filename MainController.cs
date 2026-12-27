@@ -262,8 +262,8 @@ namespace RepoInsighware
         private bool monsterChamsShowVisible;
         private float monsterChamsOpacity = 0.72f;
         private float monsterChamsMaxDistance = 1500f;
-        private Color monsterChamsHiddenColor = new Color(0.20f, 0.48f, 0.98f, 1f);
-        private Color monsterChamsVisibleColor = new Color(0.42f, 0.82f, 1f, 1f);
+        private Color monsterChamsHiddenColor = new Color(0.46f, 0.20f, 0.78f, 1f);
+        private Color monsterChamsVisibleColor = new Color(0.84f, 0.46f, 0.98f, 1f);
 
         private bool itemChams;
         private bool itemChamsShowVisible;
@@ -466,6 +466,7 @@ namespace RepoInsighware
         private bool espMonsterBox;
         private bool espMonsterRing;
         private bool espMonsterHealth;
+        private bool espPlayerHealth;
 
         private static FieldInfo extractionPointListField;
         private static FieldInfo cosmeticWorldObjectsField;
@@ -3853,19 +3854,19 @@ namespace RepoInsighware
             float w = bar.width - 24f;
             float by = bar.y + (bar.height - 28f) * 0.5f;
 
-            // Fixed label keeps the toggle away from the card edge on narrow windows.
+            // Wide enough for both "TEAM" and Russian "КОМАНДА" without clipping.
             if (IsRepaintEvent())
             {
                 GUI.color = UIThemeStyleRender.TextMuted;
-                GUI.Label(new Rect(x, by, 38f, 28f), Loc.T("TEAM"), featureStatusStyle ?? bodyStyle);
+                GUI.Label(new Rect(x, by, 56f, 28f), Loc.T("TEAM"), featureStatusStyle ?? bodyStyle);
                 GUI.color = Color.white;
             }
-            x += 42f;
-            w -= 42f;
+            x += 60f;
+            w -= 60f;
 
             float gap = 8f;
-            float toggleW = Mathf.Clamp(w * 0.30f, 186f, 230f);
-            float buttonsW = w - toggleW - gap;
+            float toggleW = Mathf.Clamp(w * 0.36f, 178f, 224f);
+            float buttonsW = Mathf.Max(140f, w - toggleW - gap);
             float btnW = (buttonsW - gap) * 0.5f;
 
             Rect reviveRect = HostSlot(new Rect(x, by, toggleW, 28f));
@@ -3873,15 +3874,15 @@ namespace RepoInsighware
             DrawHostBadge(reviveRect);
 
             float bx = x + toggleW + gap;
-            Rect truckBtn = HostSlot(new Rect(bx, by, btnW, 28f));
-            if (DrawActionButton(truckBtn, "TP All To Truck", UIThemeStyleRender.Accent))
-                TeleportAllPlayersCore(false);
-            DrawHostBadge(truckBtn);
-
-            Rect allMeBtn = HostSlot(new Rect(bx + btnW + gap, by, btnW, 28f));
+            Rect allMeBtn = HostSlot(new Rect(bx, by, btnW, 28f));
             if (DrawActionButton(allMeBtn, "TP All To Me", UIThemeStyleRender.Accent))
                 TeleportAllPlayersCore(true);
             DrawHostBadge(allMeBtn);
+
+            Rect truckBtn = HostSlot(new Rect(bx + btnW + gap, by, btnW, 28f));
+            if (DrawActionButton(truckBtn, "TP All To Truck", UIThemeStyleRender.Accent))
+                TeleportAllPlayersCore(false);
+            DrawHostBadge(truckBtn);
         }
 
         private void DrawPlayerList(Rect card)
@@ -10423,7 +10424,7 @@ namespace RepoInsighware
 
             if (value && label == "Show Players Through Walls" &&
                 !(espPlayerShowName || espPlayerShowDistance || espPlayerShowBox ||
-                  espPlayerSnaplines || espPlayerRing))
+                  espPlayerSnaplines || espPlayerRing || espPlayerHealth))
             {
                 espPlayerShowName = true;
                 espPlayerShowDistance = true;

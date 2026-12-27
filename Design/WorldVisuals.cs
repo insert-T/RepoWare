@@ -135,6 +135,7 @@ namespace RepoInsighware
         private static Camera visualFrameCam;
         private static Matrix4x4 visualVP;
         private static Vector3 visualCamPos;
+        private static int visualFrameCount = -1;
         private static float visualFrameTime;
         private static float visualFrameDt;
         private static float visualProjScaleY;      // proj.m11 * displayHeight / 2 -> px per metre at depth 1
@@ -473,6 +474,7 @@ namespace RepoInsighware
             // displayed inside the game's render-texture rect, not full screen
             // (see GetVisualDisplayRect).
             visualProjScaleY = proj.m11 * GetVisualDisplayRect().height * 0.5f;
+            visualFrameCount = Time.frameCount;
             visualFrameTime = Time.unscaledTime;
             visualFrameDt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0001f, 0.1f);
         }

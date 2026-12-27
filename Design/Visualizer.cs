@@ -16,6 +16,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace RepoInsighware
 {
@@ -635,13 +636,29 @@ namespace RepoInsighware
 
         private static bool IsRingRendererUsable(Renderer renderer, bool meshOnly)
         {
-            // Hidden renderers never drive a visual ring: their bounds may sit
-            // anywhere (old LODs, parked decorations, disabled shadow meshes).
+            // Hidden and shadow-only renderers never drive ESP bounds or rings:
+            // their bounds may sit anywhere (old LODs, parked decorations,
+            // disabled shadow proxies, floor decals).
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
+                return false;
+            if (renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
                 return false;
             if (meshOnly && !(renderer is MeshRenderer) && !(renderer is SkinnedMeshRenderer))
                 return false;
             return true;
+        }
+
+        private static bool IsItemBoundsSane(Bounds bounds)
+        {
+            Vector3 c = bounds.center;
+            Vector3 s = bounds.size;
+            if (float.IsNaN(c.x) || float.IsNaN(c.y) || float.IsNaN(c.z) ||
+                float.IsInfinity(c.x) || float.IsInfinity(c.y) || float.IsInfinity(c.z))
+                return false;
+            if (s.sqrMagnitude < 0.000001f)
+                return false;
+            // Reject oversized helper/decal/room volumes that do not represent a carryable item.
+            return s.x <= 6f && s.y <= 6f && s.z <= 6f;
         }
 
         private static bool RingBoundsContainPoint(Bounds bounds, Vector3 point, float pad)
@@ -660,18 +677,17 @@ namespace RepoInsighware
             Renderer[] renderers = target.Renderers;
 
             // Two modes: visible mesh geometry first, then any enabled renderer.
-            // Inside each mode only renderers that belong to THIS object count:
-            // either their bounds contain the live physics centre (the normal
-            // case - the mesh surrounds its own centre of mass), or they are the
-            // nearest renderer within 1.25 m of it. Floor decals, shadow quads
-            // and other secondary renderers used to be unioned in blindly, which
-            // dragged every ring down to one fixed height under elevated items.
+            // Inside each mode only sane renderers that belong to THIS object
+            // count: either their bounds surround / sit tight around the live
+            // physics centre, or (for offset pivots / odd shapes) the single
+            // nearest usable renderer and its immediate sibling parts win.
             for (int mode = 0; mode < 2; mode++)
             {
                 bool meshOnly = mode == 0;
 
-                // 1) renderers whose bounds contain the live centre.
+                // 1) renderers whose bounds contain or closely hug the live centre.
                 bool unionAny = false;
+                const float tightSqr = 0.85f * 0.85f;
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     Renderer renderer = renderers[i];
@@ -679,7 +695,12 @@ namespace RepoInsighware
                         continue;
 
                     Bounds rendererBounds = renderer.bounds;
-                    if (!RingBoundsContainPoint(rendererBounds, liveCenter, 0.12f))
+                    if (!IsItemBoundsSane(rendererBounds))
+                        continue;
+
+                    Vector3 delta = rendererBounds.center - liveCenter;
+                    float sqr = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+                    if (!RingBoundsContainPoint(rendererBounds, liveCenter, 0.15f) && sqr > tightSqr)
                         continue;
 
                     if (!unionAny)
@@ -696,9 +717,12 @@ namespace RepoInsighware
                 if (unionAny)
                     return true;
 
-                // 2) centre outside the mesh (odd shapes): nearest renderer wins.
-                float bestSqr = 1.25f * 1.25f;
-                bool found = false;
+                // 2) centre outside the mesh (odd shapes / offset prefab pivots):
+                // find the true nearest usable renderer within 2.25 m, then union
+                // its directly attached sibling meshes.
+                float bestSqr = 2.25f * 2.25f;
+                bool foundNearest = false;
+                Bounds nearestBounds = default(Bounds);
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     Renderer renderer = renderers[i];
@@ -706,24 +730,37 @@ namespace RepoInsighware
                         continue;
 
                     Bounds rendererBounds = renderer.bounds;
+                    if (!IsItemBoundsSane(rendererBounds))
+                        continue;
+
                     Vector3 delta = rendererBounds.center - liveCenter;
                     float sqr = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
                     if (sqr > bestSqr)
                         continue;
 
-                    if (!found)
-                    {
-                        bounds = rendererBounds;
-                        found = true;
-                    }
-                    else
-                    {
-                        bounds.Encapsulate(rendererBounds);
-                    }
+                    bestSqr = sqr;
+                    nearestBounds = rendererBounds;
+                    foundNearest = true;
                 }
 
-                if (found)
+                if (foundNearest)
+                {
+                    bounds = nearestBounds;
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        Renderer renderer = renderers[i];
+                        if (!IsRingRendererUsable(renderer, meshOnly))
+                            continue;
+
+                        Bounds rendererBounds = renderer.bounds;
+                        if (!IsItemBoundsSane(rendererBounds))
+                            continue;
+
+                        if (RingBoundsContainPoint(nearestBounds, rendererBounds.center, 0.75f))
+                            bounds.Encapsulate(rendererBounds);
+                    }
                     return true;
+                }
             }
 
             return false;

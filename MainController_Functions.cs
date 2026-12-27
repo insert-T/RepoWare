@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.Rendering;
 
 namespace RepoInsighware
@@ -67,8 +68,10 @@ namespace RepoInsighware
         private static int camBasisFrame = -1;
         private static Vector3 camBasisPos, camBasisFwd, camBasisRight, camBasisUp;
         private static float camBasisTanH, camBasisTanV, camBasisNormH, camBasisNormV;
-        // The camera's REAL projection matrix, the same one the GL world visuals
-        // project with. Labels and lines must never disagree.
+        // The camera's REAL view and projection matrices, identical to what
+        // Unity renders with and what the GL world visuals use (VisualRefreshProjection).
+        // Labels, boxes and 3D rings share the exact same projection chain.
+        private static Matrix4x4 camView = Matrix4x4.identity;
         private static Matrix4x4 camProj = Matrix4x4.identity;
 
         private static void EnsureCameraBasis(Camera cam)
@@ -86,6 +89,7 @@ namespace RepoInsighware
             camBasisFwd = rotation * Vector3.forward;
             camBasisRight = rotation * Vector3.right;
             camBasisUp = rotation * Vector3.up;
+            camView = cam.worldToCameraMatrix;
             camProj = cam.projectionMatrix;
 
             float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
@@ -122,14 +126,13 @@ namespace RepoInsighware
         {
             EnsureCameraBasis(cam);
 
-            Vector3 d = w - camBasisPos;
-            float zv = Vector3.Dot(d, camBasisFwd);
+            // Unity camera space looks down -Z: point in view space is (xv, yv, -zv).
+            float xv = camView.m00 * w.x + camView.m01 * w.y + camView.m02 * w.z + camView.m03;
+            float yv = camView.m10 * w.x + camView.m11 * w.y + camView.m12 * w.z + camView.m13;
+            float zv = -(camView.m20 * w.x + camView.m21 * w.y + camView.m22 * w.z + camView.m23);
             if (zv <= 0.0001f)
                 return new Vector3(0f, 0f, -1f);
 
-            // Unity camera space looks down -Z: the point is (xv, yv, -zv).
-            float xv = Vector3.Dot(d, camBasisRight);
-            float yv = Vector3.Dot(d, camBasisUp);
             float cx = camProj.m00 * xv + camProj.m01 * yv - camProj.m02 * zv + camProj.m03;
             float cy = camProj.m10 * xv + camProj.m11 * yv - camProj.m12 * zv + camProj.m13;
             float cw = camProj.m30 * xv + camProj.m31 * yv - camProj.m32 * zv + camProj.m33;
@@ -353,6 +356,7 @@ namespace RepoInsighware
         {
             EnemyNoAggroTick();
             TeamAssistTick();
+            PlayerTeleportStabilizeTick();
 
             if (localPlayer == null)
                 return;
@@ -646,31 +650,14 @@ namespace RepoInsighware
         private void TeleportToSelectedPlayer()
         {
             PlayerAvatar player = GetSelectedPlayer();
-            Transform targetTransform = ResolvePlayerTransform(player);
-            if (player == null || targetTransform == null)
+            if (player == null)
             {
                 featureStatus = "Selected player is no longer available. Refresh the Players list.";
                 RefreshPlayers();
                 return;
             }
 
-            RefreshLocalPlayer(true);
-            Transform localTransform = ResolvePlayerTransform(localPlayer);
-            if (localTransform == null)
-            {
-                featureStatus = "Local player transform not found.";
-                return;
-            }
-
-            try
-            {
-                localTransform.position = targetTransform.position;
-                featureStatus = "Teleported to: " + GetPlayerDisplayName(player) + ".";
-            }
-            catch (Exception ex)
-            {
-                featureStatus = "Teleport: " + ex.Message;
-            }
+            TeleportToPlayerDirect(player);
         }
 
         // ============================================================
@@ -757,8 +744,16 @@ namespace RepoInsighware
 
         private void TeleportToPlayerDirect(PlayerAvatar player)
         {
-            Transform targetTransform = ResolvePlayerTransform(player);
-            if (player == null || targetTransform == null)
+            if (player == null)
+            {
+                featureStatus = "Selected player is no longer available. Refresh the Players list.";
+                RefreshPlayers();
+                return;
+            }
+
+            Vector3 targetPos;
+            Transform targetRoot;
+            if (!TryResolvePlayerLivePosition(player, out targetPos, out targetRoot))
             {
                 featureStatus = "Selected player is no longer available. Refresh the Players list.";
                 RefreshPlayers();
@@ -766,8 +761,8 @@ namespace RepoInsighware
             }
 
             RefreshLocalPlayer(true);
-            Transform localTransform = ResolvePlayerTransform(localPlayer);
-            if (localTransform == null)
+            Transform localRoot = localPlayer != null ? localPlayer.transform : null;
+            if (PlayerController.instance == null && ResolvePlayerTransform(localPlayer) == null)
             {
                 featureStatus = "Local player transform not found.";
                 return;
@@ -775,7 +770,21 @@ namespace RepoInsighware
 
             try
             {
-                localTransform.position = targetTransform.position;
+                Vector3 targetForward = ResolvePlayerLiveForward(player, false);
+                Vector3 dest = ResolveSafeSingleArrival(
+                    targetPos,
+                    targetForward,
+                    1.25f,
+                    localRoot,
+                    targetRoot);
+
+                string failReason;
+                if (!TeleportLocalPlayerCore(dest, out failReason))
+                {
+                    featureStatus = failReason;
+                    return;
+                }
+
                 featureStatus = "Teleported to: " + GetPlayerDisplayName(player) + ".";
             }
             catch (Exception ex)
@@ -3115,13 +3124,20 @@ namespace RepoInsighware
         {
             RefreshLocalPlayer(true);
             TruckSafetySpawnPoint truck = TruckSafetySpawnPoint.instance;
-            if (truck == null || localPlayer == null || localPlayer.playerTransform == null)
+            if (truck == null || (PlayerController.instance == null && ResolvePlayerTransform(localPlayer) == null))
             {
                 featureStatus = "Truck or local player not found.";
                 return;
             }
 
-            localPlayer.playerTransform.position = truck.transform.position;
+            Vector3 dest = truck.transform.position + Vector3.up * 0.15f;
+            string failReason;
+            if (!TeleportLocalPlayerCore(dest, out failReason))
+            {
+                featureStatus = failReason;
+                return;
+            }
+
             featureStatus = "Teleported to the truck.";
         }
 
@@ -3136,15 +3152,53 @@ namespace RepoInsighware
         private readonly HashSet<int> playerAutoHealIds = new HashSet<int>();
         private readonly Dictionary<int, float> teamAssistReviveCooldowns =
             new Dictionary<int, float>();
-        private static readonly Vector3[] TeleportSlotOffsets =
+
+        // 12-slot radial formation (local-space offsets: x = right, z = forward)
+        // so TP All To Me / TP All To Truck never stacks teammates on top of each
+        // other even in modded lobbies with >6 players.
+        private static readonly Vector2[] TeleportRadialSlots =
         {
-            new Vector3(1.1f, 0f, 0f), new Vector3(-1.1f, 0f, 0f),
-            new Vector3(0f, 0f, 1.1f), new Vector3(0f, 0f, -1.1f),
-            new Vector3(1.1f, 0f, 1.1f), new Vector3(-1.1f, 0f, -1.1f),
+            new Vector2( 0.00f,  1.45f),
+            new Vector2( 1.05f,  1.05f),
+            new Vector2(-1.05f,  1.05f),
+            new Vector2( 1.45f,  0.00f),
+            new Vector2(-1.45f,  0.00f),
+            new Vector2( 1.05f, -1.05f),
+            new Vector2(-1.05f, -1.05f),
+            new Vector2( 0.00f, -1.45f),
+            new Vector2( 0.75f,  2.10f),
+            new Vector2(-0.75f,  2.10f),
+            new Vector2( 2.10f,  0.75f),
+            new Vector2(-2.10f,  0.75f),
         };
+
+        private sealed class PendingPlayerTeleport
+        {
+            public PlayerAvatar Player;
+            public Vector3 Destination;
+            public Quaternion Rotation;
+            public int RetriesLeft;
+            public float NextCheckTime;
+        }
+
+        private readonly List<PendingPlayerTeleport> pendingPlayerTeleports =
+            new List<PendingPlayerTeleport>();
+
+        private static bool playerSpawnMethodsResolved;
+        private static MethodInfo cachedPlayerAvatarSpawnMethod;
+        private static ParameterInfo[] cachedPlayerAvatarSpawnParams;
+        private static MethodInfo cachedPlayerAvatarSpawnRpcMethod;
+        private static ParameterInfo[] cachedPlayerAvatarSpawnRpcParams;
+
+        private static bool playerTumbleMethodsResolved;
+        private static MethodInfo cachedTumbleRequestMethod;
+        private static ParameterInfo[] cachedTumbleRequestParams;
+        private static MethodInfo cachedTumbleSetMethod;
+        private static ParameterInfo[] cachedTumbleSetParams;
 
         private bool RequireHostAccess(string label)
         {
+            RefreshHostState(true);
             if (!cachedHostOrSolo)
             {
                 featureStatus = label + " is available only in host or solo mode.";
@@ -3153,8 +3207,657 @@ namespace RepoInsighware
             return true;
         }
 
-        private static void ResetPlayerRigidbody(Transform target)
+        private static void ResolvePlayerAvatarSpawnMethods()
         {
+            if (playerSpawnMethodsResolved)
+                return;
+            playerSpawnMethodsResolved = true;
+
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            try
+            {
+                MethodInfo[] methods = typeof(PlayerAvatar).GetMethods(flags);
+                for (int i = 0; i < methods.Length; i++)
+                {
+                    MethodInfo m = methods[i];
+                    if (m == null)
+                        continue;
+
+                    bool isSpawn = string.Equals(m.Name, "Spawn", StringComparison.Ordinal);
+                    bool isSpawnRpc = !isSpawn && string.Equals(m.Name, "SpawnRPC", StringComparison.Ordinal);
+                    if (!isSpawn && !isSpawnRpc)
+                        continue;
+
+                    ParameterInfo[] parms = m.GetParameters();
+                    if (parms == null || parms.Length < 2)
+                        continue;
+                    if (parms[0].ParameterType != typeof(Vector3) ||
+                        parms[1].ParameterType != typeof(Quaternion))
+                        continue;
+
+                    if (isSpawn)
+                    {
+                        if (cachedPlayerAvatarSpawnMethod == null ||
+                            parms.Length < cachedPlayerAvatarSpawnParams.Length)
+                        {
+                            cachedPlayerAvatarSpawnMethod = m;
+                            cachedPlayerAvatarSpawnParams = parms;
+                        }
+                    }
+                    else
+                    {
+                        if (cachedPlayerAvatarSpawnRpcMethod == null ||
+                            parms.Length < cachedPlayerAvatarSpawnRpcParams.Length)
+                        {
+                            cachedPlayerAvatarSpawnRpcMethod = m;
+                            cachedPlayerAvatarSpawnRpcParams = parms;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static object GetDefaultParamValue(ParameterInfo param)
+        {
+            if (param == null)
+                return null;
+            try
+            {
+                if (param.HasDefaultValue)
+                    return param.DefaultValue;
+            }
+            catch { }
+
+            Type t = param.ParameterType;
+            if (t != null && t.IsValueType)
+            {
+                try { return Activator.CreateInstance(t); }
+                catch { }
+            }
+            return null;
+        }
+
+        private static object[] BuildSpawnArgs(
+            ParameterInfo[] parms,
+            Vector3 position,
+            Quaternion rotation,
+            bool forPhotonRpc)
+        {
+            int count = parms != null ? parms.Length : 2;
+            if (forPhotonRpc && count > 2 && parms != null)
+            {
+                Type lastType = parms[count - 1].ParameterType;
+                if (lastType != null &&
+                    string.Equals(lastType.Name, "PhotonMessageInfo", StringComparison.Ordinal))
+                    count--;
+            }
+
+            if (count < 2)
+                count = 2;
+
+            object[] args = new object[count];
+            args[0] = position;
+            args[1] = rotation;
+            for (int i = 2; i < count; i++)
+                args[i] = GetDefaultParamValue(parms[i]);
+            return args;
+        }
+
+        private static PhotonView ResolvePlayerPhotonView(PlayerAvatar player)
+        {
+            if (player == null)
+                return null;
+
+            try
+            {
+                if (player.photonView != null)
+                    return player.photonView;
+            }
+            catch { }
+
+            try
+            {
+                return player.GetComponent<PhotonView>();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // Calls PlayerAvatar.Spawn dynamically so it stays compatible with both
+        // R.E.P.O. 0.1-0.4 (Vector3, Quaternion) and 0.5.x+ signatures. Never sends
+        // AllBuffered RPCs so late joiners never replay old teleports.
+        private static bool InvokePlayerAvatarSpawn(
+            PlayerAvatar player,
+            Vector3 position,
+            Quaternion rotation)
+        {
+            if (player == null)
+                return false;
+
+            ResolvePlayerAvatarSpawnMethods();
+
+            if (cachedPlayerAvatarSpawnMethod != null)
+            {
+                try
+                {
+                    object[] args = BuildSpawnArgs(
+                        cachedPlayerAvatarSpawnParams, position, rotation, false);
+                    cachedPlayerAvatarSpawnMethod.Invoke(player, args);
+                    return true;
+                }
+                catch { }
+            }
+
+            if (cachedPlayerAvatarSpawnRpcMethod != null)
+            {
+                try
+                {
+                    bool multiplayer = false;
+                    try { multiplayer = SemiFunc.IsMultiplayer(); } catch { }
+
+                    PhotonView pv = multiplayer ? ResolvePlayerPhotonView(player) : null;
+                    if (multiplayer && pv != null)
+                    {
+                        object[] rpcArgs = BuildSpawnArgs(
+                            cachedPlayerAvatarSpawnRpcParams, position, rotation, true);
+                        pv.RPC("SpawnRPC", RpcTarget.All, rpcArgs);
+                        return true;
+                    }
+
+                    object[] directArgs = BuildSpawnArgs(
+                        cachedPlayerAvatarSpawnRpcParams, position, rotation, false);
+                    cachedPlayerAvatarSpawnRpcMethod.Invoke(player, directArgs);
+                    return true;
+                }
+                catch { }
+            }
+
+            return false;
+        }
+
+        private static void ResolvePlayerTumbleMethods()
+        {
+            if (playerTumbleMethodsResolved)
+                return;
+            playerTumbleMethodsResolved = true;
+
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            try
+            {
+                MethodInfo[] methods = typeof(PlayerTumble).GetMethods(flags);
+                for (int i = 0; i < methods.Length; i++)
+                {
+                    MethodInfo m = methods[i];
+                    if (m == null)
+                        continue;
+
+                    bool isReq = string.Equals(m.Name, "TumbleRequest", StringComparison.Ordinal);
+                    bool isSet = !isReq && string.Equals(m.Name, "TumbleSet", StringComparison.Ordinal);
+                    if (!isReq && !isSet)
+                        continue;
+
+                    ParameterInfo[] parms = m.GetParameters();
+                    if (parms == null || parms.Length < 2)
+                        continue;
+                    if (parms[0].ParameterType != typeof(bool) ||
+                        parms[1].ParameterType != typeof(bool))
+                        continue;
+
+                    if (isReq)
+                    {
+                        if (cachedTumbleRequestMethod == null ||
+                            parms.Length < cachedTumbleRequestParams.Length)
+                        {
+                            cachedTumbleRequestMethod = m;
+                            cachedTumbleRequestParams = parms;
+                        }
+                    }
+                    else
+                    {
+                        if (cachedTumbleSetMethod == null ||
+                            parms.Length < cachedTumbleSetParams.Length)
+                        {
+                            cachedTumbleSetMethod = m;
+                            cachedTumbleSetParams = parms;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool IsPlayerTumbling(PlayerAvatar player)
+        {
+            PlayerTumble tumble = GetPlayerTumble(player);
+            if (tumble == null)
+                return false;
+
+            return GetMemberBool(tumble, typeof(PlayerTumble), "isTumbling");
+        }
+
+        private static void InvokeTumbleBoolMethod(
+            PlayerTumble tumble,
+            MethodInfo method,
+            ParameterInfo[] parms,
+            bool arg0,
+            bool arg1)
+        {
+            if (tumble == null || method == null || parms == null || parms.Length < 2)
+                return;
+
+            try
+            {
+                object[] args = new object[parms.Length];
+                args[0] = arg0;
+                args[1] = arg1;
+                for (int i = 2; i < parms.Length; i++)
+                    args[i] = GetDefaultParamValue(parms[i]);
+                method.Invoke(tumble, args);
+            }
+            catch { }
+        }
+
+        private static void StopPlayerTumble(PlayerAvatar player, Vector3 dest)
+        {
+            PlayerTumble tumble = GetPlayerTumble(player);
+            if (tumble == null)
+                return;
+
+            if (!GetMemberBool(tumble, typeof(PlayerTumble), "isTumbling"))
+                return;
+
+            ResolvePlayerTumbleMethods();
+            InvokeTumbleBoolMethod(tumble, cachedTumbleRequestMethod, cachedTumbleRequestParams, false, false);
+            if (GetMemberBool(tumble, typeof(PlayerTumble), "isTumbling"))
+                InvokeTumbleBoolMethod(tumble, cachedTumbleSetMethod, cachedTumbleSetParams, false, false);
+
+            try
+            {
+                PhysGrabObject tumblePhys = ReadGame<PhysGrabObject>(tumble, "physGrabObject");
+                if (tumblePhys != null)
+                {
+                    tumblePhys.Teleport(dest + Vector3.up * 0.25f, Quaternion.identity);
+                    ResetPlayerRigidbody(tumblePhys.transform, dest + Vector3.up * 0.25f, true);
+                }
+            }
+            catch { }
+
+            try
+            {
+                Rigidbody tumbleRb = ReadGame<Rigidbody>(tumble, "rb");
+                if (tumbleRb != null)
+                {
+                    tumbleRb.position = dest + Vector3.up * 0.25f;
+                    tumbleRb.velocity = Vector3.zero;
+                    tumbleRb.angularVelocity = Vector3.zero;
+                }
+            }
+            catch { }
+        }
+
+        private static PlayerDeathHead ResolvePlayerDeathHead(PlayerAvatar player)
+        {
+            if (player == null)
+                return null;
+
+            try
+            {
+                PlayerDeathHead direct = ReadGame<PlayerDeathHead>(player, "playerDeathHead");
+                if (direct != null && direct.gameObject.activeInHierarchy &&
+                    ReadGame(direct, "triggered", false))
+                    return direct;
+            }
+            catch { }
+
+            PlayerDeathHead fallback = null;
+            try
+            {
+                List<PlayerDeathHead> heads = sceneDeathHeads.Get();
+                for (int i = 0; i < heads.Count; i++)
+                {
+                    PlayerDeathHead head = heads[i];
+                    if (head == null || !head.gameObject.activeInHierarchy)
+                        continue;
+
+                    PlayerAvatar owner = ReadGame<PlayerAvatar>(head, "playerAvatar");
+                    if (owner != player)
+                        continue;
+
+                    if (ReadGame(head, "triggered", false))
+                        return head;
+
+                    if (fallback == null)
+                        fallback = head;
+                }
+            }
+            catch { }
+
+            return fallback;
+        }
+
+        private static bool TeleportDeadHead(PlayerAvatar player, Vector3 dest)
+        {
+            PlayerDeathHead head = ResolvePlayerDeathHead(player);
+            if (head == null)
+                return false;
+
+            Vector3 headDest = dest + Vector3.up * 0.35f;
+            try
+            {
+                PhysGrabObject phys = ReadGame<PhysGrabObject>(head, "physGrabObject");
+                if (phys == null)
+                    phys = head.GetComponent<PhysGrabObject>();
+                if (phys == null)
+                    phys = head.GetComponentInChildren<PhysGrabObject>(true);
+
+                if (phys != null)
+                {
+                    phys.Teleport(headDest, Quaternion.identity);
+                    ResetPlayerRigidbody(phys.transform, headDest, true);
+                    return true;
+                }
+
+                head.transform.position = headDest;
+                ResetPlayerRigidbody(head.transform, headDest, true);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool TryResolvePlayerLivePosition(
+            PlayerAvatar player,
+            out Vector3 position,
+            out Transform rootTransform)
+        {
+            position = Vector3.zero;
+            rootTransform = null;
+
+            if (player == null)
+                return false;
+
+            bool isLocal = IsLocalPlayer(player);
+
+            if (IsPlayerDeadSet(player))
+            {
+                PlayerDeathHead head = ResolvePlayerDeathHead(player);
+                if (head != null)
+                {
+                    PhysGrabObject headPhys = ReadGame<PhysGrabObject>(head, "physGrabObject");
+                    Transform headTr = headPhys != null ? headPhys.transform : head.transform;
+                    if (headTr != null)
+                    {
+                        position = headTr.position;
+                        rootTransform = head.transform;
+                        return true;
+                    }
+                }
+            }
+
+            if (IsPlayerTumbling(player))
+            {
+                PlayerTumble tumble = GetPlayerTumble(player);
+                if (tumble != null)
+                {
+                    PhysGrabObject tumblePhys = ReadGame<PhysGrabObject>(tumble, "physGrabObject");
+                    Transform tumbleTr = tumblePhys != null ? tumblePhys.transform : tumble.transform;
+                    if (tumbleTr != null)
+                    {
+                        position = tumbleTr.position;
+                        rootTransform = player.transform;
+                        return true;
+                    }
+                }
+            }
+
+            if (isLocal && PlayerController.instance != null)
+            {
+                position = PlayerController.instance.transform.position;
+                rootTransform = PlayerController.instance.transform;
+                return true;
+            }
+
+            Transform tr = ResolvePlayerTransform(player);
+            if (tr != null)
+            {
+                position = tr.position;
+                rootTransform = player.transform;
+                return true;
+            }
+
+            return false;
+        }
+
+        private Vector3 ResolvePlayerLiveForward(PlayerAvatar player, bool preferLocalCamera)
+        {
+            if (preferLocalCamera)
+            {
+                Camera cam = GetCachedMainCamera();
+                if (cam != null)
+                {
+                    Vector3 camFwd = cam.transform.forward;
+                    camFwd.y = 0f;
+                    if (camFwd.sqrMagnitude > 0.001f)
+                        return camFwd.normalized;
+                }
+            }
+
+            Transform tr = ResolvePlayerTransform(player);
+            if (tr != null)
+            {
+                Vector3 fwd = tr.forward;
+                fwd.y = 0f;
+                if (fwd.sqrMagnitude > 0.001f)
+                    return fwd.normalized;
+            }
+
+            return Vector3.forward;
+        }
+
+        private static bool IsTeleportObstacle(
+            Collider col,
+            Transform ignoreRootA,
+            Transform ignoreRootB)
+        {
+            if (col == null || col.isTrigger)
+                return false;
+
+            Transform ct = col.transform;
+            if (ct == null)
+                return false;
+
+            if (ignoreRootA != null && (ct == ignoreRootA || ct.IsChildOf(ignoreRootA)))
+                return false;
+            if (ignoreRootB != null && (ct == ignoreRootB || ct.IsChildOf(ignoreRootB)))
+                return false;
+
+            try
+            {
+                if (ct.GetComponentInParent<PlayerAvatar>() != null ||
+                    ct.GetComponentInParent<PlayerController>() != null ||
+                    ct.GetComponentInParent<PlayerTumble>() != null ||
+                    ct.GetComponentInParent<PhysGrabObject>() != null)
+                    return false;
+            }
+            catch { }
+
+            return true;
+        }
+
+        private static bool IsTeleportLineClear(
+            Vector3 origin,
+            Vector3 dest,
+            Transform ignoreRootA,
+            Transform ignoreRootB)
+        {
+            Vector3 a = origin + Vector3.up * 0.75f;
+            Vector3 b = dest + Vector3.up * 0.75f;
+            Vector3 delta = b - a;
+            float dist = delta.magnitude;
+            if (dist < 0.05f)
+                return true;
+
+            try
+            {
+                RaycastHit[] hits = Physics.RaycastAll(
+                    a,
+                    delta / dist,
+                    dist,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Ignore);
+
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    if (IsTeleportObstacle(hits[i].collider, ignoreRootA, ignoreRootB))
+                        return false;
+                }
+            }
+            catch { }
+
+            return true;
+        }
+
+        private static bool TrySnapTeleportCandidate(
+            Vector3 anchorPos,
+            Vector3 candidate,
+            Transform ignoreRootA,
+            Transform ignoreRootB,
+            out Vector3 safePos)
+        {
+            safePos = candidate;
+
+            if (!IsTeleportLineClear(anchorPos, candidate, ignoreRootA, ignoreRootB))
+                return false;
+
+            NavMeshHit navHit;
+            if (NavMesh.SamplePosition(candidate, out navHit, 1.35f, NavMesh.AllAreas))
+            {
+                Vector2 flatDiff = new Vector2(
+                    navHit.position.x - candidate.x,
+                    navHit.position.z - candidate.z);
+
+                if (Mathf.Abs(navHit.position.y - anchorPos.y) <= 1.15f &&
+                    flatDiff.magnitude <= 1.25f &&
+                    IsTeleportLineClear(anchorPos, navHit.position, ignoreRootA, ignoreRootB))
+                {
+                    safePos = navHit.position + Vector3.up * 0.12f;
+                    return true;
+                }
+            }
+
+            // Fallback for valid floors without a NavMesh (e.g. inside the truck).
+            try
+            {
+                RaycastHit floorHit;
+                if (Physics.Raycast(
+                    candidate + Vector3.up * 0.85f,
+                    Vector3.down,
+                    out floorHit,
+                    2.1f,
+                    Physics.DefaultRaycastLayers,
+                    QueryTriggerInteraction.Ignore))
+                {
+                    if (Mathf.Abs(floorHit.point.y - anchorPos.y) <= 1.15f &&
+                        IsTeleportLineClear(anchorPos, floorHit.point, ignoreRootA, ignoreRootB))
+                    {
+                        safePos = floorHit.point + Vector3.up * 0.12f;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        private static Vector3 ResolveSafeSingleArrival(
+            Vector3 anchorPos,
+            Vector3 flatForward,
+            float preferredDist,
+            Transform ignoreRootA,
+            Transform ignoreRootB)
+        {
+            if (flatForward.sqrMagnitude < 0.001f)
+                flatForward = Vector3.forward;
+            else
+                flatForward = new Vector3(flatForward.x, 0f, flatForward.z).normalized;
+
+            Vector3 flatRight = new Vector3(flatForward.z, 0f, -flatForward.x);
+            float nearDist = preferredDist * 0.60f;
+
+            Vector3[] offsets =
+            {
+                flatForward * preferredDist,
+                (flatForward * 0.85f + flatRight * 0.75f).normalized * preferredDist,
+                (flatForward * 0.85f - flatRight * 0.75f).normalized * preferredDist,
+                flatRight * preferredDist,
+                -flatRight * preferredDist,
+                -flatForward * preferredDist,
+                flatForward * nearDist,
+                -flatForward * nearDist,
+            };
+
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                Vector3 safePos;
+                if (TrySnapTeleportCandidate(
+                    anchorPos, anchorPos + offsets[i], ignoreRootA, ignoreRootB, out safePos))
+                    return safePos;
+            }
+
+            return anchorPos + Vector3.up * 0.15f;
+        }
+
+        private static Vector3 ResolveSafeSlotPosition(
+            Vector3 anchorPos,
+            Vector3 flatForward,
+            int slotIndex,
+            Transform ignoreRootA,
+            Transform ignoreRootB)
+        {
+            if (flatForward.sqrMagnitude < 0.001f)
+                flatForward = Vector3.forward;
+            else
+                flatForward = new Vector3(flatForward.x, 0f, flatForward.z).normalized;
+
+            Vector3 flatRight = new Vector3(flatForward.z, 0f, -flatForward.x);
+            int count = TeleportRadialSlots.Length;
+
+            for (int attempt = 0; attempt < count; attempt++)
+            {
+                Vector2 slot = TeleportRadialSlots[(slotIndex + attempt) % count];
+                Vector3 candidate = anchorPos + flatRight * slot.x + flatForward * slot.y;
+                Vector3 safePos;
+                if (TrySnapTeleportCandidate(anchorPos, candidate, ignoreRootA, ignoreRootB, out safePos))
+                    return safePos;
+            }
+
+            return anchorPos + Vector3.up * 0.15f;
+        }
+
+        private static Quaternion LookTowardAnchor(Vector3 fromPos, Vector3 anchorPos, Vector3 fallbackForward)
+        {
+            Vector3 dir = anchorPos - fromPos;
+            dir.y = 0f;
+            if (dir.sqrMagnitude > 0.001f)
+                return Quaternion.LookRotation(dir.normalized, Vector3.up);
+
+            Vector3 fb = new Vector3(-fallbackForward.x, 0f, -fallbackForward.z);
+            return fb.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(fb.normalized, Vector3.up)
+                : Quaternion.identity;
+        }
+
+        private static void ResetPlayerRigidbody(Transform target, Vector3? snapPos = null, bool movePos = false)
+        {
+            if (target == null)
+                return;
+
             try
             {
                 Rigidbody rb = target.GetComponent<Rigidbody>();
@@ -3162,6 +3865,8 @@ namespace RepoInsighware
                     rb = target.GetComponentInChildren<Rigidbody>();
                 if (rb != null)
                 {
+                    if (movePos && snapPos.HasValue)
+                        rb.position = snapPos.Value;
                     rb.velocity = Vector3.zero;
                     rb.angularVelocity = Vector3.zero;
                 }
@@ -3169,16 +3874,237 @@ namespace RepoInsighware
             catch { }
         }
 
+        // Local movement in R.E.P.O. is owned by PlayerController.instance (PlayerAvatar
+        // only follows it), so every self-teleport must move PlayerController + Rigidbody
+        // and clear any active tumble instead of only touching playerTransform.
+        private bool TeleportLocalPlayerCore(Vector3 position, out string failReason)
+        {
+            failReason = null;
+            RefreshLocalPlayer(true);
+
+            if (localPlayer != null && IsPlayerDeadSet(localPlayer))
+            {
+                RefreshHostState(true);
+                if (cachedHostOrSolo && TeleportDeadHead(localPlayer, position))
+                    return true;
+
+                failReason = "Cannot self-teleport while dead.";
+                return false;
+            }
+
+            PlayerController controller = PlayerController.instance;
+            Transform avatarTr = ResolvePlayerTransform(localPlayer);
+            if (controller == null && avatarTr == null)
+            {
+                failReason = "Local player transform not found.";
+                return false;
+            }
+
+            bool wasNoclip = noclipEnabled;
+            if (wasNoclip)
+            {
+                try { SetNoclipEnabled(false); } catch { }
+            }
+
+            try
+            {
+                if (localPlayer != null)
+                    StopPlayerTumble(localPlayer, position);
+
+                if (controller != null)
+                {
+                    controller.transform.position = position;
+
+                    Rigidbody controllerRb = controller.GetComponent<Rigidbody>();
+                    if (controllerRb != null)
+                    {
+                        controllerRb.position = position;
+                        controllerRb.velocity = Vector3.zero;
+                        controllerRb.angularVelocity = Vector3.zero;
+                    }
+
+                    Rigidbody fieldRb = ReadGame<Rigidbody>(controller, "rb");
+                    if (fieldRb != null && fieldRb != controllerRb)
+                    {
+                        fieldRb.position = position;
+                        fieldRb.velocity = Vector3.zero;
+                        fieldRb.angularVelocity = Vector3.zero;
+                    }
+                }
+
+                if (localPlayer != null)
+                {
+                    localPlayer.transform.position = position;
+                    ResetPlayerRigidbody(localPlayer.transform, position, true);
+
+                    if (avatarTr != null && avatarTr != localPlayer.transform)
+                    {
+                        avatarTr.position = position;
+                        ResetPlayerRigidbody(avatarTr, position, true);
+                    }
+                }
+            }
+            finally
+            {
+                if (wasNoclip)
+                {
+                    try { SetNoclipEnabled(true); } catch { }
+                }
+            }
+
+            return true;
+        }
+
+        private void EnqueuePlayerTeleportStabilize(
+            PlayerAvatar player,
+            Vector3 dest,
+            Quaternion rot)
+        {
+            if (player == null)
+                return;
+
+            for (int i = pendingPlayerTeleports.Count - 1; i >= 0; i--)
+            {
+                if (pendingPlayerTeleports[i].Player == player)
+                    pendingPlayerTeleports.RemoveAt(i);
+            }
+
+            pendingPlayerTeleports.Add(new PendingPlayerTeleport
+            {
+                Player = player,
+                Destination = dest,
+                Rotation = rot,
+                RetriesLeft = 2,
+                NextCheckTime = Time.unscaledTime + 0.16f
+            });
+        }
+
+        // Follow-up stabilization for remote players who were mid-tumble or mid-physics
+        // when SpawnRPC arrived. Zero cost when idle; cancels immediately once arrived.
+        private void PlayerTeleportStabilizeTick()
+        {
+            if (pendingPlayerTeleports.Count == 0)
+                return;
+
+            if (!cachedHostOrSolo)
+            {
+                pendingPlayerTeleports.Clear();
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            for (int i = pendingPlayerTeleports.Count - 1; i >= 0; i--)
+            {
+                PendingPlayerTeleport item = pendingPlayerTeleports[i];
+                if (item == null || item.Player == null || IsPlayerDeadSet(item.Player))
+                {
+                    pendingPlayerTeleports.RemoveAt(i);
+                    continue;
+                }
+
+                if (now < item.NextCheckTime)
+                    continue;
+
+                Vector3 livePos;
+                Transform unusedRoot;
+                if (TryResolvePlayerLivePosition(item.Player, out livePos, out unusedRoot) &&
+                    Vector3.Distance(livePos, item.Destination) <= 2.2f)
+                {
+                    pendingPlayerTeleports.RemoveAt(i);
+                    continue;
+                }
+
+                if (item.RetriesLeft <= 0)
+                {
+                    pendingPlayerTeleports.RemoveAt(i);
+                    continue;
+                }
+
+                item.RetriesLeft--;
+                item.NextCheckTime = now + 0.18f;
+
+                try
+                {
+                    StopPlayerTumble(item.Player, item.Destination);
+                    InvokePlayerAvatarSpawn(item.Player, item.Destination, item.Rotation);
+                    Transform tr = ResolvePlayerTransform(item.Player);
+                    if (tr != null)
+                    {
+                        tr.position = item.Destination;
+                        ResetPlayerRigidbody(tr, item.Destination, true);
+                    }
+                }
+                catch
+                {
+                    pendingPlayerTeleports.RemoveAt(i);
+                }
+            }
+        }
+
+        // Host-authoritative teleport of another player (alive, tumbling, or dead head).
+        private bool TeleportRemotePlayerCore(
+            PlayerAvatar player,
+            Vector3 dest,
+            Quaternion rot,
+            bool enqueueStabilize,
+            out bool movedAsDeadHead)
+        {
+            movedAsDeadHead = false;
+            if (player == null)
+                return false;
+
+            if (IsLocalPlayer(player))
+            {
+                string unusedReason;
+                return TeleportLocalPlayerCore(dest, out unusedReason);
+            }
+
+            if (IsPlayerDeadSet(player))
+            {
+                if (TeleportDeadHead(player, dest))
+                {
+                    movedAsDeadHead = true;
+                    return true;
+                }
+                return false;
+            }
+
+            StopPlayerTumble(player, dest);
+
+            bool spawned = InvokePlayerAvatarSpawn(player, dest, rot);
+
+            Transform target = ResolvePlayerTransform(player);
+            try
+            {
+                player.transform.position = dest;
+                ResetPlayerRigidbody(player.transform, dest, true);
+
+                if (target != null && target != player.transform)
+                {
+                    target.position = dest;
+                    ResetPlayerRigidbody(target, dest, true);
+                }
+            }
+            catch { }
+
+            bool multiplayer = false;
+            try { multiplayer = SemiFunc.IsMultiplayer(); } catch { }
+
+            if (enqueueStabilize && multiplayer && spawned)
+                EnqueuePlayerTeleportStabilize(player, dest, rot);
+
+            return spawned || (!multiplayer && target != null);
+        }
+
         private void TeleportPlayerToMeDirect(PlayerAvatar player)
         {
             if (!RequireHostAccess("Teleporting players"))
                 return;
 
-            Transform target = ResolvePlayerTransform(player);
             RefreshLocalPlayer(true);
-            Transform mine = ResolvePlayerTransform(localPlayer);
-
-            if (player == null || target == null || mine == null)
+            Vector3 myPos;
+            Transform myRoot;
+            if (player == null || !TryResolvePlayerLivePosition(localPlayer, out myPos, out myRoot))
             {
                 featureStatus = "Player transform not found. Refresh the Players list.";
                 RefreshPlayers();
@@ -3187,9 +4113,23 @@ namespace RepoInsighware
 
             try
             {
-                target.position = mine.position + mine.forward * 1.2f;
-                ResetPlayerRigidbody(target);
-                featureStatus = "Teleported " + GetPlayerDisplayName(player) + " to you.";
+                Vector3 myFwd = ResolvePlayerLiveForward(localPlayer, true);
+                Vector3 dest = ResolveSafeSingleArrival(
+                    myPos, myFwd, 1.35f, myRoot, player.transform);
+                Quaternion rot = LookTowardAnchor(dest, myPos, myFwd);
+
+                bool movedDead;
+                if (!TeleportRemotePlayerCore(player, dest, rot, true, out movedDead))
+                {
+                    featureStatus = IsPlayerDeadSet(player)
+                        ? "Dead head not found: " + GetPlayerDisplayName(player) + "."
+                        : "Teleport failed for: " + GetPlayerDisplayName(player) + ".";
+                    return;
+                }
+
+                featureStatus = movedDead
+                    ? "Teleported dead head to you: " + GetPlayerDisplayName(player) + "."
+                    : "Teleported " + GetPlayerDisplayName(player) + " to you.";
             }
             catch (Exception ex)
             {
@@ -3202,13 +4142,13 @@ namespace RepoInsighware
             if (!RequireHostAccess("Teleporting players"))
                 return;
 
-            if (playerEntries.Count == 0)
-                RefreshPlayers();
-
+            RefreshPlayers();
             RefreshLocalPlayer(true);
-            Transform mine = ResolvePlayerTransform(localPlayer);
 
-            Vector3 truckPos = Vector3.zero;
+            Vector3 anchorPos = Vector3.zero;
+            Vector3 anchorFwd = Vector3.forward;
+            Transform anchorIgnore = localPlayer != null ? localPlayer.transform : null;
+
             if (!toMe)
             {
                 TruckSafetySpawnPoint truck = TruckSafetySpawnPoint.instance;
@@ -3217,43 +4157,85 @@ namespace RepoInsighware
                     featureStatus = "Truck not found.";
                     return;
                 }
-                truckPos = truck.transform.position;
+                anchorPos = truck.transform.position;
+                anchorFwd = truck.transform.forward;
+                anchorFwd.y = 0f;
+                if (anchorFwd.sqrMagnitude < 0.001f)
+                    anchorFwd = Vector3.forward;
+                else
+                    anchorFwd.Normalize();
             }
-            else if (mine == null)
+            else
             {
-                featureStatus = "Local player transform not found.";
+                if (!TryResolvePlayerLivePosition(localPlayer, out anchorPos, out anchorIgnore))
+                {
+                    featureStatus = "Local player transform not found.";
+                    return;
+                }
+                anchorFwd = ResolvePlayerLiveForward(localPlayer, true);
+            }
+
+            if (toMe && playerEntries.Count == 0)
+            {
+                featureStatus = "No other players to teleport.";
                 return;
             }
 
-            int moved = 0;
+            int aliveMoved = 0;
+            int deadMoved = 0;
             int slot = 0;
+
             for (int i = 0; i < playerEntries.Count; i++)
             {
                 PlayerAvatar player = playerEntries[i];
-                if (player == null)
+                if (player == null || IsLocalPlayer(player))
                     continue;
 
-                Transform target = ResolvePlayerTransform(player);
-                if (target == null)
-                    continue;
-
-                Vector3 dest = toMe
-                    ? mine.position + TeleportSlotOffsets[slot % TeleportSlotOffsets.Length]
-                    : truckPos + TeleportSlotOffsets[slot % TeleportSlotOffsets.Length];
+                Vector3 dest = ResolveSafeSlotPosition(
+                    anchorPos, anchorFwd, slot, anchorIgnore, player.transform);
+                Quaternion rot = toMe
+                    ? LookTowardAnchor(dest, anchorPos, anchorFwd)
+                    : Quaternion.LookRotation(anchorFwd, Vector3.up);
                 slot++;
 
                 try
                 {
-                    target.position = dest;
-                    ResetPlayerRigidbody(target);
-                    moved++;
+                    bool movedDead;
+                    if (TeleportRemotePlayerCore(player, dest, rot, true, out movedDead))
+                    {
+                        if (movedDead)
+                            deadMoved++;
+                        else
+                            aliveMoved++;
+                    }
                 }
                 catch { }
             }
 
-            featureStatus = toMe
-                ? "Teleported " + moved + " player(s) to you."
-                : "Teleported " + moved + " player(s) to the truck.";
+            if (!toMe)
+            {
+                string unusedReason;
+                if (TeleportLocalPlayerCore(anchorPos + Vector3.up * 0.15f, out unusedReason))
+                    aliveMoved++;
+            }
+
+            int total = aliveMoved + deadMoved;
+            if (toMe)
+            {
+                if (deadMoved > 0 && aliveMoved > 0)
+                    featureStatus = Loc.T("Teleported to you: ") + aliveMoved + Loc.T(" alive, ") + deadMoved + Loc.T(" dead.");
+                else if (deadMoved > 0)
+                    featureStatus = "Teleported dead heads to you: " + deadMoved + ".";
+                else
+                    featureStatus = "Teleported players to you: " + total + ".";
+            }
+            else
+            {
+                if (deadMoved > 0 && aliveMoved > 0)
+                    featureStatus = Loc.T("Teleported to truck: ") + aliveMoved + Loc.T(" alive, ") + deadMoved + Loc.T(" dead.");
+                else
+                    featureStatus = "Teleported to truck: " + total + ".";
+            }
         }
 
         // Passive loop behind the Auto-Revive Team toggle and the per-player
@@ -3309,7 +4291,7 @@ namespace RepoInsighware
         {
             RefreshLocalPlayer(true);
 
-            if (localPlayer == null || localPlayer.playerTransform == null)
+            if (PlayerController.instance == null && ResolvePlayerTransform(localPlayer) == null)
             {
                 featureStatus = "Local player not found.";
                 return;
@@ -3371,7 +4353,18 @@ namespace RepoInsighware
 
                 try
                 {
-                    localPlayer.playerTransform.position = point.transform.position;
+                    Vector3 dest = ResolveSafeSingleArrival(
+                        point.transform.position,
+                        point.transform.forward,
+                        1.15f,
+                        localPlayer != null ? localPlayer.transform : null,
+                        null);
+                    string failReason;
+                    if (!TeleportLocalPlayerCore(dest, out failReason))
+                    {
+                        featureStatus = failReason;
+                        return;
+                    }
                     featureStatus = "Teleported to the next collection point.";
                     return;
                 }
@@ -5841,12 +6834,8 @@ namespace RepoInsighware
         // ESP OVERLAYS
         // ============================================================
 
-        // Player ESP box palette: desaturated, sub-70% alpha hairlines so the box
-        // reads as a hint rather than a frame competing with the gameplay.
-        private static readonly Color playerBoxAlive =
-            new Color(0.74f, 0.87f, 0.92f, 0.58f);
-        private static readonly Color playerBoxAliveEdge =
-            new Color(0.74f, 0.87f, 0.92f, 0.13f);
+        // Dead player ESP box palette (alive players and monsters pull their
+        // live box colour from the category's selected Design colour via GetEspBoxColors).
         private static readonly Color playerBoxDead =
             new Color(0.56f, 0.61f, 0.66f, 0.44f);
         private static readonly Color playerBoxDeadEdge =
@@ -6104,6 +7093,7 @@ namespace RepoInsighware
 
             bool drawLabel = espPlayerShowName || espPlayerShowDistance;
             bool drawBox = espPlayerShowBox;
+            bool drawHealth = espPlayerHealth;
             Color previousColor = GUI.color;
             SyncEspFontSize(EspLabelFontSize);
             Rect screenClip = new Rect(0f, 0f, Screen.width, Screen.height);
@@ -6127,11 +7117,12 @@ namespace RepoInsighware
                 PlayerEspShape shape = GetPlayerEspShape(player, body, position);
 
                 // Measure the silhouette even with the box hidden: the design
-                // points are positioned around the object, not around a label.
+                // points and health bar are positioned around the object.
                 Rect boxRect = default(Rect);
-                bool hasBounds = (drawBox || drawLabel) &&
+                bool hasBounds = (drawBox || drawLabel || drawHealth) &&
                                  TryGetPlayerEspBoxRect(cam, player, shape, position, out boxRect);
                 bool hasBox = drawBox && hasBounds;
+                bool hasHealth = drawHealth && hasBounds;
 
                 Vector3 world = position + Vector3.up * shape.Top;
                 Vector3 viewport = EspWorldToViewport(cam, world);
@@ -6148,15 +7139,25 @@ namespace RepoInsighware
                         ApplyEspDistanceFade(snapColor, distance));
                 }
 
-                if (!hasBox && !inView)
+                if (!hasBox && !hasHealth && !inView)
                     continue;
 
                 if (hasBox)
                 {
+                    Color boxBracket;
+                    Color boxEdge;
+                    GetEspBoxColors(EspTargetPlayers, isDead, out boxBracket, out boxEdge);
                     DrawEspScreenBox(
                         boxRect,
-                        ApplyEspDistanceFade(isDead ? playerBoxDead : playerBoxAlive, distance),
-                        ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
+                        ApplyEspDistanceFade(boxBracket, distance),
+                        ApplyEspDistanceFade(boxEdge, distance));
+                }
+
+                if (hasHealth)
+                {
+                    float ratio;
+                    if (TryGetPlayerEspHealth(player, isDead, out ratio))
+                        DrawEspHealthBar(boxRect, ratio, isDead, distance);
                 }
 
                 if (!drawLabel || !inView)
@@ -6686,6 +7687,9 @@ namespace RepoInsighware
             SyncEspFontSize(EspLabelFontSize);
             Rect screenClip = new Rect(0f, 0f, Screen.width, Screen.height);
 
+            // Always start with an empty ring batch so no stale request can leak in.
+            espRingRequests.Clear();
+
             for (int i = 0; i < director.enemiesSpawned.Count; i++)
             {
                 EnemyParent parent = director.enemiesSpawned[i];
@@ -6696,12 +7700,11 @@ namespace RepoInsighware
                 try
                 {
                     Enemy enemy = GetEnemyFromParent(parent);
-                    if (enemy == null || enemy.CenterTransform == null)
+                    if (IsMonsterEspInactiveOrDead(enemy, parent))
                         continue;
 
                     int id = parent.GetInstanceID();
-                    // Use the current transform, not a predicted/smoothed point.
-                    // A monster label must be rigidly attached to the monster.
+                    // Use the current live CenterTransform, never a cached/smoothed point.
                     Vector3 position = enemy.CenterTransform.position;
                     Vector3 anchorWorld = position + Vector3.up * EspLabelHeightOffset;
 
@@ -6782,69 +7785,191 @@ namespace RepoInsighware
         }
 
         // ---- Monster box / ground ring / health ----------------------------
-        // The box measures EVERY monster individually on its first valid frame
-        // and caches that monster's own world bounds, so each creature gets a
-        // box fitted to its own silhouette instead of one shared rectangle.
-        private struct MonsterEspFit
+        // Measures each live monster's active visible mesh renderers on the
+        // current frame (cached once per frameCount, zero per-frame allocations
+        // via GetRootRenderers). Never caches a world-space FeetRel offset from
+        // enemy.transform (which stays parked at the spawn root on many prefabs
+        // and used to make rings float in random rooms).
+        private sealed class MonsterEspFit
         {
-            public Vector3 CenterRel; // bounds center relative to CenterTransform
-            public Vector3 FeetRel;   // root position relative to CenterTransform
-            public Vector3 Size;      // world bounds size, measured once
+            public int Frame = -1;
+            public Vector3 BoxCenter;
+            public Vector3 BoxSize;
+            public Vector3 FeetWorld;
+            public float RingRadius;
+            public bool HasLiveGeometry;
+            public Vector3 LastValidSize;
+            public float LastBottomOffset;
+            public bool HasFallback;
         }
 
         private readonly Dictionary<int, MonsterEspFit> monsterEspFits =
             new Dictionary<int, MonsterEspFit>(64);
 
+        private static readonly Dictionary<int, bool> enemyDespawnStateCache =
+            new Dictionary<int, bool>(16);
+
         // One breadcrumb per session if a monster ever throws mid-draw.
         private bool loggedMonsterEspError;
 
-        private bool TryGetMonsterEspFit(Enemy enemy, out MonsterEspFit fit)
+        private static bool IsMonsterEspInactiveOrDead(Enemy enemy, EnemyParent parent)
         {
-            int key = enemy.GetInstanceID();
-            if (monsterEspFits.TryGetValue(key, out fit))
+            if (enemy == null || !enemy.gameObject.activeInHierarchy ||
+                enemy.CenterTransform == null || !enemy.CenterTransform.gameObject.activeInHierarchy)
                 return true;
 
-            Renderer[] renderers = enemy.GetComponentsInChildren<Renderer>(true);
-            if (renderers == null || renderers.Length == 0)
-                return false;
+            Vector3 pos = enemy.CenterTransform.position;
+            if (float.IsNaN(pos.x) || float.IsNaN(pos.y) || float.IsNaN(pos.z) ||
+                float.IsInfinity(pos.x) || float.IsInfinity(pos.y) || float.IsInfinity(pos.z) ||
+                pos.y < -150f)
+                return true;
 
-            Bounds bounds = default(Bounds);
-            bool any = false;
+            int current;
+            int max;
+            bool dead;
+            if (TryReadEnemyHealth(enemy, parent, out current, out max, out dead) && dead)
+                return true;
+
+            // Despawning monsters can leave EnableObject active briefly while
+            // parked off-map or at their spawn root; drop them immediately.
+            object stateObj = ReadMemberObject(enemy, "CurrentState") ??
+                              ReadMemberObject(enemy, "currentState");
+            if (stateObj != null)
+            {
+                int code;
+                try { code = Convert.ToInt32(stateObj); }
+                catch { code = int.MinValue; }
+
+                bool isDespawn;
+                if (code != int.MinValue && enemyDespawnStateCache.TryGetValue(code, out isDespawn))
+                {
+                    if (isDespawn)
+                        return true;
+                }
+                else
+                {
+                    string stateName = stateObj.ToString();
+                    isDespawn = !string.IsNullOrEmpty(stateName) &&
+                                stateName.IndexOf("despawn", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (code != int.MinValue)
+                        enemyDespawnStateCache[code] = isDespawn;
+                    if (isDespawn)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void AccumulateMonsterMeshBounds(
+            Renderer[] renderers, Vector3 liveCenter, ref Bounds bounds, ref bool any)
+        {
+            if (renderers == null)
+                return;
+
+            // Reject particles, trails, lines, shadow proxies, inactive VFX and
+            // any child renderer sitting >3.5 m away from CenterTransform
+            // (projectiles, parked spawn props, detached sub-rigs).
+            const float maxDistSqr = 3.5f * 3.5f;
+
             for (int i = 0; i < renderers.Length; i++)
             {
                 Renderer renderer = renderers[i];
-                if (renderer == null)
+                if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
                     continue;
+                if (renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
+                    continue;
+                if (!(renderer is MeshRenderer) && !(renderer is SkinnedMeshRenderer))
+                    continue;
+
+                Bounds part = renderer.bounds;
+                Vector3 c = part.center;
+                Vector3 s = part.size;
+                if (float.IsNaN(c.x) || float.IsNaN(c.y) || float.IsNaN(c.z) ||
+                    float.IsInfinity(c.x) || float.IsInfinity(c.y) || float.IsInfinity(c.z))
+                    continue;
+                if (s.sqrMagnitude < 0.0001f || s.x > 10f || s.y > 10f || s.z > 10f)
+                    continue;
+
+                Vector3 delta = c - liveCenter;
+                if (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z > maxDistSqr)
+                    continue;
+
                 if (!any)
                 {
-                    bounds = renderer.bounds;
+                    bounds = part;
                     any = true;
                 }
                 else
                 {
-                    bounds.Encapsulate(renderer.bounds);
+                    bounds.Encapsulate(part);
                 }
             }
+        }
 
-            Transform centerTransform = enemy.CenterTransform;
-            if (!any || centerTransform == null)
+        private bool TryGetMonsterEspFit(EnemyParent parent, Enemy enemy, out MonsterEspFit fit)
+        {
+            fit = null;
+            if (enemy == null || enemy.CenterTransform == null)
                 return false;
 
-            Vector3 size = bounds.size;
-            // A spawn-in pose can measure paper thin - never cache that.
-            if (size.y < 0.3f || size.x < 0.05f || size.z < 0.05f)
-                return false;
+            int key = enemy.GetInstanceID();
+            if (!monsterEspFits.TryGetValue(key, out fit))
+            {
+                if (monsterEspFits.Count > 128)
+                    monsterEspFits.Clear();
+                fit = new MonsterEspFit();
+                monsterEspFits[key] = fit;
+            }
 
-            fit.CenterRel = bounds.center - centerTransform.position;
-            fit.FeetRel = enemy.transform.position - centerTransform.position;
-            fit.Size = size;
+            int frame = Time.frameCount;
+            if (fit.Frame == frame)
+                return true;
 
-            // Sessions spawn many monsters; drop stale entries wholesale and
-            // re-measure the live ones on the next frame.
-            if (monsterEspFits.Count > 128)
-                monsterEspFits.Clear();
+            Vector3 liveCenter = enemy.CenterTransform.position;
+            Bounds bounds = default(Bounds);
+            bool any = false;
 
-            monsterEspFits[key] = fit;
+            Transform enableRoot = parent != null && parent.EnableObject != null
+                ? parent.EnableObject.transform
+                : null;
+            if (enableRoot != null)
+                AccumulateMonsterMeshBounds(GetRootRenderers(enableRoot).Renderers, liveCenter, ref bounds, ref any);
+            if (enableRoot == null || !enemy.transform.IsChildOf(enableRoot))
+                AccumulateMonsterMeshBounds(GetRootRenderers(enemy.transform).Renderers, liveCenter, ref bounds, ref any);
+
+            if (any && bounds.size.y >= 0.25f && bounds.size.x >= 0.05f && bounds.size.z >= 0.05f)
+            {
+                Vector3 size = new Vector3(
+                    Mathf.Clamp(bounds.size.x, 0.35f, 4.2f),
+                    Mathf.Clamp(bounds.size.y, 0.45f, 4.5f),
+                    Mathf.Clamp(bounds.size.z, 0.35f, 4.2f));
+                float minY = Mathf.Clamp(bounds.min.y, liveCenter.y - 2.6f, liveCenter.y + 0.15f);
+
+                fit.BoxCenter = bounds.center;
+                fit.BoxSize = size;
+                fit.FeetWorld = new Vector3(bounds.center.x, minY + 0.02f, bounds.center.z);
+                fit.RingRadius = Mathf.Clamp(Mathf.Max(size.x, size.z) * 0.56f + 0.05f, 0.35f, 2.8f);
+                fit.LastValidSize = size;
+                fit.LastBottomOffset = minY - liveCenter.y;
+                fit.HasFallback = true;
+                fit.HasLiveGeometry = true;
+            }
+            else
+            {
+                // Invisible enemies (e.g. Hidden) or 1-frame spawn poses: anchor
+                // directly under live CenterTransform, never enemy.transform.
+                Vector3 fallbackSize = fit.HasFallback ? fit.LastValidSize : new Vector3(1.0f, 1.9f, 1.0f);
+                float bottomOffset = fit.HasFallback ? fit.LastBottomOffset : -0.95f;
+
+                fit.BoxCenter = liveCenter;
+                fit.BoxSize = fallbackSize;
+                fit.FeetWorld = new Vector3(liveCenter.x, liveCenter.y + bottomOffset + 0.02f, liveCenter.z);
+                fit.RingRadius = Mathf.Clamp(Mathf.Max(fallbackSize.x, fallbackSize.z) * 0.56f + 0.05f, 0.35f, 2.4f);
+                fit.HasLiveGeometry = false;
+            }
+
+            fit.Frame = frame;
             return true;
         }
 
@@ -6884,25 +8009,389 @@ namespace RepoInsighware
             return true;
         }
 
-        private bool TryGetMonsterEspHealth(Enemy enemy, out float ratio)
+        // ---- Monster health tracking (host live + guest RPC sync) ----------
+        // In R.E.P.O., EnemyHealth.Hurt runs only on the host / singleplayer
+        // and broadcasts HurtRPC(_damage, ...) / DeathRPC(...) to guests
+        // without changing the guest's local EnemyHealth.healthCurrent.
+        // Without tracking those RPCs, non-host clients permanently see full HP.
+        private sealed class EnemyClientHealthState
+        {
+            public int Current;
+            public int Max;
+            public int LastGameCurrent;
+            public bool Dead;
+            public bool SeenGameDead;
+        }
+
+        private static readonly Dictionary<int, EnemyClientHealthState> enemyClientHealthCache =
+            new Dictionary<int, EnemyClientHealthState>(64);
+
+        private static Type cachedEnemyHealthType;
+        private static bool cachedEnemyHealthTypeResolved;
+
+        private static Type GetEnemyHealthType()
+        {
+            if (!cachedEnemyHealthTypeResolved)
+            {
+                cachedEnemyHealthTypeResolved = true;
+                cachedEnemyHealthType = InsightwarePatchUtil.FindType("EnemyHealth");
+            }
+            return cachedEnemyHealthType;
+        }
+
+        private static bool IsEnemyHealthAuthoritative()
+        {
+            try { return SemiFunc.IsMasterClientOrSingleplayer(); }
+            catch { return true; }
+        }
+
+        private static bool IsValidUnityObject(object obj)
+        {
+            if (obj == null)
+                return false;
+            UnityEngine.Object uo = obj as UnityEngine.Object;
+            return ReferenceEquals(uo, null) || uo != null;
+        }
+
+        private static int ReadHealthInt(
+            object health, string primary, string fallback1, string fallback2, int defaultValue)
+        {
+            object raw = ReadMemberObject(health, primary);
+            if (raw == null && fallback1 != null)
+                raw = ReadMemberObject(health, fallback1);
+            if (raw == null && fallback2 != null)
+                raw = ReadMemberObject(health, fallback2);
+
+            if (raw is int i) return i;
+            if (raw is float f) return Mathf.RoundToInt(f);
+            if (raw is double d) return Mathf.RoundToInt((float)d);
+            return defaultValue;
+        }
+
+        private static object ResolveEnemyHealthObject(Enemy enemy, EnemyParent parent = null)
+        {
+            if (enemy == null)
+                return null;
+
+            object health = ReadMemberObject(enemy, "Health");
+            if (IsValidUnityObject(health))
+                return health;
+
+            Type healthType = GetEnemyHealthType();
+            if (healthType == null)
+                return null;
+
+            try
+            {
+                Component comp = enemy.GetComponent(healthType);
+                if (comp != null)
+                    return comp;
+
+                comp = enemy.GetComponentInChildren(healthType, true);
+                if (comp != null)
+                    return comp;
+
+                if (parent != null)
+                {
+                    comp = parent.GetComponentInChildren(healthType, true);
+                    if (comp != null)
+                        return comp;
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static EnemyClientHealthState GetOrCreateEnemyHealthTrack(
+            object healthObj, int gameCurrent, int gameMax, bool gameDead)
+        {
+            UnityEngine.Object uo = healthObj as UnityEngine.Object;
+            if (uo == null)
+                return null;
+
+            int key = uo.GetInstanceID();
+            EnemyClientHealthState state;
+            if (!enemyClientHealthCache.TryGetValue(key, out state))
+            {
+                if (enemyClientHealthCache.Count > 256)
+                    enemyClientHealthCache.Clear();
+
+                int safeMax = Mathf.Max(1, gameMax);
+                int safeCur = gameDead
+                    ? 0
+                    : Mathf.Clamp(gameCurrent >= 0 ? gameCurrent : safeMax, 0, safeMax);
+                state = new EnemyClientHealthState
+                {
+                    Current = safeCur,
+                    Max = safeMax,
+                    LastGameCurrent = gameCurrent,
+                    Dead = gameDead,
+                    SeenGameDead = gameDead
+                };
+                enemyClientHealthCache[key] = state;
+            }
+            return state;
+        }
+
+        internal static void NotifyEnemyHealthHurtRpc(object healthObj, int damage)
+        {
+            if (!IsValidUnityObject(healthObj) || damage <= 0)
+                return;
+
+            // Host / singleplayer already updates EnemyHealth.healthCurrent directly.
+            if (IsEnemyHealthAuthoritative())
+                return;
+
+            int gameMax = ReadHealthInt(healthObj, "health", "healthMax", "maxHealth", 0);
+            if (gameMax <= 0)
+                return;
+
+            int gameCur = ReadHealthInt(healthObj, "healthCurrent", "currentHealth", null, gameMax);
+            bool gameDead = ReadMemberObject(healthObj, "dead") is bool d && d;
+
+            EnemyClientHealthState state = GetOrCreateEnemyHealthTrack(healthObj, gameCur, gameMax, gameDead);
+            if (state == null)
+                return;
+
+            state.Max = Mathf.Max(1, gameMax);
+            if (state.Dead && !gameDead)
+            {
+                // Enemy respawned without triggering OnSpawn on this client.
+                state.Dead = false;
+                state.SeenGameDead = false;
+                state.Current = state.Max;
+                state.LastGameCurrent = gameCur;
+            }
+
+            if (gameCur != state.LastGameCurrent)
+            {
+                state.Current = Mathf.Clamp(gameCur, 0, state.Max);
+                state.LastGameCurrent = gameCur;
+            }
+            else
+            {
+                state.Current = Mathf.Max(0, state.Current - damage);
+            }
+
+            if (state.Current <= 0)
+                state.Current = 1; // Non-lethal HurtRPC; DeathRPC zeroes HP on killing blow.
+        }
+
+        internal static void NotifyEnemyHealthDeathRpc(object healthObj)
+        {
+            if (!IsValidUnityObject(healthObj))
+                return;
+            if (IsEnemyHealthAuthoritative())
+                return;
+
+            int gameMax = ReadHealthInt(healthObj, "health", "healthMax", "maxHealth", 1);
+            int gameCur = ReadHealthInt(healthObj, "healthCurrent", "currentHealth", null, 0);
+            EnemyClientHealthState state =
+                GetOrCreateEnemyHealthTrack(healthObj, gameCur, Mathf.Max(1, gameMax), true);
+            if (state == null)
+                return;
+
+            state.Current = 0;
+            state.Dead = true;
+            state.SeenGameDead = ReadMemberObject(healthObj, "dead") is bool d && d;
+        }
+
+        internal static void NotifyEnemyHealthSpawn(object healthObj)
+        {
+            if (!IsValidUnityObject(healthObj))
+                return;
+
+            UnityEngine.Object uo = healthObj as UnityEngine.Object;
+            if (uo == null)
+                return;
+
+            int gameMax = ReadHealthInt(healthObj, "health", "healthMax", "maxHealth", 0);
+            if (gameMax <= 0)
+            {
+                enemyClientHealthCache.Remove(uo.GetInstanceID());
+                return;
+            }
+
+            int gameCur = ReadHealthInt(healthObj, "healthCurrent", "currentHealth", null, gameMax);
+            EnemyClientHealthState state = GetOrCreateEnemyHealthTrack(healthObj, gameCur, gameMax, false);
+            if (state == null)
+                return;
+
+            state.Max = gameMax;
+            state.Current = gameMax;
+            state.LastGameCurrent = gameCur;
+            state.Dead = false;
+            state.SeenGameDead = false;
+        }
+
+        internal static void NotifyEnemyHealthHeal(object healthObj, int healAmount)
+        {
+            if (!IsValidUnityObject(healthObj) || healAmount <= 0)
+                return;
+            if (IsEnemyHealthAuthoritative())
+                return;
+
+            int gameMax = ReadHealthInt(healthObj, "health", "healthMax", "maxHealth", 0);
+            if (gameMax <= 0)
+                return;
+
+            int gameCur = ReadHealthInt(healthObj, "healthCurrent", "currentHealth", null, gameMax);
+            bool gameDead = ReadMemberObject(healthObj, "dead") is bool d && d;
+
+            EnemyClientHealthState state = GetOrCreateEnemyHealthTrack(healthObj, gameCur, gameMax, gameDead);
+            if (state == null)
+                return;
+
+            state.Max = gameMax;
+            if (gameCur != state.LastGameCurrent)
+            {
+                state.Current = Mathf.Clamp(gameCur, 0, state.Max);
+                state.LastGameCurrent = gameCur;
+            }
+            else if (!state.Dead)
+            {
+                state.Current = Mathf.Min(state.Max, state.Current + healAmount);
+            }
+        }
+
+        private static bool TryReadEnemyHealth(
+            Enemy enemy, EnemyParent parent, out int current, out int max, out bool dead)
+        {
+            current = 0;
+            max = 0;
+            dead = false;
+
+            object healthObj = ResolveEnemyHealthObject(enemy, parent);
+            if (!IsValidUnityObject(healthObj))
+                return false;
+
+            bool gameDead = ReadMemberObject(healthObj, "dead") is bool d && d;
+            int gameMax = ReadHealthInt(healthObj, "health", "healthMax", "maxHealth", 0);
+            int gameCur = ReadHealthInt(healthObj, "healthCurrent", "currentHealth", null, -1);
+
+            if (gameMax <= 0)
+                return false;
+
+            if (IsEnemyHealthAuthoritative())
+            {
+                dead = gameDead || gameCur <= 0;
+                max = gameMax;
+                current = dead ? 0 : Mathf.Clamp(gameCur >= 0 ? gameCur : gameMax, 0, gameMax);
+                return true;
+            }
+
+            EnemyClientHealthState state = GetOrCreateEnemyHealthTrack(healthObj, gameCur, gameMax, gameDead);
+            if (state == null)
+            {
+                dead = gameDead;
+                max = gameMax;
+                current = gameCur >= 0 ? Mathf.Clamp(gameCur, 0, gameMax) : gameMax;
+                return true;
+            }
+
+            if (state.Max != gameMax)
+            {
+                state.Max = gameMax;
+                if (state.Current > state.Max)
+                    state.Current = state.Max;
+            }
+
+            if (gameDead)
+            {
+                state.Dead = true;
+                state.SeenGameDead = true;
+                state.Current = 0;
+            }
+            else if (state.SeenGameDead)
+            {
+                // Enemy transitioned dead -> alive (respawned).
+                state.Dead = false;
+                state.SeenGameDead = false;
+                state.Current = gameMax;
+                state.LastGameCurrent = gameCur;
+            }
+
+            if (!state.Dead && gameCur >= 0 && gameCur != state.LastGameCurrent)
+            {
+                // Live game update (e.g. healing enemy RPC or host-side sync mod).
+                state.Current = Mathf.Clamp(gameCur, 0, state.Max);
+                state.LastGameCurrent = gameCur;
+            }
+
+            dead = state.Dead;
+            max = state.Max;
+            current = dead ? 0 : Mathf.Clamp(state.Current, 0, state.Max);
+            return true;
+        }
+
+        private bool TryGetMonsterEspHealth(Enemy enemy, EnemyParent parent, out float ratio)
         {
             ratio = 0f;
 
-            object health = ReadMemberObject(enemy, "Health");
-            if (health == null)
+            int current;
+            int max;
+            bool dead;
+            if (!TryReadEnemyHealth(enemy, parent, out current, out max, out dead))
                 return false;
-            if (ReadMemberObject(health, "dead") is bool dead && dead)
-                return false;
-
-            object current = ReadMemberObject(health, "healthCurrent");
-            object max = ReadMemberObject(health, "health");
-            float currentValue = current is int ci ? ci : current is float cf ? cf : -1f;
-            float maxValue = max is int mi ? mi : max is float mf ? mf : 0f;
-            if (currentValue < 0f || maxValue <= 0f)
+            if (dead || max <= 0)
                 return false;
 
-            ratio = Mathf.Clamp01(currentValue / maxValue);
+            ratio = Mathf.Clamp01((float)current / max);
             return true;
+        }
+
+        private static bool TryGetPlayerEspHealth(PlayerAvatar player, bool isDead, out float ratio)
+        {
+            if (isDead)
+            {
+                ratio = 0f;
+                return true;
+            }
+
+            float current;
+            float max;
+            float fraction = GetPlayerHealthFraction(player, out current, out max);
+            if (fraction < 0f)
+            {
+                ratio = 0f;
+                return false;
+            }
+
+            ratio = fraction;
+            return true;
+        }
+
+        // Smooth health-bar tint shared by monster and player ESP overlays.
+        private static Color GetEspHealthBarColor(float ratio, bool dead)
+        {
+            if (dead)
+                return new Color(0.92f, 0.36f, 0.36f, 0.78f);
+
+            float t = Mathf.Clamp01(ratio);
+            Color low = new Color(0.94f, 0.36f, 0.36f, 0.86f);
+            Color mid = new Color(0.95f, 0.78f, 0.32f, 0.82f);
+            Color high = new Color(0.48f, 0.88f, 0.56f, 0.80f);
+
+            if (t >= 0.5f)
+                return Color.Lerp(mid, high, (t - 0.5f) * 2f);
+
+            return Color.Lerp(low, mid, t * 2f);
+        }
+
+        private void DrawEspHealthBar(Rect boundsRect, float ratio, bool dead, float distance)
+        {
+            const float barWidth = 3.5f;
+            Rect track = new Rect(boundsRect.xMax + 5f, boundsRect.y, barWidth, boundsRect.height);
+            DrawMonsterEspBar(track, ApplyEspDistanceFade(new Color(0f, 0f, 0f, 0.44f), distance));
+
+            if (dead || ratio <= 0f)
+                return;
+
+            float fillHeight = Mathf.Max(1f, track.height * Mathf.Clamp01(ratio));
+            DrawMonsterEspBar(
+                new Rect(track.x, track.yMax - fillHeight, barWidth, fillHeight),
+                ApplyEspDistanceFade(GetEspHealthBarColor(ratio, false), distance));
         }
 
         private void DrawMonsterEspBar(Rect rect, Color color)
@@ -6934,30 +8423,23 @@ namespace RepoInsighware
             boundsRect = default(Rect);
 
             MonsterEspFit fit;
-            if (!TryGetMonsterEspFit(enemy, out fit))
-            {
-                // The model could not be measured (spawn pose, missing
-                // renderers). Fall back to a human-sized guess so the
-                // visuals still appear instead of vanishing entirely; the
-                // real measurement takes over as soon as it succeeds.
-                Transform fallbackCenter = enemy.CenterTransform;
-                if (fallbackCenter == null)
-                    return false;
+            if (!TryGetMonsterEspFit(parent, enemy, out fit))
+                return false;
 
-                fit.CenterRel = Vector3.zero;
-                fit.FeetRel = enemy.transform.position - fallbackCenter.position;
-                fit.Size = new Vector3(1.1f, 2.0f, 1.1f);
-            }
-
-            Vector3 boxCenter = position + fit.CenterRel;
-            bool hasRect = TryGetMonsterEspBoxRect(cam, boxCenter, fit.Size, out boundsRect);
+            Vector3 boxCenter = fit.BoxCenter;
+            bool hasRect = TryGetMonsterEspBoxRect(cam, boxCenter, fit.BoxSize, out boundsRect);
             if (!hasRect)
                 boundsRect = default(Rect);
 
             if (espMonsterBox && hasRect)
             {
-                Color boxColor = ApplyEspDistanceFade(new Color(0.62f, 0.80f, 0.94f, 0.85f), distance);
-                DrawEspScreenBox(boundsRect, boxColor, boxColor);
+                Color boxBracket;
+                Color boxEdge;
+                GetEspBoxColors(EspTargetMonsters, false, out boxBracket, out boxEdge);
+                DrawEspScreenBox(
+                    boundsRect,
+                    ApplyEspDistanceFade(boxBracket, distance),
+                    ApplyEspDistanceFade(boxEdge, distance));
             }
 
             // Shared silhouette half-width: taken from the fitted rect when
@@ -6969,17 +8451,16 @@ namespace RepoInsighware
             }
             else
             {
-                Vector3 leftVp = EspWorldToViewport(cam, boxCenter - new Vector3(fit.Size.x * 0.5f, 0f, 0f));
-                Vector3 rightVp = EspWorldToViewport(cam, boxCenter + new Vector3(fit.Size.x * 0.5f, 0f, 0f));
+                Vector3 leftVp = EspWorldToViewport(cam, boxCenter - new Vector3(fit.BoxSize.x * 0.5f, 0f, 0f));
+                Vector3 rightVp = EspWorldToViewport(cam, boxCenter + new Vector3(fit.BoxSize.x * 0.5f, 0f, 0f));
                 halfW = leftVp.z > 0.05f && rightVp.z > 0.05f
                     ? Mathf.Abs(EspViewportToScreen(rightVp).x - EspViewportToScreen(leftVp).x) * 0.5f
                     : 0f;
             }
 
-            // Ring at the feet: a REAL 3D circle lying on the ground plane.
-            // M3 uses a calm contour plus a seed-synchronised breathing wave
-            // (EspHaloRings.cs), drawn through the WorldVisuals GL pipeline.
-            Vector3 feetWorld = position + fit.FeetRel;
+            // Ring at the monster's live feet: always anchored directly under
+            // the live mesh / CenterTransform, never a cached spawn-root offset.
+            Vector3 feetWorld = fit.FeetWorld;
             if (espMonsterRing && halfW >= 3f)
             {
                 // VisualDepth читает проекцию visualVP — без этого обновления
@@ -6988,17 +8469,13 @@ namespace RepoInsighware
 
                 if (VisualDepth(feetWorld) > 0.05f)
                 {
-                    float worldRadius = Mathf.Clamp(
-                        Mathf.Max(fit.Size.x, fit.Size.z) * 0.5f * 1.15f + 0.05f,
-                        0.25f, 4.5f);
-
                     // Крупный монстр заполняет экран — приглушаем, чтобы не резало глаз.
                     float big = Mathf.Clamp01((halfW * 2f - 150f) / 380f);
                     float distAlpha = ApplyEspDistanceFade(Color.white, distance).a;
 
                     Esp3DRingRequest ring;
-                    ring.Center = feetWorld + Vector3.up * 0.02f;
-                    ring.Radius = worldRadius;
+                    ring.Center = feetWorld;
+                    ring.Radius = fit.RingRadius;
                     ring.Color = EspMonsterRingColor;
                     ring.Alpha = Mathf.Lerp(0.85f, 0.35f, big) * distAlpha;
                     ring.Style = EspRingStyle.MonsterBreath;
@@ -7011,17 +8488,8 @@ namespace RepoInsighware
             if (espMonsterHealth && hasRect)
             {
                 float ratio;
-                if (TryGetMonsterEspHealth(enemy, out ratio))
-                {
-                    const float barWidth = 3.5f;
-                    Rect track = new Rect(boundsRect.xMax + 5f, boundsRect.y, barWidth, boundsRect.height);
-                    DrawMonsterEspBar(track, ApplyEspDistanceFade(new Color(0f, 0f, 0f, 0.26f), distance));
-
-                    float fillHeight = track.height * ratio;
-                    DrawMonsterEspBar(
-                        new Rect(track.x, track.yMax - fillHeight, barWidth, fillHeight),
-                        ApplyEspDistanceFade(new Color(0.55f, 0.86f, 0.58f, 0.70f), distance));
-                }
+                if (TryGetMonsterEspHealth(enemy, parent, out ratio))
+                    DrawEspHealthBar(boundsRect, ratio, false, distance);
             }
 
             return hasRect;
@@ -7181,27 +8649,16 @@ namespace RepoInsighware
             public float RawValue;
             public float ValueReadAt;
 
-            // Centre of the object in the current frame.
-            public int CenterFrame = -1;
-            public Vector3 Center;
-
-            // Measured from the renderers only when the object was turned, or once a second.
-            public float NextMeasure;
-            public bool Measured;
-            public Quaternion MeasuredRotation;
-            public float OffsetTarget = 0.35f;              // label height above the centre
-            public Vector3 RingOffsetTarget = new Vector3(0f, -0.25f, 0f);
-            public float RingRadiusTarget = 0.55f;
-
-            // Values applied directly after measurement; no gameplay easing.
-            public float OffsetY = 0.35f;
-            public Vector3 RingOffset = new Vector3(0f, -0.25f, 0f);
-            public float RingRadius = 0.55f;
+            // Live pinpoint bounds measured once per frame from active visible
+            // item mesh renderers (shared by label, snapline and 3D ring).
+            public int BoundsFrame = -1;
+            public bool HasMeshBounds;
+            public Bounds LiveBounds;
+            public Vector3 LiveCenter;
+            public Vector3 RingCenter;
+            public float RingRadius = 0.35f;
         }
 
-        private const float ItemEspMeasureInterval = 0.25f;
-        private const float ItemEspRemeasureInterval = 1f;
-        private const float ItemEspTurnedAngle = 4f;
         private const float ItemEspPruneInterval = 10f;
 
         private readonly Dictionary<int, ItemEspRootCache> itemEspRootCache =
@@ -7217,16 +8674,14 @@ namespace RepoInsighware
         private static readonly System.Text.StringBuilder itemLabelBuilder =
             new System.Text.StringBuilder(64);
 
-        // Nearby item labels merge: when more than ItemEspMergeThreshold items sit
-        // within ItemEspMergeRadius of each other (loot piles in a cart or in the
-        // extraction receiver), their labels collapse into a single label that
-        // shows how many items are in the pile and their summed value.
-        //
-        // The piles are kept between refreshes. A pile accepts items within MergeRadius and
-        // lets them go only past LeaveRadius, so nothing flips while standing on the edge.
+        // Nearby item piles (> 3 items on the same floor, e.g. a cart or loot
+        // heap) merge into one pinpoint label ("N items $total") and one shared
+        // 3D ground ring. Vertical limits prevent merging across basement/floor slabs.
         private const int ItemEspMergeThreshold = 3;
         private const float ItemEspMergeRadius = 1.5f;
-        private const float ItemEspLeaveRadius = 2f;
+        private const float ItemEspLeaveRadius = 2.0f;
+        private const float ItemEspMergeMaxY = 1.0f;
+        private const float ItemEspLeaveMaxY = 1.35f;
 
         private sealed class ItemEspCluster
         {
@@ -7278,6 +8733,7 @@ namespace RepoInsighware
             itemEspRootCache.Clear();
             itemEspTargetPool.Clear();
             itemLabelCache.Clear();
+            itemEspRegroup = false;
         }
 
         // Forgets objects that no longer exist.
@@ -7377,7 +8833,9 @@ namespace RepoInsighware
 
                 Vector3 basePosition = root.transform.position;
                 float distance = Vector3.Distance(playerPosition, basePosition);
-                if (distance > espItemMaxDistance)
+                // Small margin on root pivot so offset-mesh items are filtered
+                // accurately by their live mesh centre during DrawItemEspOverlay.
+                if (distance > espItemMaxDistance + 2f)
                     continue;
 
                 Rigidbody body = rootCache.Body;
@@ -7412,6 +8870,15 @@ namespace RepoInsighware
             itemEspTargets.Sort(itemEspDistanceComparison);
         }
 
+        private void EnsureItemEspClusters(Vector3 playerPosition)
+        {
+            if (!itemEspRegroup)
+                return;
+
+            itemEspRegroup = false;
+            RegroupItemEsp(playerPosition);
+        }
+
         private void DrawItemEspOverlay()
         {
             if (!EspShouldDraw())
@@ -7426,11 +8893,7 @@ namespace RepoInsighware
                 ? avatar.transform.position
                 : cam.transform.position;
 
-            if (itemEspRegroup)
-            {
-                itemEspRegroup = false;
-                RegroupItemEsp(playerPosition);
-            }
+            EnsureItemEspClusters(playerPosition);
 
             int drawn = 0;
             int snaplinesDrawn = 0;
@@ -7447,61 +8910,75 @@ namespace RepoInsighware
 
                 if (cluster.Merged)
                 {
-                    // One design label for the whole pile. The primary chip can
-                    // contain the count/value; distance remains independent.
-                    Vector3 center;
-                    if (!TryGetClusterLabelPosition(cluster, out center))
+                    // More than 3 nearby items on the same floor: one pinpoint
+                    // label showing item count and summed value over the pile's
+                    // exact live 3D bounds (no vertical floor-hitting lift).
+                    Bounds pileBounds;
+                    if (!TryGetClusterBounds(cluster, out pileBounds))
                         continue;
 
+                    Vector3 world = pileBounds.center;
+                    float distance;
                     int meters;
                     Vector2 screenPos;
-                    if (!TryPlaceItemLabel(cam, playerPosition, center, cluster.Id, EspKindItemPile,
-                            ref snaplinesDrawn, out screenPos, out meters))
+                    if (!TryPlaceItemLabel(cam, playerPosition, world,
+                            ref snaplinesDrawn, out screenPos, out meters, out distance))
+                        continue;
+
+                    if (drawn >= espItemMaxLabels)
                         continue;
 
                     string primary = BuildMergedItemLabel(cluster, meters, now, false);
                     if (string.IsNullOrEmpty(primary) && !espItemShowDistance)
                         continue;
-                    float distance = Vector3.Distance(playerPosition, center);
+
+                    Rect pileRect = GetBoundsEspScreenRect(cam, pileBounds, screenPos);
                     Color labelColor = GetEspDesignColor(EspTargetItems);
                     labelColor.a = 0.93f;
                     labelColor = ApplyEspDistanceFade(labelColor, distance);
                     DrawEspDesignLabels(
-                        EspTargetItems, cluster.Id, default(Rect), screenPos,
+                        EspTargetItems, cluster.Id, pileRect, screenPos,
                         primary, meters, !string.IsNullOrEmpty(primary), espItemShowDistance,
                         labelColor, distance, screenClip, false);
                     drawn++;
                     continue;
                 }
 
-                // Small groups and single items use the same design renderer as
-                // players and monsters, including rigid gameplay projection.
+                // Single items and small groups (<= 3): rendered individually
+                // and pinpoint-anchored to each item's own live visible mesh.
                 List<ItemEspTarget> members = cluster.Members;
                 for (int m = 0; m < members.Count &&
                              (drawn < espItemMaxLabels ||
                               (espItemSnaplines && snaplinesDrawn < espItemMaxLabels)); m++)
                 {
                     ItemEspTarget target = members[m];
-                    if (target.Root == null || !target.Root.activeInHierarchy)
+                    if (target == null || target.Root == null || !target.Root.activeInHierarchy)
                         continue;
 
-                    Vector3 world = GetItemLabelWorldPosition(target);
+                    ItemLabelCache cache = GetItemLabelCache(target);
+                    UpdateItemLiveBounds(target, cache);
+
+                    Vector3 world = cache.LiveCenter;
+                    float distance;
                     int meters;
                     Vector2 screenPos;
                     if (!TryPlaceItemLabel(cam, playerPosition, world,
-                            target.Root.GetInstanceID(), EspKindItem, ref snaplinesDrawn,
-                            out screenPos, out meters))
+                            ref snaplinesDrawn, out screenPos, out meters, out distance))
+                        continue;
+
+                    if (drawn >= espItemMaxLabels)
                         continue;
 
                     string primary = BuildItemLabel(target, meters, false);
                     if (string.IsNullOrEmpty(primary) && !espItemShowDistance)
                         continue;
-                    float distance = Vector3.Distance(playerPosition, world);
+
+                    Rect itemBounds = GetItemEspScreenRect(cam, cache, screenPos);
                     Color labelColor = GetEspDesignColor(EspTargetItems);
                     labelColor.a = 0.93f;
                     labelColor = ApplyEspDistanceFade(labelColor, distance);
                     DrawEspDesignLabels(
-                        EspTargetItems, target.Root.GetInstanceID(), default(Rect), screenPos,
+                        EspTargetItems, target.Root.GetInstanceID(), itemBounds, screenPos,
                         primary, meters, !string.IsNullOrEmpty(primary), espItemShowDistance,
                         labelColor, distance, screenClip, false);
                     drawn++;
@@ -7512,10 +8989,9 @@ namespace RepoInsighware
         }
 
         // ---- Item 3D rings ------------------------------------------------
-        // One true-3D blood-red/white ring lying on the ground under every
-        // item of the items list, drawn through the WorldVisuals GL pipeline:
-        // perspective-correct, near-plane clipped, cut around open menu
-        // windows. Runs standalone of the item labels.
+        // True-3D ground rings under individual items, automatically merged
+        // into one enclosing floor ring whenever more than 3 items sit in a
+        // nearby same-floor pile.
         private void DrawItemEspRingOverlay()
         {
             if (!EspShouldDraw())
@@ -7532,15 +9008,14 @@ namespace RepoInsighware
                     ? avatar.transform.position
                     : cam.transform.position;
 
+                EnsureItemEspClusters(playerPosition);
+
                 espRingRequests.Clear();
 
                 // До любого VisualDepth — иначе проекция нулевая и ринги
                 // не создаются (см. EspHaloRings.cs).
                 EnsureEspRingProjection(cam);
 
-                // Кольца живут в тех же кучах, что и лейблы: слитая куча
-                // (тележка, лежбище лута) получает ОДНО кольцо вокруг всего
-                // скопления, иначе десятки колец сливаются в кашу.
                 for (int c = 0; c < itemEspClusters.Count && espRingRequests.Count < 48; c++)
                 {
                     ItemEspCluster cluster = itemEspClusters[c];
@@ -7560,7 +9035,7 @@ namespace RepoInsighware
                         float pileAlpha = ApplyEspDistanceFade(Color.white, pileDistance).a;
 
                         Esp3DRingRequest pile;
-                        pile.Center = pileCenter + Vector3.up * 0.02f;
+                        pile.Center = pileCenter;
                         pile.Radius = pileRadius;
                         pile.Color = EspItemRingColor;
                         pile.Alpha = pileAlpha;
@@ -7570,14 +9045,12 @@ namespace RepoInsighware
                         continue;
                     }
 
-                    // Одиночки и малые группы — по кольцу на предмет.
                     List<ItemEspTarget> members = cluster.Members;
                     for (int m = 0; m < members.Count && espRingRequests.Count < 48; m++)
                         AddItemRingRequest(members[m], playerPosition);
                 }
 
-                // Предметы вне куч (например, ценности, скрытые из лейблов) —
-                // по-прежнему по кольцу на предмет.
+                // Safety net for any active target not currently inside a cluster.
                 for (int i = 0; i < itemEspTargets.Count && espRingRequests.Count < 48; i++)
                 {
                     ItemEspTarget target = itemEspTargets[i];
@@ -7600,26 +9073,20 @@ namespace RepoInsighware
             }
         }
 
-        // Одно кольцо под предметом — общий код одиночек и предметов вне куч.
+        // Одно точечное кольцо прямо под реальной геометрией предмета.
         private void AddItemRingRequest(ItemEspTarget target, Vector3 playerPosition)
         {
             if (target == null || target.Root == null || !target.Root.activeInHierarchy)
                 return;
 
-            Vector3 anchorPosition = target.Anchor != null
-                ? target.Anchor.position
-                : target.Root.transform.position;
-            float distance = Vector3.Distance(playerPosition, anchorPosition);
+            ItemLabelCache cache = GetItemLabelCache(target);
+            UpdateItemLiveBounds(target, cache);
+
+            float distance = Vector3.Distance(playerPosition, cache.LiveCenter);
             if (distance > espItemMaxDistance)
                 return;
 
-            // Ground-hugging placement measured from the item's own
-            // renderers and eased by the label cache.
-            ItemLabelCache cache = GetItemLabelCache(target);
-            Vector3 liveCenter = GetItemLiveCenter(target, cache);
-            Vector3 ringCenter = liveCenter + cache.RingOffset;
-            float radius = Mathf.Clamp(cache.RingRadius * 1.1f, 0.22f, 2.2f);
-
+            Vector3 ringCenter = cache.RingCenter;
             if (VisualDepth(ringCenter) < 0.05f)
                 return;
 
@@ -7628,8 +9095,8 @@ namespace RepoInsighware
             // I2: тонкий контур и едва заметная подложка под предметом
             // (EspHaloRings.cs), в том же WorldVisuals GL-пайплайне.
             Esp3DRingRequest ring;
-            ring.Center = ringCenter + Vector3.up * 0.02f;
-            ring.Radius = radius;
+            ring.Center = ringCenter;
+            ring.Radius = cache.RingRadius;
             ring.Color = EspItemRingColor;
             ring.Alpha = distAlpha;
             ring.Style = EspRingStyle.Item;
@@ -7637,10 +9104,9 @@ namespace RepoInsighware
             espRingRequests.Add(ring);
         }
 
-        // Кольцо слитой кучи. Центр — среднее «земляных» точек участников
-        // (уже сглаженных кэшем предметов), радиус покрывает самый дальний
-        // предмет плюс его собственный радиус с небольшим запасом. Второй
-        // проход дешёвый: центр и офсеты кэшируются на кадр.
+        // Одно общее кольцо вокруг слитой кучи (> 3 предметов): горизонтальный
+        // центр — среднее участников, высота Y — нижняя опора кучи (не висит в
+        // воздухе между полкой и полом), радиус охватывает всех участников.
         private bool TryGetClusterRing(
             Vector3 playerPosition, ItemEspCluster cluster,
             out Vector3 center, out float radius, out float distance)
@@ -7650,8 +9116,9 @@ namespace RepoInsighware
             distance = 0f;
 
             List<ItemEspTarget> members = cluster.Members;
-            Vector3 sum = Vector3.zero;
-            float maxMemberRadius = 0f;
+            float sumX = 0f;
+            float sumZ = 0f;
+            float minY = float.MaxValue;
             int count = 0;
 
             for (int m = 0; m < members.Count; m++)
@@ -7661,18 +9128,21 @@ namespace RepoInsighware
                     continue;
 
                 ItemLabelCache cache = GetItemLabelCache(member);
-                sum += GetItemLiveCenter(member, cache) + cache.RingOffset;
-                if (cache.RingRadius > maxMemberRadius)
-                    maxMemberRadius = cache.RingRadius;
+                UpdateItemLiveBounds(member, cache);
+
+                sumX += cache.RingCenter.x;
+                sumZ += cache.RingCenter.z;
+                if (cache.RingCenter.y < minY)
+                    minY = cache.RingCenter.y;
                 count++;
             }
 
             if (count == 0)
                 return false;
 
-            center = sum / count;
+            center = new Vector3(sumX / count, minY, sumZ / count);
 
-            float spreadSqr = 0f;
+            float maxReach = 0f;
             for (int m = 0; m < members.Count; m++)
             {
                 ItemEspTarget member = members[m];
@@ -7680,29 +9150,26 @@ namespace RepoInsighware
                     continue;
 
                 ItemLabelCache cache = GetItemLabelCache(member);
-                Vector3 offset = GetItemLiveCenter(member, cache) + cache.RingOffset - center;
-                offset.y = 0f;
-                if (offset.sqrMagnitude > spreadSqr)
-                    spreadSqr = offset.sqrMagnitude;
+                float dx = cache.RingCenter.x - center.x;
+                float dz = cache.RingCenter.z - center.z;
+                float reach = Mathf.Sqrt(dx * dx + dz * dz) + cache.RingRadius;
+                if (reach > maxReach)
+                    maxReach = reach;
             }
 
-            // Дальний предмет + его собственное кольцо + запас, но не «шляпа»
-            // на всю комнату: тележка целиком — да, зал — нет.
-            radius = Mathf.Sqrt(spreadSqr) + maxMemberRadius * 1.1f + 0.12f;
-            radius = Mathf.Clamp(radius, 0.35f, 4.5f);
-
+            radius = Mathf.Clamp(maxReach + 0.08f, 0.35f, 4.5f);
             distance = Vector3.Distance(playerPosition, center);
             return distance <= espItemMaxDistance;
         }
 
         private bool TryPlaceItemLabel(
-            Camera cam, Vector3 playerPosition, Vector3 world, int id, int kind,
-            ref int snaplinesDrawn, out Vector2 screenPos, out int meters)
+            Camera cam, Vector3 playerPosition, Vector3 world,
+            ref int snaplinesDrawn, out Vector2 screenPos, out int meters, out float distance)
         {
             screenPos = default(Vector2);
             meters = 0;
 
-            float distance = Vector3.Distance(playerPosition, world);
+            distance = Vector3.Distance(playerPosition, world);
             if (distance > espItemMaxDistance)
                 return false;
 
@@ -7723,24 +9190,35 @@ namespace RepoInsighware
                 snaplinesDrawn++;
             }
 
-            if (!EspIsViewportVisible(viewport))
+            if (!EspIsViewportVisible(viewport, 0f))
                 return false;
 
-            // Items use the same stateless gameplay projection as players and
-            // monsters. Off-screen items may still provide a snapline above,
-            // but their labels/distances are never clamped to a screen edge.
+            // Stateless pinpoint gameplay projection with no screen-edge clamp.
             screenPos = EspGameplayLabelScreen(viewport, distance, out meters);
             return true;
         }
 
-        // Puts every item of the last refresh into a pile (or a pile of its own).
+        private static bool IsWithinClusterRadius(
+            Vector3 a, Vector3 b, float maxHorizSqr, float maxDeltaY)
+        {
+            float dy = a.y - b.y;
+            if (dy > maxDeltaY || dy < -maxDeltaY)
+                return false;
+            float dx = a.x - b.x;
+            float dz = a.z - b.z;
+            return dx * dx + dz * dz <= maxHorizSqr;
+        }
+
+        // Groups nearby same-floor items into piles (> 3 items merge into one
+        // label and one shared ground ring). Uses exact live mesh centres and
+        // enforces vertical separation so basement items never merge with items
+        // on the floor above.
         private void RegroupItemEsp(Vector3 playerPosition)
         {
             float mergeSqr = ItemEspMergeRadius * ItemEspMergeRadius;
             float leaveSqr = ItemEspLeaveRadius * ItemEspLeaveRadius;
 
-            // 1) drop what is gone, then what has moved away from its pile. The centre is taken
-            //    from the current positions, so a pile that travels in a cart stays together.
+            // 1) Drop removed items and members that moved out of their pile.
             for (int c = 0; c < itemEspClusters.Count; c++)
             {
                 ItemEspCluster cluster = itemEspClusters[c];
@@ -7757,7 +9235,9 @@ namespace RepoInsighware
                 UpdateClusterCenter(cluster);
                 for (int m = members.Count - 1; m >= 0 && members.Count > 1; m--)
                 {
-                    if ((GetItemLabelWorldPosition(members[m]) - cluster.Center).sqrMagnitude > leaveSqr)
+                    if (!IsWithinClusterRadius(
+                            GetItemClusterPosition(members[m]), cluster.Center,
+                            leaveSqr, ItemEspLeaveMaxY))
                     {
                         members[m].Cluster = null;
                         members.RemoveAt(m);
@@ -7766,21 +9246,21 @@ namespace RepoInsighware
                 UpdateClusterCenter(cluster);
             }
 
-            // 2) loose items join the biggest pile in reach.
+            // 2) Assign unmerged items to the largest nearby same-floor pile.
             for (int i = 0; i < itemEspTargets.Count; i++)
             {
                 ItemEspTarget target = itemEspTargets[i];
                 if (!IsItemEspListed(target) || (target.Cluster != null && target.Cluster.Merged))
                     continue;
 
-                Vector3 position = GetItemLabelWorldPosition(target);
+                Vector3 position = GetItemClusterPosition(target);
                 ItemEspCluster current = target.Cluster;
                 ItemEspCluster best = current;
                 for (int c = 0; c < itemEspClusters.Count; c++)
                 {
                     ItemEspCluster candidate = itemEspClusters[c];
                     if (candidate == current || candidate.Members.Count == 0 ||
-                        (candidate.Center - position).sqrMagnitude > mergeSqr)
+                        !IsWithinClusterRadius(candidate.Center, position, mergeSqr, ItemEspMergeMaxY))
                         continue;
 
                     if (best == null || candidate.Members.Count > best.Members.Count ||
@@ -7806,7 +9286,7 @@ namespace RepoInsighware
                 UpdateClusterCenter(best);
             }
 
-            // 3) nearest first: the label limit cuts off the farthest ones.
+            // 3) Nearest first: strictly merge when more than 3 items are grouped.
             for (int c = itemEspClusters.Count - 1; c >= 0; c--)
             {
                 ItemEspCluster cluster = itemEspClusters[c];
@@ -7817,18 +9297,24 @@ namespace RepoInsighware
                     continue;
                 }
 
-                cluster.Merged = count > ItemEspMergeThreshold ||
-                                 (cluster.Merged && count == ItemEspMergeThreshold);
+                cluster.Merged = count > ItemEspMergeThreshold;
                 cluster.Distance = Vector3.Distance(playerPosition, cluster.Center);
             }
             itemEspClusters.Sort(itemEspClusterComparison);
         }
 
-        // The refresh also lists valuables that are needed for the ground rings only.
         private bool IsItemEspListed(ItemEspTarget target)
         {
-            return target.Stamp == itemEspRefreshStamp && target.Root != null &&
+            return target != null && target.Stamp == itemEspRefreshStamp &&
+                   target.Root != null && target.Root.activeInHierarchy &&
                    (target.Valuable == null || espItemShowValuables);
+        }
+
+        private Vector3 GetItemClusterPosition(ItemEspTarget target)
+        {
+            ItemLabelCache cache = GetItemLabelCache(target);
+            UpdateItemLiveBounds(target, cache);
+            return cache.LiveCenter;
         }
 
         private void UpdateClusterCenter(ItemEspCluster cluster)
@@ -7836,146 +9322,142 @@ namespace RepoInsighware
             Vector3 sum = Vector3.zero;
             int count = cluster.Members.Count;
             for (int m = 0; m < count; m++)
-                sum += GetItemLabelWorldPosition(cluster.Members[m]);
+                sum += GetItemClusterPosition(cluster.Members[m]);
             if (count > 0)
                 cluster.Center = sum / count;
         }
 
-        private bool TryGetClusterLabelPosition(ItemEspCluster cluster, out Vector3 position)
+        private bool TryGetClusterBounds(ItemEspCluster cluster, out Bounds bounds)
         {
-            Vector3 sum = Vector3.zero;
-            int count = 0;
-            for (int m = 0; m < cluster.Members.Count; m++)
+            bounds = default(Bounds);
+            bool any = false;
+            List<ItemEspTarget> members = cluster.Members;
+
+            for (int m = 0; m < members.Count; m++)
             {
-                ItemEspTarget member = cluster.Members[m];
-                if (member.Root == null || !member.Root.activeInHierarchy)
+                ItemEspTarget member = members[m];
+                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
                     continue;
 
-                sum += GetItemLabelWorldPosition(member);
-                count++;
-            }
+                ItemLabelCache cache = GetItemLabelCache(member);
+                UpdateItemLiveBounds(member, cache);
 
-            position = default(Vector3);
-            if (count == 0)
-                return false;
-
-            // A pile label is attached to the current mean of its members. Do
-            // not retain Shown/Shift: those fields caused a smooth return after
-            // an item left the pile and made the label lag behind the objects.
-            position = sum / count;
-            return true;
-        }
-
-        // Centre of mass of the object as it is drawn. Rigidbody.worldCenterOfMass moves in
-        // physics steps; the transform is what the camera shows.
-        private Vector3 GetItemLiveCenter(ItemEspTarget target, ItemLabelCache cache)
-        {
-            int frame = Time.frameCount;
-            if (cache.CenterFrame == frame)
-                return cache.Center;
-
-            Transform anchor = target.Anchor != null ? target.Anchor : target.Root.transform;
-            Quaternion rotation = anchor.rotation;
-            Vector3 center = anchor.position;
-            if (target.Body != null)
-                center += rotation * target.Body.centerOfMass;
-
-            // Gameplay item labels use the measured transform immediately. There
-            // is no FollowEsp, exponential ease, or residual shift to catch up.
-            cache.Center = center;
-            cache.CenterFrame = frame;
-
-            float now = Time.unscaledTime;
-            if (now >= cache.NextMeasure &&
-                (!cache.Measured || now >= cache.NextMeasure + ItemEspRemeasureInterval ||
-                 Quaternion.Angle(rotation, cache.MeasuredRotation) > ItemEspTurnedAngle))
-            {
-                cache.NextMeasure = now + ItemEspMeasureInterval;
-                cache.MeasuredRotation = rotation;
-                MeasureItem(target, center, cache);
-                cache.Measured = true;
-            }
-
-            // Measurements are sampled periodically for performance, but the
-            // sampled values are applied directly rather than eased towards.
-            cache.OffsetY = cache.OffsetTarget;
-            cache.RingRadius = cache.RingRadiusTarget;
-            cache.RingOffset = cache.RingOffsetTarget;
-            return cache.Center;
-        }
-
-        private Vector3 GetItemLabelWorldPosition(ItemEspTarget target)
-        {
-            if (target == null || target.Root == null)
-                return Vector3.zero;
-
-            ItemLabelCache cache = GetItemLabelCache(target);
-            Vector3 center = GetItemLiveCenter(target, cache);
-            center.y += cache.OffsetY;
-            return center;
-        }
-
-        // Label height and ground ring of one object, relative to its centre.
-        private static void MeasureItem(ItemEspTarget target, Vector3 center, ItemLabelCache cache)
-        {
-            cache.OffsetTarget = ComputeItemLabelOffset(target, center);
-
-            Bounds bounds;
-            if (TryGetValuableRingBounds(target, center, out bounds))
-            {
-                // The ring sits on the object's actual support height (floor, shelf, tabletop)
-                // and hugs the object itself.
-                cache.RingRadiusTarget = Mathf.Clamp(
-                    Mathf.Max(bounds.size.x, bounds.size.z) * 0.56f + 0.06f,
-                    0.28f, 2.4f);
-                cache.RingOffsetTarget = new Vector3(
-                    bounds.center.x - center.x,
-                    Mathf.Max(bounds.min.y + 0.03f - center.y, -2.5f),
-                    bounds.center.z - center.z);
-            }
-            else
-            {
-                // No trustworthy renderer bounds: just under the centre.
-                cache.RingRadiusTarget = 0.55f;
-                cache.RingOffsetTarget = new Vector3(0f, -0.25f, 0f);
-            }
-        }
-
-        private static float ComputeItemLabelOffset(ItemEspTarget target, Vector3 livePosition)
-        {
-            float verticalOffset = 0.35f;
-            Bounds bounds = default(Bounds);
-            bool hasBounds = false;
-
-            Renderer[] renderers = target.Renderers;
-            if (renderers != null)
-            {
-                for (int i = 0; i < renderers.Length; i++)
+                if (!any)
                 {
-                    Renderer renderer = renderers[i];
-                    if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
-                        continue;
-
-                    if (!hasBounds)
-                    {
-                        bounds = renderer.bounds;
-                        hasBounds = true;
-                    }
-                    else
-                    {
-                        bounds.Encapsulate(renderer.bounds);
-                    }
+                    bounds = cache.LiveBounds;
+                    any = true;
+                }
+                else
+                {
+                    bounds.Encapsulate(cache.LiveBounds);
                 }
             }
 
-            if (hasBounds)
+            return any;
+        }
+
+        private static Vector3 GetItemFallbackCenter(ItemEspTarget target)
+        {
+            Transform anchor = target.Anchor != null ? target.Anchor : target.Root.transform;
+            if (target.Body != null)
+                return anchor.TransformPoint(target.Body.centerOfMass);
+            if (target.Valuable != null)
+                return target.Valuable.transform.position;
+            return anchor.position;
+        }
+
+        // Measures the item's live visible mesh bounds once per frame so labels,
+        // snaplines and 3D rings share the exact same pinpoint geometry with
+        // zero stale world-space offsets or artificial vertical lifts.
+        private static void UpdateItemLiveBounds(ItemEspTarget target, ItemLabelCache cache)
+        {
+            int frame = Time.frameCount;
+            if (cache.BoundsFrame == frame)
+                return;
+
+            Vector3 fallbackCenter = GetItemFallbackCenter(target);
+            Bounds bounds;
+            if (TryGetValuableRingBounds(target, fallbackCenter, out bounds))
             {
-                float topDelta = bounds.max.y - livePosition.y;
-                if (topDelta > 0.10f && topDelta < 10f)
-                    verticalOffset = Mathf.Max(0.20f, topDelta + 0.05f);
+                cache.HasMeshBounds = true;
+                cache.LiveBounds = bounds;
+                cache.LiveCenter = bounds.center;
+                cache.RingCenter = new Vector3(
+                    bounds.center.x,
+                    bounds.min.y + 0.015f,
+                    bounds.center.z);
+                cache.RingRadius = Mathf.Clamp(
+                    Mathf.Max(bounds.extents.x, bounds.extents.z) * 1.12f + 0.05f,
+                    0.20f, 2.2f);
+            }
+            else
+            {
+                cache.HasMeshBounds = false;
+                cache.LiveBounds = new Bounds(fallbackCenter, new Vector3(0.20f, 0.20f, 0.20f));
+                cache.LiveCenter = fallbackCenter;
+                cache.RingCenter = new Vector3(fallbackCenter.x, fallbackCenter.y + 0.015f, fallbackCenter.z);
+                cache.RingRadius = 0.30f;
             }
 
-            return verticalOffset;
+            cache.BoundsFrame = frame;
+        }
+
+        private static Rect GetItemEspScreenRect(Camera cam, ItemLabelCache cache, Vector2 centerScreen)
+        {
+            if (!cache.HasMeshBounds)
+                return new Rect(centerScreen.x - 1f, centerScreen.y - 1f, 2f, 2f);
+
+            return GetBoundsEspScreenRect(cam, cache.LiveBounds, centerScreen);
+        }
+
+        // Projects a 3D world Bounds (single item or merged pile) to a tight 2D
+        // screen rect centred on its rendered silhouette (falling back to a
+        // pinpoint 2x2 rect at the projected centre when very close or tiny).
+        private static Rect GetBoundsEspScreenRect(Camera cam, Bounds bounds, Vector2 centerScreen)
+        {
+            Vector3 center = bounds.center;
+            Vector3 half = bounds.extents;
+
+            float xMin = float.MaxValue, xMax = float.MinValue;
+            float yMin = float.MaxValue, yMax = float.MinValue;
+
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = center + new Vector3(
+                    (i & 1) == 0 ? -half.x : half.x,
+                    (i & 2) == 0 ? -half.y : half.y,
+                    (i & 4) == 0 ? -half.z : half.z);
+
+                Vector3 viewport = EspWorldToViewport(cam, corner);
+                if (viewport.z <= 0.05f)
+                    return new Rect(centerScreen.x - 1f, centerScreen.y - 1f, 2f, 2f);
+
+                Vector2 screen = EspViewportToScreen(viewport);
+                if (screen.x < xMin) xMin = screen.x;
+                if (screen.x > xMax) xMax = screen.x;
+                if (screen.y < yMin) yMin = screen.y;
+                if (screen.y > yMax) yMax = screen.y;
+            }
+
+            float w = xMax - xMin;
+            float h = yMax - yMin;
+            if (w <= 0f || h <= 0f || w > Screen.width || h > Screen.height)
+                return new Rect(centerScreen.x - 1f, centerScreen.y - 1f, 2f, 2f);
+
+            if (w < 2f)
+            {
+                float cx = (xMin + xMax) * 0.5f;
+                xMin = cx - 1f;
+                xMax = cx + 1f;
+            }
+            if (h < 2f)
+            {
+                float cy = (yMin + yMax) * 0.5f;
+                yMin = cy - 1f;
+                yMax = cy + 1f;
+            }
+
+            return Rect.MinMaxRect(xMin, yMin, xMax, yMax);
         }
 
         private static string GetMemberString(object instance, Type ownerType, string fieldName)
@@ -8075,9 +9557,8 @@ namespace RepoInsighware
             return cache.RawValue;
         }
 
-        // One label for a pile of items: "<N> items  $total" plus the distance,
-        // following the same showName / showValue / showDistance toggles as the
-        // per-item labels. The item count is the primary text.
+        // One label for a pile (> 3 nearby items): "<N> items $total" plus the
+        // distance, following the same showName / showValue / showDistance flags.
         private string BuildMergedItemLabel(
             ItemEspCluster cluster, float distance, float now, bool includeDistance = true)
         {
@@ -8088,21 +9569,23 @@ namespace RepoInsighware
             if (!showName && !showValue && !showDistance)
                 return null;
 
-            int count = cluster.Members.Count;
-
+            List<ItemEspTarget> members = cluster.Members;
+            int count = 0;
             float total = 0f;
-            if (showValue)
-            {
-                List<ItemEspTarget> members = cluster.Members;
-                for (int i = 0; i < members.Count; i++)
-                {
-                    ItemEspTarget member = members[i];
-                    if (member == null)
-                        continue;
 
+            for (int i = 0; i < members.Count; i++)
+            {
+                ItemEspTarget member = members[i];
+                if (member == null || member.Root == null || !member.Root.activeInHierarchy)
+                    continue;
+
+                count++;
+                if (showValue)
                     total += GetItemLiveValue(member, GetItemLabelCache(member), now);
-                }
             }
+
+            if (count == 0)
+                return null;
 
             int roundedValue = (showValue && total > 0.01f) ? Mathf.RoundToInt(total) : 0;
             int roundedDistance = showDistance ? Mathf.RoundToInt(distance) : 0;
@@ -11221,6 +12704,94 @@ namespace RepoInsighware
             catch { }
 
             return true;
+        }
+    }
+
+    // Client-side EnemyHealth sync patches: in R.E.P.O. only the host runs
+    // EnemyHealth.Hurt, while guests receive HurtRPC / DeathRPC / OnSpawn
+    // without their local healthCurrent field being updated.
+    internal static class IW_EnemyHealthPatchHelper
+    {
+        internal static MethodBase FindMethod(string methodName, bool requireFirstInt)
+        {
+            Type enemyHealthType = InsightwarePatchUtil.FindType("EnemyHealth");
+            if (enemyHealthType == null)
+                return null;
+
+            MethodInfo[] methods = enemyHealthType.GetMethods(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+            MethodInfo fallback = null;
+            for (int i = 0; i < methods.Length; i++)
+            {
+                MethodInfo m = methods[i];
+                if (m == null || !string.Equals(m.Name, methodName, StringComparison.Ordinal))
+                    continue;
+
+                ParameterInfo[] pars = m.GetParameters();
+                if (requireFirstInt)
+                {
+                    if (pars.Length >= 1 && pars[0].ParameterType == typeof(int))
+                        return m;
+                }
+                else
+                {
+                    if (pars.Length == 0)
+                        return m;
+                    if (fallback == null)
+                        fallback = m;
+                }
+            }
+
+            return fallback;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class IW_EnemyHealthHurtRpcPatch
+    {
+        static bool Prepare() => IW_EnemyHealthPatchHelper.FindMethod("HurtRPC", true) != null;
+        static MethodBase TargetMethod() => IW_EnemyHealthPatchHelper.FindMethod("HurtRPC", true);
+
+        static void Postfix(object __instance, int __0)
+        {
+            MainController.NotifyEnemyHealthHurtRpc(__instance, __0);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class IW_EnemyHealthDeathRpcPatch
+    {
+        static bool Prepare() => IW_EnemyHealthPatchHelper.FindMethod("DeathRPC", false) != null;
+        static MethodBase TargetMethod() => IW_EnemyHealthPatchHelper.FindMethod("DeathRPC", false);
+
+        static void Postfix(object __instance)
+        {
+            MainController.NotifyEnemyHealthDeathRpc(__instance);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class IW_EnemyHealthOnSpawnPatch
+    {
+        static bool Prepare() => IW_EnemyHealthPatchHelper.FindMethod("OnSpawn", false) != null;
+        static MethodBase TargetMethod() => IW_EnemyHealthPatchHelper.FindMethod("OnSpawn", false);
+
+        static void Postfix(object __instance)
+        {
+            MainController.NotifyEnemyHealthSpawn(__instance);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class IW_EnemyHealthHealPatch
+    {
+        static bool Prepare() => IW_EnemyHealthPatchHelper.FindMethod("Heal", true) != null;
+        static MethodBase TargetMethod() => IW_EnemyHealthPatchHelper.FindMethod("Heal", true);
+
+        static void Postfix(object __instance, int __0)
+        {
+            MainController.NotifyEnemyHealthHeal(__instance, __0);
         }
     }
 

@@ -83,7 +83,7 @@ namespace RepoInsighware
         private const float EspPreviewItemDistance = 11f;
 
         // Same colours as the in-game label overlays.
-        private static readonly Color espPreviewMonsterText = new Color(0.42f, 0.76f, 0.98f, 0.92f);
+        private static readonly Color espPreviewMonsterText = new Color(0.80f, 0.52f, 0.98f, 0.94f);
         private static readonly Color espPreviewPlayerText = new Color(0.72f, 0.84f, 0.90f, 0.94f);
         private static readonly Color espPreviewItemText = new Color(0.82f, 0.76f, 0.60f, 0.93f);
         private static readonly Color espPreviewBody = new Color(0.50f, 0.50f, 0.55f, 1f);
@@ -304,7 +304,7 @@ namespace RepoInsighware
                                 EspMasterRowHeight + (gap + EspRowHeight) * 2f;
             float monsterHeight = EspMasterRowHeight + (gap + EspRowHeight) * 3f +
                                   chamsHeight + GetEspDesignBlockHeight();
-            float playerHeight = EspMasterRowHeight + gap + EspRowHeight +
+            float playerHeight = EspMasterRowHeight + (gap + EspRowHeight) * 2f +
                                  chamsHeight + GetEspDesignBlockHeight();
             float itemHeight = EspMasterRowHeight + (gap + EspRowHeight) * 5f + chamsHeight +
                                GetEspDesignBlockHeight();
@@ -361,9 +361,13 @@ namespace RepoInsighware
             float x = BeginEspChipRow(inner, ref y, gap, "Show");
             DrawEspChip(ref x, y, "Name", "Player Name", ref espPlayerShowName);
             DrawEspChip(ref x, y, "Distance", "Player Distance", ref espPlayerShowDistance);
-            DrawEspChip(ref x, y, "Box", "Player Box", ref espPlayerShowBox);
             DrawEspChip(ref x, y, "Lines", "Player Snaplines", ref espPlayerSnaplines);
+            y += EspRowHeight;
+
+            x = BeginEspChipRow(inner, ref y, gap, "Overlay");
+            DrawEspChip(ref x, y, "Box", "Player Box", ref espPlayerShowBox);
             DrawEspChip(ref x, y, "Ring", "Player Ring", ref espPlayerRing);
+            DrawEspChip(ref x, y, "Health", "Player Health", ref espPlayerHealth);
             y += EspRowHeight;
             espUiAlpha = restore;
 
@@ -935,17 +939,20 @@ namespace RepoInsighware
                 Mathf.Round(figureRect.x) - 3f, Mathf.Round(figureRect.y) - 3f,
                 Mathf.Round(figureRect.width) + 6f, Mathf.Round(figureRect.height) + 6f);
 
-            Color previewBoxColor = ApplyEspDistanceFade(
-                new Color(0.62f, 0.80f, 0.94f, 0.85f), EspPreviewFarDistance);
-
             // Box, ring and health are parts of the monster overlay in game, so
             // they follow the "Labels" master here as well: flipping the chip
             // while the master is off changes nothing on the stage.
             float boxFade = EspPreviewFade("monster.box", espMonsters && espMonsterBox);
             if (boxFade > 0.002f)
             {
+                Color previewBoxBracket;
+                Color previewBoxEdge;
+                GetEspBoxColors(EspTargetMonsters, false, out previewBoxBracket, out previewBoxEdge);
                 GUI.color = EspTint(new Color(1f, 1f, 1f, boxFade));
-                DrawEspScreenBox(figureRect, previewBoxColor, previewBoxColor);
+                DrawEspScreenBox(
+                    figureRect,
+                    ApplyEspDistanceFade(previewBoxBracket, EspPreviewFarDistance),
+                    ApplyEspDistanceFade(previewBoxEdge, EspPreviewFarDistance));
             }
 
             float ringFade = EspPreviewFade("monster.ring", espMonsters && espMonsterRing);
@@ -979,12 +986,14 @@ namespace RepoInsighware
             if (healthFade > 0.002f)
             {
                 Rect track = new Rect(figureRect.xMax + 5f, figureRect.y, 3.5f, figureRect.height);
-                DrawMonsterEspBar(track, new Color(0f, 0f, 0f, 0.26f * healthFade));
+                DrawMonsterEspBar(track, EspTint(new Color(0f, 0f, 0f, 0.44f * healthFade)));
 
                 float fill = track.height * 0.62f;
+                Color fillColor = GetEspHealthBarColor(0.62f, false);
+                fillColor.a *= healthFade;
                 DrawMonsterEspBar(
                     new Rect(track.x, track.yMax - fill, track.width, fill),
-                    new Color(0.55f, 0.86f, 0.58f, 0.70f * healthFade));
+                    EspTint(fillColor));
             }
 
             float labelFade = EspPreviewFade(
@@ -1034,11 +1043,14 @@ namespace RepoInsighware
             float boxFade = EspPreviewFade("player.box", espPlayers && espPlayerShowBox);
             if (boxFade > 0.002f)
             {
+                Color previewBoxBracket;
+                Color previewBoxEdge;
+                GetEspBoxColors(EspTargetPlayers, false, out previewBoxBracket, out previewBoxEdge);
                 GUI.color = EspTint(new Color(1f, 1f, 1f, boxFade));
                 DrawEspScreenBox(
                     box,
-                    ApplyEspDistanceFade(playerBoxAlive, EspPreviewFarDistance),
-                    ApplyEspDistanceFade(playerBoxAliveEdge, EspPreviewFarDistance));
+                    ApplyEspDistanceFade(previewBoxBracket, EspPreviewFarDistance),
+                    ApplyEspDistanceFade(previewBoxEdge, EspPreviewFarDistance));
             }
 
             float ringFade = EspPreviewFade("player.ring", espPlayers && espPlayerRing);
@@ -1063,6 +1075,20 @@ namespace RepoInsighware
                 DrawEspHaloRing2D(
                     new Rect(centerX - echoRx, centerY - echoRy, echoRx * 2f, echoRy * 2f),
                     ApplyEspDistanceFade(echoColor, EspPreviewFarDistance));
+            }
+
+            float healthFade = EspPreviewFade("player.health", espPlayers && espPlayerHealth);
+            if (healthFade > 0.002f)
+            {
+                Rect track = new Rect(box.xMax + 5f, box.y, 3.5f, box.height);
+                DrawMonsterEspBar(track, EspTint(new Color(0f, 0f, 0f, 0.44f * healthFade)));
+
+                float fill = track.height * 0.74f;
+                Color fillColor = GetEspHealthBarColor(0.74f, false);
+                fillColor.a *= healthFade;
+                DrawMonsterEspBar(
+                    new Rect(track.x, track.yMax - fill, track.width, fill),
+                    EspTint(fillColor));
             }
 
             float labelFade = EspPreviewFade(
