@@ -5811,8 +5811,8 @@ namespace RepoInsighware
 
         // The box describes the size of the character, not its pose: following the live bounds
         // made it pulse with every step, arm swing and head turn. The size is measured a few
-        // times per second, ignores small changes and is eased to the new value; the position
-        // follows the body every frame.
+        // times per second and ignores small changes; the position follows the body every frame.
+        // Measured values are applied directly so label anchors never ease behind the body.
         private sealed class PlayerEspShape
         {
             public float Half = 0.4f;
@@ -5835,7 +5835,6 @@ namespace RepoInsighware
         private const float PlayerEspMeasureInterval = 0.2f;
         private const float PlayerEspShapeDeadZone = 0.12f;     // metres
         private const float PlayerEspWidthDeadZone = 0.2f;      // turning changes it slightly
-        private const float PlayerEspShapeRate = 9f;
 
         // The rendered body. The visuals can live outside the PlayerAvatar hierarchy, and the
         // game moves them more smoothly than the avatar itself.
@@ -5870,23 +5869,13 @@ namespace RepoInsighware
                 MeasurePlayerEspShape(body, position, shape);
             }
 
-            // Seen for the first time (or again after a break): no easing from an old size.
-            int frame = Time.frameCount;
-            if (frame - shape.SeenFrame > 2)
-            {
-                shape.Half = shape.TargetHalf;
-                shape.Bottom = shape.TargetBottom;
-                shape.Top = shape.TargetTop;
-                shape.Width = 0f;
-                shape.Height = 0f;
-            }
-            else
-            {
-                shape.Half = EspEase(shape.Half, shape.TargetHalf, PlayerEspShapeRate);
-                shape.Bottom = EspEase(shape.Bottom, shape.TargetBottom, PlayerEspShapeRate);
-                shape.Top = EspEase(shape.Top, shape.TargetTop, PlayerEspShapeRate);
-            }
-            shape.SeenFrame = frame;
+            // The label anchor uses this shape's Top value. Apply the measured
+            // shape directly so a player label cannot lag behind the body while
+            // the silhouette size catches up.
+            shape.Half = shape.TargetHalf;
+            shape.Bottom = shape.TargetBottom;
+            shape.Top = shape.TargetTop;
+            shape.SeenFrame = Time.frameCount;
             return shape;
         }
 
@@ -5977,17 +5966,18 @@ namespace RepoInsighware
             if (xMax < 0f || yMax < 0f || xMin > Screen.width || yMin > Screen.height)
                 return false;
 
-            shape.Width = SnapPixel(xMax - xMin, shape.Width);
-            shape.Height = SnapPixel(yMax - yMin, shape.Height);
+            // Keep the box and its design-label anchors on the same stateless
+            // pixel grid; holding a previous pixel would reintroduce label lag.
+            shape.Width = Mathf.Round(xMax - xMin);
+            shape.Height = Mathf.Round(yMax - yMin);
 
             // Ignore degenerate projections (corner-on view, extreme angles).
             if (shape.Width < 4f || shape.Height < 4f)
                 return false;
 
-            int meters;
-            Vector2 topLeft = SnapEsp(player.GetInstanceID(), EspKindPlayerBox,
-                new Vector2((xMin + xMax - shape.Width) * 0.5f, (yMin + yMax - shape.Height) * 0.5f),
-                0f, out meters);
+            Vector2 topLeft = new Vector2(
+                Mathf.Round((xMin + xMax - shape.Width) * 0.5f),
+                Mathf.Round((yMin + yMax - shape.Height) * 0.5f));
             rect = new Rect(topLeft.x, topLeft.y, shape.Width, shape.Height);
             return true;
         }
@@ -6087,7 +6077,10 @@ namespace RepoInsighware
 
                 int id = player.GetInstanceID();
                 bool isDead = IsPlayerDeadSet(player);
-                Vector3 position = FollowEsp(id, body.position);
+                // Gameplay labels and boxes use the live transform directly.
+                // FollowEsp is for overlays that intentionally need smoothing;
+                // it must not leave a player label behind its object.
+                Vector3 position = body.position;
                 PlayerEspShape shape = GetPlayerEspShape(player, body, position);
 
                 // Measure the silhouette even with the box hidden: the design
@@ -6099,6 +6092,7 @@ namespace RepoInsighware
 
                 Vector3 world = position + Vector3.up * shape.Top;
                 Vector3 viewport = EspWorldToViewport(cam, world);
+                bool inView = EspIsViewportVisible(viewport);
                 float distance = Vector3.Distance(playerPosition, position);
 
                 // Every snapline starts at the bottom centre of the screen.
@@ -6111,9 +6105,7 @@ namespace RepoInsighware
                         ApplyEspDistanceFade(snapColor, distance));
                 }
 
-                if (!hasBox &&
-                    (viewport.z <= 0f || viewport.x < 0f || viewport.x > 1f ||
-                     viewport.y < 0f || viewport.y > 1f))
+                if (!hasBox && !inView)
                     continue;
 
                 if (hasBox)
@@ -6124,12 +6116,11 @@ namespace RepoInsighware
                         ApplyEspDistanceFade(isDead ? playerBoxDeadEdge : playerBoxAliveEdge, distance));
                 }
 
-                if (!drawLabel)
+                if (!drawLabel || !inView)
                     continue;
 
                 int meters;
-                Vector2 labelPos = SnapEsp(
-                    id, EspKindPlayer, EspViewportToScreen(viewport), distance, out meters);
+                Vector2 labelPos = EspGameplayLabelScreen(viewport, distance, out meters);
                 Color labelColor = GetEspDesignColor(EspTargetPlayers);
                 labelColor.a = isDead ? 0.88f : 0.94f;
                 labelColor = ApplyEspDistanceFade(labelColor, distance);
@@ -6502,9 +6493,9 @@ namespace RepoInsighware
             return primaryText + "\n[" + distanceText + "]";
         }
 
-        // IL1: item and pile labels keep the distance in the same glass plate.
-        // This helper is intentionally item-only; PL/ML fallback labels keep
-        // the existing combined two-line layout.
+        // Item text builder retained for callers that want the legacy combined
+        // plate. Gameplay design labels pass includeDistance=false and render
+        // the primary and distance chips independently.
         private static string BuildEspItemLabelText(
             string primaryText, int roundedDistance, bool showDistance)
         {
@@ -6666,8 +6657,10 @@ namespace RepoInsighware
                         continue;
 
                     int id = parent.GetInstanceID();
-                    Vector3 smoothed = FollowEsp(id, enemy.CenterTransform.position);
-                    Vector3 anchorWorld = smoothed + Vector3.up * EspLabelHeightOffset;
+                    // Use the current transform, not a predicted/smoothed point.
+                    // A monster label must be rigidly attached to the monster.
+                    Vector3 position = enemy.CenterTransform.position;
+                    Vector3 anchorWorld = position + Vector3.up * EspLabelHeightOffset;
 
                     float distance = Vector3.Distance(playerPosition, anchorWorld);
                     if (distance > espMaxDistance)
@@ -6676,6 +6669,7 @@ namespace RepoInsighware
                     Vector3 viewport = EspWorldToViewport(cam, anchorWorld);
                     if (viewport.z <= 0f)
                         continue;
+                    bool inView = EspIsViewportVisible(viewport);
 
                     if (espMonsterSnaplines)
                     {
@@ -6693,10 +6687,10 @@ namespace RepoInsighware
                     if (espMonsterBox || espMonsterRing || espMonsterHealth || drawLabel)
                     {
                         hasMonsterBounds = DrawMonsterEspExtras(
-                            cam, parent, enemy, smoothed, distance, out monsterBounds);
+                            cam, parent, enemy, position, distance, out monsterBounds);
                     }
 
-                    if (!drawLabel)
+                    if (!drawLabel || !inView)
                         continue;
 
                     string name = !string.IsNullOrEmpty(parent.enemyName)
@@ -6704,8 +6698,7 @@ namespace RepoInsighware
                         : CleanMonsterName(enemy.gameObject.name);
 
                     int meters;
-                    Vector2 screenPos = SnapEsp(
-                        id, EspKindMonster, EspViewportToScreen(viewport), distance, out meters);
+                    Vector2 screenPos = EspGameplayLabelScreen(viewport, distance, out meters);
                     Color labelColor = GetEspDesignColor(EspTargetMonsters);
                     labelColor.a = 0.92f;
                     labelColor = ApplyEspDistanceFade(labelColor, distance);
@@ -6893,7 +6886,7 @@ namespace RepoInsighware
         // Returns the fitted screen rect (when the projection is usable) so
         // the caller can park the label under the box.
         private bool DrawMonsterEspExtras(
-            Camera cam, EnemyParent parent, Enemy enemy, Vector3 smoothed, float distance, out Rect boundsRect)
+            Camera cam, EnemyParent parent, Enemy enemy, Vector3 position, float distance, out Rect boundsRect)
         {
             boundsRect = default(Rect);
 
@@ -6913,14 +6906,14 @@ namespace RepoInsighware
                 fit.Size = new Vector3(1.1f, 2.0f, 1.1f);
             }
 
-            Vector3 boxCenter = smoothed + fit.CenterRel;
+            Vector3 boxCenter = position + fit.CenterRel;
             bool hasRect = TryGetMonsterEspBoxRect(cam, boxCenter, fit.Size, out boundsRect);
             if (!hasRect)
                 boundsRect = default(Rect);
 
             if (espMonsterBox && hasRect)
             {
-                Color boxColor = ApplyEspDistanceFade(new Color(0.72f, 0.80f, 0.75f, 0.85f), distance);
+                Color boxColor = ApplyEspDistanceFade(new Color(0.62f, 0.80f, 0.94f, 0.85f), distance);
                 DrawEspScreenBox(boundsRect, boxColor, boxColor);
             }
 
@@ -6943,7 +6936,7 @@ namespace RepoInsighware
             // Ring at the feet: a REAL 3D circle lying on the ground plane.
             // M3 uses a calm contour plus a seed-synchronised breathing wave
             // (EspHaloRings.cs), drawn through the WorldVisuals GL pipeline.
-            Vector3 feetWorld = smoothed + fit.FeetRel;
+            Vector3 feetWorld = position + fit.FeetRel;
             if (espMonsterRing && halfW >= 3f)
             {
                 // VisualDepth читает проекцию visualVP — без этого обновления
@@ -7148,7 +7141,6 @@ namespace RepoInsighware
             // Centre of the object in the current frame.
             public int CenterFrame = -1;
             public Vector3 Center;
-            public readonly EspFollowState Follow = new EspFollowState();
 
             // Measured from the renderers only when the object was turned, or once a second.
             public float NextMeasure;
@@ -7158,7 +7150,7 @@ namespace RepoInsighware
             public Vector3 RingOffsetTarget = new Vector3(0f, -0.25f, 0f);
             public float RingRadiusTarget = 0.55f;
 
-            // What is shown: eased towards the measured values.
+            // Values applied directly after measurement; no gameplay easing.
             public float OffsetY = 0.35f;
             public Vector3 RingOffset = new Vector3(0f, -0.25f, 0f);
             public float RingRadius = 0.55f;
@@ -7167,7 +7159,6 @@ namespace RepoInsighware
         private const float ItemEspMeasureInterval = 0.25f;
         private const float ItemEspRemeasureInterval = 1f;
         private const float ItemEspTurnedAngle = 4f;
-        private const float ItemEspEaseRate = 12f;
         private const float ItemEspPruneInterval = 10f;
 
         private readonly Dictionary<int, ItemEspRootCache> itemEspRootCache =
@@ -7201,12 +7192,6 @@ namespace RepoInsighware
             public Vector3 Center;
             public bool Merged;
             public float Distance;
-
-            // When items join or leave, the label glides to the new centre.
-            public Vector3 Shown;
-            public Vector3 Shift;
-            public int ShownFrame = -100;
-            public int ShownCount;
 
             public string CachedText;
             public int CachedFlags = -1;
@@ -7390,7 +7375,7 @@ namespace RepoInsighware
                 return;
 
             Camera cam = GetEspCamera();
-            if (cam == null || !cam.isActiveAndEnabled || espItemLabelStyle == null)
+            if (cam == null || !cam.isActiveAndEnabled)
                 return;
 
             PlayerAvatar avatar = PlayerAvatar.instance;
@@ -7407,7 +7392,9 @@ namespace RepoInsighware
             int drawn = 0;
             int snaplinesDrawn = 0;
             Color previous = GUI.color;
+            Rect screenClip = new Rect(0f, 0f, Screen.width, Screen.height);
             SyncEspFontSize(espItemFontSize);
+            float now = Time.unscaledTime;
 
             for (int c = 0; c < itemEspClusters.Count &&
                          (drawn < espItemMaxLabels ||
@@ -7417,7 +7404,8 @@ namespace RepoInsighware
 
                 if (cluster.Merged)
                 {
-                    // One label for the whole pile.
+                    // One design label for the whole pile. The primary chip can
+                    // contain the count/value; distance remains independent.
                     Vector3 center;
                     if (!TryGetClusterLabelPosition(cluster, out center))
                         continue;
@@ -7428,12 +7416,23 @@ namespace RepoInsighware
                             ref snaplinesDrawn, out screenPos, out meters))
                         continue;
 
-                    if (DrawItemLabel(screenPos, BuildMergedItemLabel(cluster, meters, Time.unscaledTime), meters))
-                        drawn++;
+                    string primary = BuildMergedItemLabel(cluster, meters, now, false);
+                    if (string.IsNullOrEmpty(primary) && !espItemShowDistance)
+                        continue;
+                    float distance = Vector3.Distance(playerPosition, center);
+                    Color labelColor = GetEspDesignColor(EspTargetItems);
+                    labelColor.a = 0.93f;
+                    labelColor = ApplyEspDistanceFade(labelColor, distance);
+                    DrawEspDesignLabels(
+                        EspTargetItems, cluster.Id, default(Rect), screenPos,
+                        primary, meters, !string.IsNullOrEmpty(primary), espItemShowDistance,
+                        labelColor, distance, screenClip, false);
+                    drawn++;
                     continue;
                 }
 
-                // Small groups and single items keep one label per item.
+                // Small groups and single items use the same design renderer as
+                // players and monsters, including rigid gameplay projection.
                 List<ItemEspTarget> members = cluster.Members;
                 for (int m = 0; m < members.Count &&
                              (drawn < espItemMaxLabels ||
@@ -7443,15 +7442,26 @@ namespace RepoInsighware
                     if (target.Root == null || !target.Root.activeInHierarchy)
                         continue;
 
+                    Vector3 world = GetItemLabelWorldPosition(target);
                     int meters;
                     Vector2 screenPos;
-                    if (!TryPlaceItemLabel(cam, playerPosition, GetItemLabelWorldPosition(target),
+                    if (!TryPlaceItemLabel(cam, playerPosition, world,
                             target.Root.GetInstanceID(), EspKindItem, ref snaplinesDrawn,
                             out screenPos, out meters))
                         continue;
 
-                    if (DrawItemLabel(screenPos, BuildItemLabel(target, meters), meters))
-                        drawn++;
+                    string primary = BuildItemLabel(target, meters, false);
+                    if (string.IsNullOrEmpty(primary) && !espItemShowDistance)
+                        continue;
+                    float distance = Vector3.Distance(playerPosition, world);
+                    Color labelColor = GetEspDesignColor(EspTargetItems);
+                    labelColor.a = 0.93f;
+                    labelColor = ApplyEspDistanceFade(labelColor, distance);
+                    DrawEspDesignLabels(
+                        EspTargetItems, target.Root.GetInstanceID(), default(Rect), screenPos,
+                        primary, meters, !string.IsNullOrEmpty(primary), espItemShowDistance,
+                        labelColor, distance, screenClip, false);
+                    drawn++;
                 }
             }
 
@@ -7662,29 +7672,21 @@ namespace RepoInsighware
             // but an in-front item can still provide directional awareness.
             if (espItemSnaplines && snaplinesDrawn < espItemMaxLabels)
             {
+                Color snapColor = GetEspDesignColor(EspTargetItems);
+                snapColor.a = 1f;
                 DrawEspSnapline(
                     EspViewportToScreen(viewport),
-                    ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 1f), distance));
+                    ApplyEspDistanceFade(snapColor, distance));
                 snaplinesDrawn++;
             }
 
-            if (viewport.x < 0.01f || viewport.x > 0.99f ||
-                viewport.y < 0.01f || viewport.y > 0.99f)
+            if (!EspIsViewportVisible(viewport))
                 return false;
 
-            screenPos = SnapEsp(id, kind, EspViewportToScreen(viewport), distance, out meters);
-            return true;
-        }
-
-        private static bool DrawItemLabel(Vector2 screenPos, string label, float distance)
-        {
-            if (string.IsNullOrEmpty(label))
-                return false;
-
-            ESPStyle.DrawStyled(
-                screenPos,
-                label,
-                ApplyEspDistanceFade(new Color(0.82f, 0.76f, 0.60f, 0.93f), distance));
+            // Items use the same stateless gameplay projection as players and
+            // monsters. Off-screen items may still provide a snapline above,
+            // but their labels/distances are never clamped to a screen edge.
+            screenPos = EspGameplayLabelScreen(viewport, distance, out meters);
             return true;
         }
 
@@ -7814,19 +7816,10 @@ namespace RepoInsighware
             if (count == 0)
                 return false;
 
-            Vector3 center = sum / count;
-            int frame = Time.frameCount;
-            if (frame - cluster.ShownFrame > 2)
-                cluster.Shift = Vector3.zero;
-            else if (count != cluster.ShownCount)
-                cluster.Shift = cluster.Shown - center;
-            else
-                cluster.Shift *= Mathf.Exp(-ItemEspEaseRate * Time.unscaledDeltaTime);
-
-            cluster.Shown = center + cluster.Shift;
-            cluster.ShownFrame = frame;
-            cluster.ShownCount = count;
-            position = cluster.Shown;
+            // A pile label is attached to the current mean of its members. Do
+            // not retain Shown/Shift: those fields caused a smooth return after
+            // an item left the pile and made the label lag behind the objects.
+            position = sum / count;
             return true;
         }
 
@@ -7844,8 +7837,9 @@ namespace RepoInsighware
             if (target.Body != null)
                 center += rotation * target.Body.centerOfMass;
 
-            bool continued = cache.CenterFrame >= frame - 2;
-            cache.Center = FollowEsp(cache.Follow, center);
+            // Gameplay item labels use the measured transform immediately. There
+            // is no FollowEsp, exponential ease, or residual shift to catch up.
+            cache.Center = center;
             cache.CenterFrame = frame;
 
             float now = Time.unscaledTime;
@@ -7856,16 +7850,14 @@ namespace RepoInsighware
                 cache.NextMeasure = now + ItemEspMeasureInterval;
                 cache.MeasuredRotation = rotation;
                 MeasureItem(target, center, cache);
-                if (!cache.Measured)
-                    continued = false;
                 cache.Measured = true;
             }
 
-            float rate = continued ? ItemEspEaseRate : 1000f;
-            cache.OffsetY = EspEase(cache.OffsetY, cache.OffsetTarget, rate);
-            cache.RingRadius = EspEase(cache.RingRadius, cache.RingRadiusTarget, rate);
-            cache.RingOffset = Vector3.Lerp(cache.RingOffset, cache.RingOffsetTarget,
-                1f - Mathf.Exp(-rate * Time.unscaledDeltaTime));
+            // Measurements are sampled periodically for performance, but the
+            // sampled values are applied directly rather than eased towards.
+            cache.OffsetY = cache.OffsetTarget;
+            cache.RingRadius = cache.RingRadiusTarget;
+            cache.RingOffset = cache.RingOffsetTarget;
             return cache.Center;
         }
 
@@ -8043,11 +8035,12 @@ namespace RepoInsighware
         // One label for a pile of items: "<N> items  $total" plus the distance,
         // following the same showName / showValue / showDistance toggles as the
         // per-item labels. The item count is the primary text.
-        private string BuildMergedItemLabel(ItemEspCluster cluster, float distance, float now)
+        private string BuildMergedItemLabel(
+            ItemEspCluster cluster, float distance, float now, bool includeDistance = true)
         {
             bool showName = espItemShowName;
             bool showValue = espItemShowValue;
-            bool showDistance = espItemShowDistance;
+            bool showDistance = includeDistance && espItemShowDistance;
 
             if (!showName && !showValue && !showDistance)
                 return null;
@@ -8098,7 +8091,8 @@ namespace RepoInsighware
             return cluster.CachedText;
         }
 
-        private string BuildItemLabel(ItemEspTarget target, float distance)
+        private string BuildItemLabel(
+            ItemEspTarget target, float distance, bool includeDistance = true)
         {
             if (target == null)
                 return null;
@@ -8108,7 +8102,7 @@ namespace RepoInsighware
 
             bool showName = espItemShowName && !string.IsNullOrEmpty(target.Name);
             bool showValue = espItemShowValue && value > 0.01f;
-            bool showDistance = espItemShowDistance;
+            bool showDistance = includeDistance && espItemShowDistance;
 
             if (!showName && !showValue && !showDistance)
                 return null;

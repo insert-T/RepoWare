@@ -1,10 +1,8 @@
-// EspDesign.cs — independent ESP label design for monsters and players.
+// EspDesign.cs — independent ESP label design for monsters, players and items.
 //
-// The world markers and the item renderer deliberately do not use this file's
-// design settings. Items keep their existing one-line labels; their snaplines
-// use the same bottom-centre origin as players and monsters.
+// World markers deliberately do not use these settings. Gameplay labels are
+// projected directly onto their objects; only the live preview uses tweens.
 
-using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Insightware.Styles;
@@ -32,7 +30,7 @@ namespace RepoInsighware
             ColorIndex = playerCategory ? 5 : 0;
             NamePoint = 0;                 // Top
             DistancePoint = 4;             // Bottom
-            DragInPreview = false;
+            DragInPreview = true;
             Offset = 10f;
             Opacity = 1f;
             Shadow = true;
@@ -62,14 +60,9 @@ namespace RepoInsighware
         private const int EspDesignName = 0;
         private const int EspDesignDistance = 1;
         private const float EspDesignMoveDuration = 0.18f;
-        private const float EspDesignNodeRadius = 8f;
 
-        private static readonly string[] EspDesignPointGlyphs =
-        {
-            "↑", "↗", "→", "↘", "↓", "↙", "←", "↖"
-        };
-
-        // Seven category colours plus the current theme accent (index 7).
+        // The ordinary palette is used by players and items. Monsters have a
+        // separate, deliberately cold palette: ice, cyan, blue and violet.
         private static readonly Color[] EspDesignPalette =
         {
             new Color(0.96f, 0.38f, 0.40f, 1f),
@@ -81,16 +74,26 @@ namespace RepoInsighware
             new Color(0.76f, 0.56f, 0.96f, 1f)
         };
 
-        private EspLabelDesignSettings espMonsterDesign = new EspLabelDesignSettings(false);
-        private EspLabelDesignSettings espPlayerDesign = new EspLabelDesignSettings(true);
+        private static readonly Color[] EspMonsterDesignPalette =
+        {
+            new Color(0.36f, 0.72f, 0.98f, 1f),
+            new Color(0.42f, 0.86f, 0.94f, 1f),
+            new Color(0.55f, 0.62f, 0.98f, 1f),
+            new Color(0.35f, 0.82f, 0.88f, 1f),
+            new Color(0.66f, 0.55f, 0.96f, 1f),
+            new Color(0.48f, 0.66f, 0.96f, 1f),
+            new Color(0.72f, 0.58f, 0.92f, 1f)
+        };
 
-        // Items have no Design card. This flag is the shared ESP.ItemSnaplines
-        // behaviour requested for item labels as well.
+        private EspLabelDesignSettings espMonsterDesign = CreateEspDesignSettings(EspTargetMonsters);
+        private EspLabelDesignSettings espPlayerDesign = CreateEspDesignSettings(EspTargetPlayers);
+        private EspLabelDesignSettings espItemDesign = CreateEspDesignSettings(EspTargetItems);
+
         private bool espItemSnaplines;
 
         private Vector2 espSettingsScroll;
         private int espDesignActivePart = EspDesignName;
-        private readonly int[] espDesignRevision = new int[2];
+        private readonly int[] espDesignRevision = new int[3];
 
         private sealed class EspDesignMotion
         {
@@ -104,6 +107,8 @@ namespace RepoInsighware
             internal int Frame = -1;
         }
 
+        // Preview motion is kept separate from gameplay. No gameplay label ever
+        // calls GetEspDesignMotionPosition, so it cannot lag or drift back.
         private readonly Dictionary<long, EspDesignMotion> espDesignMotions =
             new Dictionary<long, EspDesignMotion>(64);
         private readonly List<long> espDesignMotionPrune = new List<long>(64);
@@ -115,6 +120,7 @@ namespace RepoInsighware
         {
             internal bool Active;
             internal int Category = -1;
+            internal int ObjectId = -1;
             internal int Part;
             internal Vector2 GrabOffset;
             internal Vector2 StartCenter;
@@ -124,39 +130,78 @@ namespace RepoInsighware
 
         private readonly EspDesignPreviewDrag espDesignDrag = new EspDesignPreviewDrag();
 
-        // The last repaint supplies stable hit rectangles to IMGUI input events.
-        // Input and repaint can be separate events in the same Unity frame.
+        // A preview can contain two item examples. Keep a layout for each object
+        // so either chip can be dragged without sharing another object's motion.
+        private sealed class EspDesignPreviewLayoutState
+        {
+            internal Rect Object;
+            internal Rect NameRect;
+            internal Rect DistanceRect;
+            internal Vector2 NameCenter;
+            internal Vector2 DistanceCenter;
+        }
+
+        private readonly Dictionary<long, EspDesignPreviewLayoutState> espDesignPreviewLayouts =
+            new Dictionary<long, EspDesignPreviewLayoutState>(8);
         private bool espDesignPreviewLayoutValid;
         private int espDesignPreviewCategory = -1;
         private Rect espDesignPreviewStage;
-        private Rect espDesignPreviewObject;
-        private Rect espDesignPreviewNameRect;
-        private Rect espDesignPreviewDistanceRect;
-        private Vector2 espDesignPreviewNameCenter;
-        private Vector2 espDesignPreviewDistanceCenter;
+
+        private static EspLabelDesignSettings CreateEspDesignSettings(int category)
+        {
+            EspLabelDesignSettings settings = new EspLabelDesignSettings(category == EspTargetPlayers);
+            if (category == EspTargetItems)
+                settings.ColorIndex = 2;
+            return settings;
+        }
 
         private EspLabelDesignSettings GetEspDesignSettings(int category)
         {
-            return category == EspTargetPlayers ? espPlayerDesign : espMonsterDesign;
+            if (category == EspTargetPlayers)
+                return espPlayerDesign;
+            if (category == EspTargetItems)
+                return espItemDesign;
+            return espMonsterDesign;
         }
 
-        private static Color GetEspDesignPaletteColor(int index)
+        private static string GetEspDesignPrefix(int category)
+        {
+            if (category == EspTargetPlayers)
+                return "player";
+            if (category == EspTargetItems)
+                return "item";
+            return "monster";
+        }
+
+        private static string GetEspDesignCategoryName(int category)
+        {
+            if (category == EspTargetPlayers)
+                return "Player";
+            if (category == EspTargetItems)
+                return "Item";
+            return "Monster";
+        }
+
+        private static Color GetEspDesignPaletteColor(int category, int index)
         {
             if (index == 7)
-                return UIThemeStyleRender.Accent;
+                return category == EspTargetMonsters
+                    ? EspMonsterDesignPalette[0] : UIThemeStyleRender.Accent;
 
-            index = Mathf.Clamp(index, 0, EspDesignPalette.Length - 1);
-            return EspDesignPalette[index];
+            Color[] palette = category == EspTargetMonsters
+                ? EspMonsterDesignPalette : EspDesignPalette;
+            index = Mathf.Clamp(index, 0, palette.Length - 1);
+            return palette[index];
         }
 
         private Color GetEspDesignColor(int category)
         {
-            return GetEspDesignPaletteColor(GetEspDesignSettings(category).ColorIndex);
+            return GetEspDesignPaletteColor(category, GetEspDesignSettings(category).ColorIndex);
         }
 
         private void NotifyEspDesignChanged(int category)
         {
-            if (category < 0 || category > 1)
+            if (category < 0 || category > EspTargetItems)
                 return;
 
             espDesignRevision[category]++;
@@ -167,20 +212,17 @@ namespace RepoInsighware
         private static long GetEspDesignMotionKey(
             int category, int objectId, int part, bool preview)
         {
-            // Keep the four fields in disjoint bit ranges. In particular, a
-            // negative Unity instance id must never alias the preview flag.
+            // Keep the fields in disjoint bit ranges. In particular, a negative
+            // Unity instance id must never alias the preview flag.
             return ((long)(uint)objectId << 32) |
                    ((long)(category & 0xff) << 16) |
                    ((long)(part & 0xff) << 8) |
                    (preview ? 1L : 0L);
         }
 
-        private static long GetEspDesignNodeMotionKey(
-            int category, int objectId, int part, bool preview)
+        private static long GetEspDesignPreviewLayoutKey(int category, int objectId)
         {
-            // Label keys use only bit zero for preview. Bit one is reserved for
-            // node motion, so a node and its chip can never share a cache entry.
-            return GetEspDesignMotionKey(category, objectId, part, preview) | 2L;
+            return ((long)(uint)category << 32) | (uint)objectId;
         }
 
         private string GetEspDesignDistanceText(int meters)
@@ -215,9 +257,6 @@ namespace RepoInsighware
             if (espDesignMotions.Count <= 768)
                 return;
 
-            // Do not clear the whole dictionary on a large run: that would make
-            // every visible label snap. Remove only old, settled entries, oldest
-            // first, and leave recently visible/tweening entries for the next frame.
             espDesignMotionPrune.Clear();
             foreach (KeyValuePair<long, EspDesignMotion> pair in espDesignMotions)
             {
@@ -234,6 +273,8 @@ namespace RepoInsighware
                 espDesignMotions.Remove(espDesignMotionPrune[i]);
         }
 
+        // This method is intentionally preview-only. Gameplay uses the layout
+        // targets directly in DrawEspDesignLabels.
         private Vector2 GetEspDesignMotionPosition(
             int category, long key, int point, Vector2 target)
         {
@@ -287,8 +328,6 @@ namespace RepoInsighware
             }
             else if (dt > 0f && state.Current != target)
             {
-                // Object movement remains responsive during a run. A teleport or
-                // a resize is snapped instead of dragging a label across the map.
                 float rate = (target - state.Current).sqrMagnitude > 250f * 250f ? 1000f : 24f;
                 state.Current = Vector2.Lerp(
                     state.Current, target, 1f - Mathf.Exp(-rate * dt));
@@ -412,14 +451,12 @@ namespace RepoInsighware
         }
 
         // If both parts choose the same point, move the distance chip to the
-        // nearest free side instead of leaving two unreadable labels on top of
-        // each other. No allocations are made on the gameplay hot path.
+        // nearest free side. This is geometry only: it never introduces motion.
         private static void SeparateEspDesignLabels(
             ref Vector2 nameCenter,
             ref Vector2 distanceCenter,
             Vector2 nameSize,
-            Vector2 distanceSize,
-            Rect clip)
+            Vector2 distanceSize)
         {
             Rect nameRect = GetEspDesignCenterRect(nameCenter, nameSize);
             Rect distanceRect = GetEspDesignCenterRect(distanceCenter, distanceSize);
@@ -434,16 +471,15 @@ namespace RepoInsighware
             for (int i = 0; i < 4; i++)
             {
                 Vector2 candidate = nameCenter;
-                if (i == 0) // right
+                if (i == 0)
                     candidate.x = nameCenter.x + nameSize.x * 0.5f + 6f + distanceSize.x * 0.5f;
-                else if (i == 1) // left
+                else if (i == 1)
                     candidate.x = nameCenter.x - nameSize.x * 0.5f - 6f - distanceSize.x * 0.5f;
-                else if (i == 2) // below
+                else if (i == 2)
                     candidate.y = nameCenter.y + nameSize.y * 0.5f + 6f + distanceSize.y * 0.5f;
-                else // above
+                else
                     candidate.y = nameCenter.y - nameSize.y * 0.5f - 6f - distanceSize.y * 0.5f;
 
-                candidate = ClampEspDesignCenter(candidate, distanceSize, clip);
                 Rect candidateRect = GetEspDesignCenterRect(candidate, distanceSize);
                 if (candidateRect.Overlaps(nameRect))
                     continue;
@@ -463,13 +499,9 @@ namespace RepoInsighware
                 return;
             }
 
-            // Very small preview/stage: prefer a vertical separation even if
-            // clamping makes the two chips touch, rather than hiding either part.
-            distanceCenter = ClampEspDesignCenter(
-                new Vector2(
-                    nameCenter.x,
-                    nameCenter.y + nameSize.y * 0.5f + 6f + distanceSize.y * 0.5f),
-                distanceSize, clip);
+            distanceCenter = new Vector2(
+                nameCenter.x,
+                nameCenter.y + nameSize.y * 0.5f + 6f + distanceSize.y * 0.5f);
         }
 
         private struct EspDesignLabelLayout
@@ -493,8 +525,7 @@ namespace RepoInsighware
             string name,
             int meters,
             bool showName,
-            bool showDistance,
-            Rect clip)
+            bool showDistance)
         {
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
             EspDesignLabelLayout layout = new EspDesignLabelLayout();
@@ -502,15 +533,18 @@ namespace RepoInsighware
             if (bounds.width < 12f || bounds.height < 12f ||
                 float.IsNaN(bounds.x) || float.IsNaN(bounds.y))
             {
+                // Items have no silhouette rect in the overlay. Use a small
+                // object-centred fallback instead of a large imaginary box;
+                // player/monster keep their human-sized fallback.
+                float half = category == EspTargetItems ? 8f : 40f;
+                float halfY = category == EspTargetItems ? 8f : 50f;
                 bounds = new Rect(
-                    fallbackAnchor.x - 40f, fallbackAnchor.y - 50f, 80f, 100f);
+                    fallbackAnchor.x - half, fallbackAnchor.y - halfY,
+                    half * 2f, halfY * 2f);
             }
 
             layout.NameText = showName && !string.IsNullOrEmpty(name) ? name : null;
-            layout.DistanceText = showDistance
-                ? GetEspDesignDistanceText(meters)
-                : null;
-
+            layout.DistanceText = showDistance ? GetEspDesignDistanceText(meters) : null;
             layout.NameSize = layout.NameText == null
                 ? Vector2.zero : ESPStyle.GetChipSize(layout.NameText);
             layout.DistanceSize = layout.DistanceText == null
@@ -523,16 +557,9 @@ namespace RepoInsighware
             layout.DistanceTarget = GetEspDesignLabelCenter(
                 bounds, settings.DistancePoint, settings.Offset, layout.DistanceSize);
 
-            layout.NameTarget = ClampEspDesignCenter(layout.NameTarget, layout.NameSize, clip);
-            layout.DistanceTarget = ClampEspDesignCenter(layout.DistanceTarget, layout.DistanceSize, clip);
-
-            if (layout.NameText != null && layout.DistanceText != null)
-            {
-                SeparateEspDesignLabels(
-                    ref layout.NameTarget, ref layout.DistanceTarget,
-                    layout.NameSize, layout.DistanceSize, clip);
-            }
-
+            // Do not clamp here. In gameplay an off-screen object is rejected by
+            // its caller, and an on-screen label is allowed to leave the screen
+            // naturally instead of being parked on an edge.
             layout.NameRect = GetEspDesignCenterRect(layout.NameTarget, layout.NameSize);
             layout.DistanceRect = GetEspDesignCenterRect(layout.DistanceTarget, layout.DistanceSize);
             return layout;
@@ -549,66 +576,32 @@ namespace RepoInsighware
             Color designColor = GetEspDesignColor(category);
             Color previous = GUI.color;
             GUI.color = EspTint(Color.white);
-            Event e = Event.current;
-            Vector2 mouse = e != null ? e.mousePosition : new Vector2(-1000f, -1000f);
 
-            // Use separate motion entries for the two markers. They tween with
-            // the chips when a point changes, while the eight hit targets stay
-            // fixed and therefore remain easy to click.
-            long nameNodeKey = GetEspDesignNodeMotionKey(
-                category, -1, EspDesignName, true);
-            long distanceNodeKey = GetEspDesignNodeMotionKey(
-                category, -1, EspDesignDistance, true);
-            Vector2 nameNode = GetEspDesignMotionPosition(
-                category, nameNodeKey, settings.NamePoint,
-                GetEspDesignNodePosition(objectRect, settings.NamePoint));
-            Vector2 distanceNode = GetEspDesignMotionPosition(
-                category, distanceNodeKey, settings.DistancePoint,
-                GetEspDesignNodePosition(objectRect, settings.DistancePoint));
-            layout.NameAnchor = nameNode;
-            layout.DistanceAnchor = distanceNode;
-
+            // These are visual anchors, not clickable buttons. Dragging a chip is
+            // the only way to change its anchor in the preview.
             for (int i = 0; i < 8; i++)
             {
                 Vector2 point = GetEspDesignNodePosition(objectRect, i);
-                bool hover = (point - mouse).sqrMagnitude <= EspDesignNodeRadius * EspDesignNodeRadius;
-                bool isName = settings.NamePoint == i;
-                bool isDistance = settings.DistancePoint == i;
-                bool activeName = espDesignActivePart == EspDesignName && isName;
-                bool activeDistance = espDesignActivePart == EspDesignDistance && isDistance;
-
-                Color muted = UIThemeStyleRender.TextMuted;
                 ESPStyle.DrawDesignMarker(
-                    point, hover ? 10f : 7f, muted, hover ? 0.75f : 0.32f, true);
-
-                if (isName)
-                {
-                    float alpha = string.IsNullOrEmpty(layout.NameText) ? 0.35f : 0.95f;
-                    ESPStyle.DrawDesignMarker(nameNode, 8f, designColor, alpha, false);
-                }
-
-                if (isDistance)
-                {
-                    float alpha = string.IsNullOrEmpty(layout.DistanceText) ? 0.35f : 0.95f;
-                    ESPStyle.DrawDesignMarker(distanceNode, 13f, designColor, alpha, true);
-                }
-
-                if (activeName)
-                {
-                    ESPStyle.DrawDesignMarker(
-                        nameNode, 17f, UIThemeStyleRender.TextHeader, 0.85f, true);
-                }
-                if (activeDistance)
-                {
-                    ESPStyle.DrawDesignMarker(
-                        distanceNode, 17f, UIThemeStyleRender.TextHeader, 0.85f, true);
-                }
-                if (hover && !activeName && !activeDistance)
-                {
-                    ESPStyle.DrawDesignMarker(
-                        point, 14f, designColor, 0.55f, true);
-                }
+                    point, 7f, UIThemeStyleRender.TextMuted, 0.28f, true);
             }
+
+            Vector2 nameNode = GetEspDesignNodePosition(objectRect, settings.NamePoint);
+            Vector2 distanceNode = GetEspDesignNodePosition(objectRect, settings.DistancePoint);
+            layout.NameAnchor = nameNode;
+            layout.DistanceAnchor = distanceNode;
+
+            float nameAlpha = string.IsNullOrEmpty(layout.NameText) ? 0.35f : 0.95f;
+            float distanceAlpha = string.IsNullOrEmpty(layout.DistanceText) ? 0.35f : 0.95f;
+            ESPStyle.DrawDesignMarker(nameNode, 8f, designColor, nameAlpha, false);
+            ESPStyle.DrawDesignMarker(distanceNode, 13f, designColor, distanceAlpha, true);
+
+            if (espDesignActivePart == EspDesignName)
+                ESPStyle.DrawDesignMarker(
+                    nameNode, 17f, UIThemeStyleRender.TextHeader, 0.85f, true);
+            if (espDesignActivePart == EspDesignDistance)
+                ESPStyle.DrawDesignMarker(
+                    distanceNode, 17f, UIThemeStyleRender.TextHeader, 0.85f, true);
 
             GUI.color = previous;
         }
@@ -643,90 +636,79 @@ namespace RepoInsighware
             Rect clip,
             bool preview)
         {
-            SyncEspFontSize(EspLabelFontSize);
+            // The caller selects the font for the target category. In particular,
+            // items must keep espItemFontSize rather than the monster/player size.
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
             EspDesignLabelLayout layout = CreateEspDesignLabelLayout(
                 category, bounds, fallbackAnchor, name, meters,
-                showName, showDistance, clip);
+                showName, showDistance);
+
+            Vector2 nameCenter = layout.NameTarget;
+            Vector2 distanceCenter = layout.DistanceTarget;
+
+            if (layout.NameText != null && layout.DistanceText != null)
+                SeparateEspDesignLabels(
+                    ref nameCenter, ref distanceCenter,
+                    layout.NameSize, layout.DistanceSize);
 
             if (preview)
             {
                 DrawEspDesignPreviewNodes(category, bounds, ref layout);
-            }
-            else
-            {
-                // Gameplay has no separate marker pass, so advance the node
-                // entries here. The chip dot and connector use these same
-                // positions instead of jumping to the destination anchor.
-                long nameNodeKey = GetEspDesignNodeMotionKey(
-                    category, objectId, EspDesignName, false);
-                long distanceNodeKey = GetEspDesignNodeMotionKey(
-                    category, objectId, EspDesignDistance, false);
-                layout.NameAnchor = GetEspDesignMotionPosition(
-                    category, nameNodeKey, settings.NamePoint, layout.NameAnchor);
-                layout.DistanceAnchor = GetEspDesignMotionPosition(
-                    category, distanceNodeKey, settings.DistancePoint, layout.DistanceAnchor);
+                nameCenter = ClampEspDesignCenter(nameCenter, layout.NameSize, clip);
+                distanceCenter = ClampEspDesignCenter(distanceCenter, layout.DistanceSize, clip);
             }
 
             Color previous = GUI.color;
             if (preview)
                 GUI.color = EspTint(Color.white);
 
-            Vector2 nameCenter = layout.NameTarget;
-            Vector2 distanceCenter = layout.DistanceTarget;
-            long nameKey = GetEspDesignMotionKey(category, objectId, EspDesignName, preview);
-            long distanceKey = GetEspDesignMotionKey(category, objectId, EspDesignDistance, preview);
-
             bool draggingName = preview && espDesignDrag.Active &&
                                 espDesignDrag.Category == category &&
+                                espDesignDrag.ObjectId == objectId &&
                                 espDesignDrag.Part == EspDesignName;
             bool draggingDistance = preview && espDesignDrag.Active &&
                                     espDesignDrag.Category == category &&
+                                    espDesignDrag.ObjectId == objectId &&
                                     espDesignDrag.Part == EspDesignDistance;
 
-            if (layout.NameText != null)
+            if (preview)
             {
-                if (draggingName)
-                {
-                    nameCenter = espDesignDrag.CurrentCenter;
-                    SetEspDesignMotionCurrent(nameKey, nameCenter);
-                }
-                else
-                {
-                    nameCenter = GetEspDesignMotionPosition(
-                        category, nameKey, settings.NamePoint, layout.NameTarget);
-                }
-            }
+                long nameKey = GetEspDesignMotionKey(category, objectId, EspDesignName, true);
+                long distanceKey = GetEspDesignMotionKey(category, objectId, EspDesignDistance, true);
 
-            if (layout.DistanceText != null)
-            {
-                if (draggingDistance)
+                if (layout.NameText != null)
                 {
-                    distanceCenter = espDesignDrag.CurrentCenter;
-                    SetEspDesignMotionCurrent(distanceKey, distanceCenter);
+                    if (draggingName)
+                    {
+                        nameCenter = espDesignDrag.CurrentCenter;
+                        SetEspDesignMotionCurrent(nameKey, nameCenter);
+                    }
+                    else
+                    {
+                        nameCenter = GetEspDesignMotionPosition(
+                            category, nameKey, settings.NamePoint, nameCenter);
+                    }
                 }
-                else
+
+                if (layout.DistanceText != null)
                 {
-                    distanceCenter = GetEspDesignMotionPosition(
-                        category, distanceKey, settings.DistancePoint, layout.DistanceTarget);
+                    if (draggingDistance)
+                    {
+                        distanceCenter = espDesignDrag.CurrentCenter;
+                        SetEspDesignMotionCurrent(distanceKey, distanceCenter);
+                    }
+                    else
+                    {
+                        distanceCenter = GetEspDesignMotionPosition(
+                            category, distanceKey, settings.DistancePoint, distanceCenter);
+                    }
                 }
-            }
 
-            // A dragged chip must remain exactly under the pointer. Automatic
-            // separation is useful for the normal anchor layout, but must not
-            // fight an active drag; it resumes with the 0.18 s tween on release.
-            if (layout.NameText != null && layout.DistanceText != null &&
-                !draggingName && !draggingDistance)
-            {
-                SeparateEspDesignLabels(
-                    ref nameCenter, ref distanceCenter,
-                    layout.NameSize, layout.DistanceSize, clip);
-            }
-
-            if (layout.NameText != null)
                 nameCenter = ClampEspDesignCenter(nameCenter, layout.NameSize, clip);
-            if (layout.DistanceText != null)
                 distanceCenter = ClampEspDesignCenter(distanceCenter, layout.DistanceSize, clip);
+            }
+            // Gameplay deliberately has no motion lookup, no easing and no
+            // screen-edge clamp: both chips use the raw projected layout.
 
             Color designColor = GetEspDesignColor(category);
             designColor.a *= color.a * settings.Opacity;
@@ -758,21 +740,20 @@ namespace RepoInsighware
         }
 
         // ------------------------------------------------------------
-        // Design card (only called for Monsters and Players)
+        // Design card
         // ------------------------------------------------------------
 
         private static float GetEspDesignBlockHeight()
         {
-            const float gap = 10f;
-            // separator + title/subtitle, seven standard rows, one switch row
-            return gap + 8f + 36f + 7f * (gap + EspRowHeight) +
-                   (gap + EspMasterRowHeight);
+            const float gap = EspSettingsGap;
+            // separator/title, colour, drag, padding, opacity, effects, reset
+            return 7f * gap + 44f + 5f * EspRowHeight + EspMasterRowHeight;
         }
 
         private void DrawEspDesignSettings(Rect inner, float y, float gap, int category)
         {
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
-            string prefix = category == EspTargetPlayers ? "player" : "monster";
+            string prefix = GetEspDesignPrefix(category);
 
             y += gap;
             if (Event.current.type == EventType.Repaint)
@@ -786,12 +767,13 @@ namespace RepoInsighware
                 GUI.color = EspTint(UIThemeStyleRender.TextMuted);
                 GUI.Label(
                     new Rect(inner.x, y + 20f, inner.width, 16f),
-                    Loc.T("Select a chip, then a point; drag chips in preview."),
+                    Loc.T("Drag chips in preview to choose anchors."),
                     espSmallStyle);
             }
             y += 36f;
 
-            // Colour: seven swatches and the live theme accent.
+            // Colour: seven swatches and the live theme accent. Monster swatches
+            // come from the cold monster palette, not the warm player palette.
             y += gap;
             if (Event.current.type == EventType.Repaint)
             {
@@ -813,7 +795,7 @@ namespace RepoInsighware
 
                 if (current.type == EventType.Repaint)
                 {
-                    Color color = GetEspDesignPaletteColor(i);
+                    Color color = GetEspDesignPaletteColor(category, i);
                     bool selected = settings.ColorIndex == i;
                     GUI.color = EspTint(Color.white);
                     ESPStyle.DrawDesignMarker(
@@ -831,16 +813,11 @@ namespace RepoInsighware
             }
             y += EspRowHeight;
 
-            DrawEspDesignPointSelector(
-                inner, ref y, gap, "Name point", category, true);
-            DrawEspDesignPointSelector(
-                inner, ref y, gap, "Distance point", category, false);
-
             y += gap;
             DrawEspSwitch(
                 new Rect(inner.x, y, inner.width, EspMasterRowHeight),
-                "Drag in preview",
-                category == EspTargetPlayers ? "Player Design Drag" : "Monster Design Drag",
+                "Drag chips in preview",
+                prefix + " Design Drag",
                 ref settings.DragInPreview, false);
             y += EspMasterRowHeight;
 
@@ -877,70 +854,9 @@ namespace RepoInsighware
             y += EspRowHeight;
         }
 
-        private void DrawEspDesignPointSelector(
-            Rect inner,
-            ref float y,
-            float gap,
-            string label,
-            int category,
-            bool namePart)
-        {
-            EspLabelDesignSettings settings = GetEspDesignSettings(category);
-            y += gap;
-            if (Event.current.type == EventType.Repaint)
-            {
-                GUI.color = EspTint(UIThemeStyleRender.TextMuted);
-                GUI.Label(new Rect(inner.x, y, EspLabelColumn, EspRowHeight), Loc.T(label), espTextStyle);
-            }
-
-            float x = inner.x + EspLabelColumn;
-            Event current = Event.current;
-            for (int i = 0; i < 8; i++)
-            {
-                Rect hit = new Rect(x, y, 24f, EspRowHeight);
-                bool hover = hit.Contains(current.mousePosition);
-                if (current.type == EventType.MouseDown && current.button == 0 && hover)
-                {
-                    if (namePart)
-                    {
-                        if (settings.NamePoint != i)
-                        {
-                            settings.NamePoint = i;
-                            NotifyEspDesignChanged(category);
-                        }
-                    }
-                    else if (settings.DistancePoint != i)
-                    {
-                        settings.DistancePoint = i;
-                        NotifyEspDesignChanged(category);
-                    }
-                    espDesignActivePart = namePart ? EspDesignName : EspDesignDistance;
-                    current.Use();
-                }
-
-                if (current.type == EventType.Repaint)
-                {
-                    bool selected = namePart ? settings.NamePoint == i : settings.DistancePoint == i;
-                    DrawEspFill(hit, EspGlass((selected ? 0.24f : 0.06f) + (hover ? 0.06f : 0f)));
-                    if (selected)
-                    {
-                        GUI.color = EspTint(new Color(1f, 1f, 1f, 0.32f));
-                        DrawRoundedSurface(hit, surfaceRingControl);
-                    }
-                    GUI.color = EspTint(Color.Lerp(
-                        UIThemeStyleRender.TextMuted,
-                        selected ? GetEspDesignColor(category) : UIThemeStyleRender.TextHeader,
-                        selected || hover ? 1f : 0.35f));
-                    GUI.Label(hit, EspDesignPointGlyphs[i], espChipStyle);
-                }
-                x += 28f;
-            }
-            y += EspRowHeight;
-        }
-
         private void ResetEspDesign(int category)
         {
-            EspLabelDesignSettings replacement = new EspLabelDesignSettings(category == EspTargetPlayers);
+            EspLabelDesignSettings replacement = CreateEspDesignSettings(category);
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
             settings.ColorIndex = replacement.ColorIndex;
             settings.NamePoint = replacement.NamePoint;
@@ -953,26 +869,50 @@ namespace RepoInsighware
             settings.DotMarker = replacement.DotMarker;
             CancelEspDesignPreviewDrag();
             NotifyEspDesignChanged(category);
-            featureStatus = (category == EspTargetPlayers ? "Player" : "Monster") +
-                            " ESP design reset.";
+            featureStatus = GetEspDesignCategoryName(category) + " ESP design reset.";
         }
 
         private void CopyEspDesignToOther(int category)
         {
-            int other = category == EspTargetPlayers ? EspTargetMonsters : EspTargetPlayers;
-            GetEspDesignSettings(other).CopyViewFrom(GetEspDesignSettings(category));
+            EspLabelDesignSettings source = GetEspDesignSettings(category);
+            if (category == EspTargetItems)
+            {
+                // The new item card has two possible destinations. Preserve the
+                // original player/monster pairwise behaviour below.
+                for (int other = EspTargetMonsters; other <= EspTargetPlayers; other++)
+                {
+                    GetEspDesignSettings(other).CopyViewFrom(source);
+                    NotifyEspDesignChanged(other);
+                }
+                featureStatus = "ESP design copied to all categories; category colours preserved.";
+            }
+            else
+            {
+                int other = category == EspTargetPlayers ? EspTargetMonsters : EspTargetPlayers;
+                GetEspDesignSettings(other).CopyViewFrom(source);
+                NotifyEspDesignChanged(other);
+                featureStatus = "ESP design copied; category colours preserved.";
+            }
             CancelEspDesignPreviewDrag();
-            NotifyEspDesignChanged(other);
-            featureStatus = "ESP design copied; category colours preserved.";
         }
 
         // ------------------------------------------------------------
-        // Live preview input
+        // Live preview input: dragging chips is the only anchor editor
         // ------------------------------------------------------------
 
-        private Rect GetEspDesignPreviewObjectRect(int category, Rect stage)
+        private Rect GetEspDesignPreviewObjectRect(int category, Rect stage, int objectId = 0)
         {
             EspStageTransform map = new EspStageTransform(stage.width, stage.height);
+            if (category == EspTargetItems)
+            {
+                int kind = objectId == 1 ? EspPreviewArt.Item : EspPreviewArt.Valuable;
+                Rect figure = EspPreviewArt.FigureBounds(kind);
+                Rect rect = map.Area(figure.x, figure.y, figure.width, figure.height);
+                return new Rect(
+                    Mathf.Round(rect.x) - 3f, Mathf.Round(rect.y) - 3f,
+                    Mathf.Round(rect.width) + 6f, Mathf.Round(rect.height) + 6f);
+            }
+
             if (category == EspTargetMonsters)
             {
                 Rect figure = EspPreviewArt.FigureBounds(EspPreviewArt.Monster);
@@ -988,23 +928,7 @@ namespace RepoInsighware
                 Mathf.Round(player.width), Mathf.Round(player.height));
         }
 
-        private int FindEspDesignPreviewNode(Rect objectRect, Vector2 mouse)
-        {
-            int best = -1;
-            float bestDistance = EspDesignNodeRadius * EspDesignNodeRadius * 1.5f;
-            for (int i = 0; i < 8; i++)
-            {
-                float distance = (GetEspDesignNodePosition(objectRect, i) - mouse).sqrMagnitude;
-                if (distance <= bestDistance)
-                {
-                    bestDistance = distance;
-                    best = i;
-                }
-            }
-            return best;
-        }
-
-        private int FindNearestEspDesignPoint(Rect objectRect, Vector2 center)
+        private static int FindNearestEspDesignPoint(Rect objectRect, Vector2 center)
         {
             int best = 0;
             float bestDistance = float.MaxValue;
@@ -1024,13 +948,23 @@ namespace RepoInsighware
         {
             espDesignDrag.Active = false;
             espDesignDrag.Category = -1;
+            espDesignDrag.ObjectId = -1;
             espDesignDrag.Moved = false;
+        }
+
+        private void BeginEspDesignPreviewLayout(int category, Rect stage)
+        {
+            espDesignPreviewLayouts.Clear();
+            espDesignPreviewLayoutValid = false;
+            espDesignPreviewCategory = category;
+            espDesignPreviewStage = new Rect(0f, 0f, stage.width, stage.height);
         }
 
         private void HandleEspDesignPreviewInput(Rect stage)
         {
             Event e = Event.current;
-            if (e == null || (espTarget != EspTargetMonsters && espTarget != EspTargetPlayers))
+            if (e == null || (espTarget != EspTargetMonsters &&
+                              espTarget != EspTargetPlayers && espTarget != EspTargetItems))
                 return;
             if (e.type != EventType.MouseDown && e.type != EventType.MouseDrag &&
                 e.type != EventType.MouseUp)
@@ -1045,10 +979,8 @@ namespace RepoInsighware
             bool validLayout = espDesignPreviewLayoutValid &&
                                espDesignPreviewCategory == espTarget &&
                                Mathf.Abs(espDesignPreviewStage.width - stage.width) < 0.5f &&
-                               Mathf.Abs(espDesignPreviewStage.height - stage.height) < 0.5f;
-            Rect objectRect = validLayout
-                ? espDesignPreviewObject
-                : GetEspDesignPreviewObjectRect(espTarget, stage);
+                               Mathf.Abs(espDesignPreviewStage.height - stage.height) < 0.5f &&
+                               espDesignPreviewLayouts.Count > 0;
 
             if (e.type == EventType.MouseDrag && espDesignDrag.Active)
             {
@@ -1058,10 +990,18 @@ namespace RepoInsighware
                     return;
                 }
 
+                EspDesignPreviewLayoutState state;
+                long key = GetEspDesignPreviewLayoutKey(espTarget, espDesignDrag.ObjectId);
+                if (!validLayout || !espDesignPreviewLayouts.TryGetValue(key, out state))
+                {
+                    CancelEspDesignPreviewDrag();
+                    return;
+                }
+
                 Vector2 center = e.mousePosition - espDesignDrag.GrabOffset;
                 Vector2 size = espDesignDrag.Part == EspDesignName
-                    ? new Vector2(espDesignPreviewNameRect.width, espDesignPreviewNameRect.height)
-                    : new Vector2(espDesignPreviewDistanceRect.width, espDesignPreviewDistanceRect.height);
+                    ? new Vector2(state.NameRect.width, state.NameRect.height)
+                    : new Vector2(state.DistanceRect.width, state.DistanceRect.height);
                 center = ClampEspDesignCenter(center, size, stageLocal);
                 if ((center - espDesignDrag.StartCenter).sqrMagnitude > 4f)
                     espDesignDrag.Moved = true;
@@ -1074,6 +1014,11 @@ namespace RepoInsighware
             {
                 if (espDesignDrag.Category == espTarget && espDesignDrag.Moved)
                 {
+                    EspDesignPreviewLayoutState state;
+                    long key = GetEspDesignPreviewLayoutKey(espTarget, espDesignDrag.ObjectId);
+                    Rect objectRect = validLayout && espDesignPreviewLayouts.TryGetValue(key, out state)
+                        ? state.Object
+                        : GetEspDesignPreviewObjectRect(espTarget, stage, espDesignDrag.ObjectId);
                     int point = FindNearestEspDesignPoint(objectRect, espDesignDrag.CurrentCenter);
                     EspLabelDesignSettings settings = GetEspDesignSettings(espTarget);
                     if (espDesignDrag.Part == EspDesignName)
@@ -1087,77 +1032,77 @@ namespace RepoInsighware
                 return;
             }
 
-            if (e.type != EventType.MouseDown || e.button != 0)
+            if (e.type != EventType.MouseDown || e.button != 0 || !validLayout)
                 return;
 
-            if (espDesignDrag.Active)
-                CancelEspDesignPreviewDrag();
-
-            Vector2 mouse = e.mousePosition;
+            int objectId = -1;
             int part = -1;
-            if (validLayout)
+            foreach (KeyValuePair<long, EspDesignPreviewLayoutState> pair in espDesignPreviewLayouts)
             {
-                if (espDesignPreviewNameRect.Contains(mouse))
+                if ((int)(pair.Key >> 32) != espTarget)
+                    continue;
+                EspDesignPreviewLayoutState state = pair.Value;
+                if (state.NameRect.Contains(e.mousePosition))
+                {
+                    objectId = (int)(pair.Key & 0xffffffffL);
                     part = EspDesignName;
-                else if (espDesignPreviewDistanceRect.Contains(mouse))
+                    break;
+                }
+                if (state.DistanceRect.Contains(e.mousePosition))
+                {
+                    objectId = (int)(pair.Key & 0xffffffffL);
                     part = EspDesignDistance;
-            }
-
-            if (part >= 0)
-            {
-                espDesignActivePart = part;
-                EspLabelDesignSettings settings = GetEspDesignSettings(espTarget);
-                if (settings.DragInPreview)
-                {
-                    espDesignDrag.Active = true;
-                    espDesignDrag.Category = espTarget;
-                    espDesignDrag.Part = part;
-                    espDesignDrag.CurrentCenter = part == EspDesignName
-                        ? espDesignPreviewNameCenter : espDesignPreviewDistanceCenter;
-                    espDesignDrag.StartCenter = espDesignDrag.CurrentCenter;
-                    espDesignDrag.Moved = false;
-                    espDesignDrag.GrabOffset = mouse - espDesignDrag.CurrentCenter;
-                    long key = GetEspDesignMotionKey(
-                        espTarget, 0, part, true);
-                    SetEspDesignMotionCurrent(key, espDesignDrag.CurrentCenter);
+                    break;
                 }
-                e.Use();
-                return;
             }
 
-            int node = FindEspDesignPreviewNode(objectRect, mouse);
-            if (node < 0)
-                return;
+            if (objectId < 0)
+                return; // No node-click fallback: dragging chips is the only editor.
 
+            espDesignActivePart = part;
             EspLabelDesignSettings design = GetEspDesignSettings(espTarget);
-            if (espDesignActivePart == EspDesignName)
+            if (design.DragInPreview)
             {
-                if (design.NamePoint != node)
-                {
-                    design.NamePoint = node;
-                    NotifyEspDesignChanged(espTarget);
-                }
-            }
-            else if (design.DistancePoint != node)
-            {
-                design.DistancePoint = node;
-                NotifyEspDesignChanged(espTarget);
+                EspDesignPreviewLayoutState state = espDesignPreviewLayouts[
+                    GetEspDesignPreviewLayoutKey(espTarget, objectId)];
+                espDesignDrag.Active = true;
+                espDesignDrag.Category = espTarget;
+                espDesignDrag.ObjectId = objectId;
+                espDesignDrag.Part = part;
+                espDesignDrag.CurrentCenter = part == EspDesignName
+                    ? state.NameCenter : state.DistanceCenter;
+                espDesignDrag.StartCenter = espDesignDrag.CurrentCenter;
+                espDesignDrag.Moved = false;
+                espDesignDrag.GrabOffset = e.mousePosition - espDesignDrag.CurrentCenter;
+                long motionKey = GetEspDesignMotionKey(espTarget, objectId, part, true);
+                SetEspDesignMotionCurrent(motionKey, espDesignDrag.CurrentCenter);
             }
             e.Use();
         }
 
         private void StoreEspDesignPreviewLayout(
             int category, Rect stage, Rect objectRect, EspDesignLabelLayout layout,
-            Vector2 nameCenter, Vector2 distanceCenter)
+            Vector2 nameCenter, Vector2 distanceCenter, int objectId = 0)
         {
+            if (!espDesignPreviewLayoutValid || espDesignPreviewCategory != category ||
+                Mathf.Abs(espDesignPreviewStage.width - stage.width) >= 0.5f ||
+                Mathf.Abs(espDesignPreviewStage.height - stage.height) >= 0.5f)
+            {
+                BeginEspDesignPreviewLayout(category, stage);
+            }
+
             espDesignPreviewLayoutValid = true;
             espDesignPreviewCategory = category;
             espDesignPreviewStage = new Rect(0f, 0f, stage.width, stage.height);
-            espDesignPreviewObject = objectRect;
-            espDesignPreviewNameRect = layout.NameRect;
-            espDesignPreviewDistanceRect = layout.DistanceRect;
-            espDesignPreviewNameCenter = nameCenter;
-            espDesignPreviewDistanceCenter = distanceCenter;
+            espDesignPreviewLayouts[GetEspDesignPreviewLayoutKey(category, objectId)] =
+                new EspDesignPreviewLayoutState
+                {
+                    Object = objectRect,
+                    NameRect = layout.NameRect,
+                    DistanceRect = layout.DistanceRect,
+                    NameCenter = nameCenter,
+                    DistanceCenter = distanceCenter
+                };
         }
     }
 }

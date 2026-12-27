@@ -83,7 +83,7 @@ namespace RepoInsighware
         private const float EspPreviewItemDistance = 11f;
 
         // Same colours as the in-game label overlays.
-        private static readonly Color espPreviewMonsterText = new Color(0.82f, 0.65f, 0.62f, 0.92f);
+        private static readonly Color espPreviewMonsterText = new Color(0.42f, 0.76f, 0.98f, 0.92f);
         private static readonly Color espPreviewPlayerText = new Color(0.72f, 0.84f, 0.90f, 0.94f);
         private static readonly Color espPreviewItemText = new Color(0.82f, 0.76f, 0.60f, 0.93f);
         private static readonly Color espPreviewBody = new Color(0.50f, 0.50f, 0.55f, 1f);
@@ -306,7 +306,8 @@ namespace RepoInsighware
                                   chamsHeight + GetEspDesignBlockHeight();
             float playerHeight = EspMasterRowHeight + gap + EspRowHeight +
                                  chamsHeight + GetEspDesignBlockHeight();
-            float itemHeight = EspMasterRowHeight + (gap + EspRowHeight) * 5f + chamsHeight;
+            float itemHeight = EspMasterRowHeight + (gap + EspRowHeight) * 5f + chamsHeight +
+                               GetEspDesignBlockHeight();
 
             float required;
             switch (target)
@@ -408,9 +409,10 @@ namespace RepoInsighware
 
             // Valuable chams are restricted to ValuableDirector's valuableList, rather
             // than every physics-tagged prop.
-            DrawEspChamsSettings(
+            float afterChams = DrawEspChamsSettings(
                 inner, y, gap, "Valuable chams", "Valuable Chams", ref itemChams,
                 ref itemChamsShowVisible, ref itemChamsOpacity, ref itemChamsMaxDistance);
+            DrawEspDesignSettings(inner, afterChams, gap, EspTargetItems);
         }
 
         private float DrawEspChamsSettings(
@@ -854,7 +856,8 @@ namespace RepoInsighware
             // its own stage group so dragging does not depend on a repaint event.
             if (Event.current.type != EventType.Repaint)
             {
-                if (espTarget == EspTargetMonsters || espTarget == EspTargetPlayers)
+                if (espTarget == EspTargetMonsters || espTarget == EspTargetPlayers ||
+                    espTarget == EspTargetItems)
                 {
                     GUI.BeginGroup(stage);
                     try { HandleEspDesignPreviewInput(stage); }
@@ -877,6 +880,7 @@ namespace RepoInsighware
 
                 espUiAlpha = baseAlpha * transition;
                 EspStageTransform map = new EspStageTransform(stage.width, stage.height);
+                BeginEspDesignPreviewLayout(espTarget, stage);
 
                 switch (espTarget)
                 {
@@ -932,7 +936,7 @@ namespace RepoInsighware
                 Mathf.Round(figureRect.width) + 6f, Mathf.Round(figureRect.height) + 6f);
 
             Color previewBoxColor = ApplyEspDistanceFade(
-                new Color(0.72f, 0.80f, 0.75f, 0.85f), EspPreviewFarDistance);
+                new Color(0.62f, 0.80f, 0.94f, 0.85f), EspPreviewFarDistance);
 
             // Box, ring and health are parts of the monster overlay in game, so
             // they follow the "Labels" master here as well: flipping the chip
@@ -988,6 +992,7 @@ namespace RepoInsighware
             Color labelColor = ApplyEspDistanceFade(
                 espPreviewMonsterText, EspPreviewFarDistance);
             labelColor.a *= labelFade;
+            SyncEspFontSize(EspLabelFontSize);
             Rect designBounds = GetEspDesignPreviewObjectRect(EspTargetMonsters, stage);
             EspDesignLabelLayout designLayout = DrawEspDesignLabels(
                 EspTargetMonsters, 0, designBounds, map.Point(161f, 101f),
@@ -1065,6 +1070,7 @@ namespace RepoInsighware
             Color labelColor = ApplyEspDistanceFade(
                 espPreviewPlayerText, EspPreviewFarDistance);
             labelColor.a *= labelFade;
+            SyncEspFontSize(EspLabelFontSize);
             Rect designBounds = GetEspDesignPreviewObjectRect(EspTargetPlayers, stage);
             EspDesignLabelLayout designLayout = DrawEspDesignLabels(
                 EspTargetPlayers, 0, designBounds, map.Point(160f, 139f),
@@ -1082,11 +1088,12 @@ namespace RepoInsighware
             float itemLineFade = EspPreviewFade("item.lines", espItems && espItemSnaplines);
             if (itemLineFade > 0.002f)
             {
+                Color snapColor = GetEspDesignColor(EspTargetItems);
+                snapColor.a = itemLineFade;
                 DrawEspSnapline(
                     new Vector2(stage.width * 0.5f, stage.height + 2f),
                     map.Point(254f, 273f),
-                    ApplyEspDistanceFade(
-                        new Color(0.82f, 0.76f, 0.60f, itemLineFade), EspPreviewItemDistance));
+                    ApplyEspDistanceFade(snapColor, EspPreviewItemDistance));
             }
 
             // Regular item: labels only, chams never apply to it.
@@ -1135,29 +1142,54 @@ namespace RepoInsighware
                     ApplyEspDistanceFade(ringColor, EspPreviewNearDistance));
             }
 
+            Rect clip = new Rect(0f, 0f, stage.width, stage.height);
+
+            // Valuable sample: name and value share the primary chip, while the
+            // distance uses the same independent design chip as other targets.
             string primary = espItemShowName ? "Vase" : null;
             if (espItemShowValue)
                 primary = primary == null ? "$4200" : primary + "  $4200";
-            float valuable = EspPreviewFade(
-                "item.valuable",
-                espItems && espItemShowValuables && (primary != null || espItemShowDistance));
-            DrawEspPreviewLabel(
-                map.Point(160f, 191f),
-                BuildEspItemLabelText(primary, Mathf.RoundToInt(EspPreviewNearDistance), espItemShowDistance),
-                espPreviewItemText, EspPreviewNearDistance, espItemFontSize, valuable);
+            bool valuableVisible = espItems && espItemShowValuables &&
+                                   (primary != null || espItemShowDistance);
+            float valuable = EspPreviewFade("item.valuable", valuableVisible);
+            Color valuableColor = ApplyEspDistanceFade(
+                espPreviewItemText, EspPreviewNearDistance);
+            valuableColor.a *= valuable;
+            SyncEspFontSize(espItemFontSize);
+            Rect valuableDesignBounds = GetEspDesignPreviewObjectRect(
+                EspTargetItems, stage, 0);
+            EspDesignLabelLayout valuableLayout = DrawEspDesignLabels(
+                EspTargetItems, 0, valuableDesignBounds, map.Point(160f, 191f),
+                primary, Mathf.RoundToInt(EspPreviewNearDistance),
+                valuableVisible && primary != null,
+                valuableVisible && espItemShowDistance,
+                valuableColor, EspPreviewNearDistance, clip, true);
+            StoreEspDesignPreviewLayout(
+                EspTargetItems, stage, valuableDesignBounds, valuableLayout,
+                valuableLayout.NameRect.center, valuableLayout.DistanceRect.center, 0);
 
-            float regular = EspPreviewFade(
-                "item.regular",
-                espItems && espItemShowRegular && (espItemShowName || espItemShowDistance) &&
-                EspPreviewItemDistance <= espItemMaxDistance);
-            Vector2 anchor = map.Point(254f, 273f);
-            anchor.x = Mathf.Min(anchor.x, stage.width - 32f);
-            DrawEspPreviewLabel(
-                anchor,
-                BuildEspItemLabelText(
-                    espItemShowName ? "Medkit" : null,
-                    Mathf.RoundToInt(EspPreviewItemDistance), espItemShowDistance),
-                espPreviewItemText, EspPreviewItemDistance, espItemFontSize, regular);
+            // Regular item sample is a separate draggable preview object. It no
+            // longer uses DrawEspPreviewLabel or the old combined item plate.
+            bool regularVisible = espItems && espItemShowRegular &&
+                                  (espItemShowName || espItemShowDistance) &&
+                                  EspPreviewItemDistance <= espItemMaxDistance;
+            float regular = EspPreviewFade("item.regular", regularVisible);
+            Color regularColor = ApplyEspDistanceFade(
+                espPreviewItemText, EspPreviewItemDistance);
+            regularColor.a *= regular;
+            SyncEspFontSize(espItemFontSize);
+            Rect regularDesignBounds = GetEspDesignPreviewObjectRect(
+                EspTargetItems, stage, 1);
+            EspDesignLabelLayout regularLayout = DrawEspDesignLabels(
+                EspTargetItems, 1, regularDesignBounds, map.Point(254f, 273f),
+                espItemShowName ? "Medkit" : null,
+                Mathf.RoundToInt(EspPreviewItemDistance),
+                regularVisible && espItemShowName,
+                regularVisible && espItemShowDistance,
+                regularColor, EspPreviewItemDistance, clip, true);
+            StoreEspDesignPreviewLayout(
+                EspTargetItems, stage, regularDesignBounds, regularLayout,
+                regularLayout.NameRect.center, regularLayout.DistanceRect.center, 1);
         }
 
         private void DrawEspWorldPreview(EspStageTransform map, Rect stage)

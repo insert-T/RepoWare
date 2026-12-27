@@ -153,7 +153,7 @@ namespace RepoInsighware
             ConfigBool(esp, "PlayerRing", () => ref espPlayerRing);
             ConfigBool(esp, "DistanceFade", () => ref espDistanceFadeEnabled);
 
-            // Independent player/monster label design. Item and world labels
+            // Independent monster/player/item label design. World labels
             // deliberately have no design settings in this section.
             ConfigInt(esp, "MonsterDesignColor", () => ref espMonsterDesign.ColorIndex, 0, 7);
             ConfigInt(esp, "MonsterDesignNamePoint", () => ref espMonsterDesign.NamePoint, 0, 7);
@@ -174,6 +174,16 @@ namespace RepoInsighware
             ConfigBool(esp, "PlayerDesignShadow", () => ref espPlayerDesign.Shadow);
             ConfigBool(esp, "PlayerDesignOutline", () => ref espPlayerDesign.Outline);
             ConfigBool(esp, "PlayerDesignDot", () => ref espPlayerDesign.DotMarker);
+
+            ConfigInt(esp, "ItemDesignColor", () => ref espItemDesign.ColorIndex, 0, 7);
+            ConfigInt(esp, "ItemDesignNamePoint", () => ref espItemDesign.NamePoint, 0, 7);
+            ConfigInt(esp, "ItemDesignDistancePoint", () => ref espItemDesign.DistancePoint, 0, 7);
+            ConfigBool(esp, "ItemDesignDrag", () => ref espItemDesign.DragInPreview);
+            ConfigFloat(esp, "ItemDesignOffset", () => ref espItemDesign.Offset, 0f, 24f);
+            ConfigFloat(esp, "ItemDesignOpacity", () => ref espItemDesign.Opacity, 0.30f, 1f);
+            ConfigBool(esp, "ItemDesignShadow", () => ref espItemDesign.Shadow);
+            ConfigBool(esp, "ItemDesignOutline", () => ref espItemDesign.Outline);
+            ConfigBool(esp, "ItemDesignDot", () => ref espItemDesign.DotMarker);
 
             // Shop keycard (ESP row never persisted before this line).
             ConfigBool(esp, "ShopKeycard", () => ref espShopKeycard);

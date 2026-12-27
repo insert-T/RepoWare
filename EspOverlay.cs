@@ -3,12 +3,11 @@
 // Everything that keeps the overlay steady on screen, plus the mask that keeps it out of the
 // menu.
 //
-//   * SnapEsp      one whole-pixel anchor per label. The dot, line, plate and text of a label
-//                  move as one block; the anchor ignores sub-pixel camera noise, and the shown
-//                  distance does not flip between two values at a rounding boundary.
-//   * FollowEsp    follows a point that physics moves in steps. It evens the steps out but,
-//                  unlike plain smoothing, does not trail behind a target that moves at a
-//                  steady speed.
+//   * SnapEsp      stateful whole-pixel anchor for world icons and other overlays that
+//                  intentionally want held pixel/distance values. Gameplay ESP labels use
+//                  EspGameplayLabelScreen instead, so they do not inherit this lag.
+//   * FollowEsp    follows a point that physics moves in steps for world overlays that
+//                  intentionally need smoothing. Player, monster and item labels do not use it.
 //   * EspMask      the area covered by the menu windows. Labels, boxes, icons and the GL lines
 //                  are cut at its edge.
 
@@ -91,6 +90,24 @@ namespace RepoInsighware
                 Screen.height - (display.y + viewport.y * display.height));
         }
 
+        // Gameplay labels use this stateless projection. In particular, do not
+        // use SnapEsp here: its held pixel/distance state is intentional for
+        // boxes and icons, but a label must follow its object without lingering.
+        private static Vector2 EspGameplayLabelScreen(
+            Vector3 viewport, float distance, out int meters)
+        {
+            Vector2 screen = EspViewportToScreen(viewport);
+            meters = Mathf.RoundToInt(distance);
+            return new Vector2(Mathf.Round(screen.x), Mathf.Round(screen.y));
+        }
+
+        private static bool EspIsViewportVisible(Vector3 viewport, float margin = 0.01f)
+        {
+            return viewport.z > 0f &&
+                   viewport.x >= margin && viewport.x <= 1f - margin &&
+                   viewport.y >= margin && viewport.y <= 1f - margin;
+        }
+
         // Frame-rate independent approach of a value to its target; rate is in 1/s.
         private static float EspEase(float value, float target, float rate)
         {
@@ -164,6 +181,7 @@ namespace RepoInsighware
             espDesignMotionPrune.Clear();
             espDesignMotionPruneFrame = -1;
             espDesignDistanceTextCache.Clear();
+            espDesignPreviewLayouts.Clear();
             espDesignPreviewLayoutValid = false;
             CancelEspDesignPreviewDrag();
         }

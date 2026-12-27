@@ -260,8 +260,8 @@ namespace RepoInsighware
         private bool monsterChamsShowVisible;
         private float monsterChamsOpacity = 0.72f;
         private float monsterChamsMaxDistance = 1500f;
-        private Color monsterChamsHiddenColor = new Color(1f, 0.20f, 0.10f, 1f);
-        private Color monsterChamsVisibleColor = new Color(1f, 0.68f, 0.16f, 1f);
+        private Color monsterChamsHiddenColor = new Color(0.20f, 0.48f, 0.98f, 1f);
+        private Color monsterChamsVisibleColor = new Color(0.42f, 0.82f, 1f, 1f);
 
         private bool itemChams;
         private bool itemChamsShowVisible;
