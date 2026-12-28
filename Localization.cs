@@ -802,6 +802,8 @@ namespace RepoInsighware
             { "Copy HWID", "Копировать HWID" },
             { "Checking...", "Проверка..." },
             { "Enter your license key (lifetime or timed).", "Введите лицензионный ключ (бессрочный или временный)." },
+            { "Launch via Insightware Loader and enter your nickname and license key.", "Запустите игру через Insightware Loader и введите никнейм с лицензионным ключом." },
+            { "Nickname not detected from loader. Open Insightware Loader, enter your nickname and license key, then restart the game.", "Никнейм из лоадера не найден. Откройте Insightware Loader, введите никнейм и ключ, затем перезапустите игру." },
             { "Checking saved license...", "Проверка сохранённой лицензии..." },
             { "Could not verify the license online. ", "Не удалось проверить лицензию онлайн. " },
             { "License could not be re-verified for a long time. Connect to the internet.", "Лицензия давно не проходила повторную проверку. Подключитесь к интернету." },

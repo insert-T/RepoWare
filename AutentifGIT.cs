@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Cache;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -109,18 +110,34 @@ namespace Insightware
         // ------------------------------------------------------------
         // PUBLIC STATE
         // ------------------------------------------------------------
+        public const int MAX_NICKNAME_LENGTH = 24;
+        public const int UID_LENGTH = 10;
+
         private bool _authorized;
+        private bool _nicknameValid;
+        private bool nicknameBlockActive;
+        private bool nicknameBlockLogged;
+        private bool bootCompleted;
 
         // A license verdict alone is not enough: SCC must also have latched a grant
-        // (CP07 with the full CP03-CP06 chain, or CP08 offline grace) and no signed
-        // admin ban may deny the Core group. The host re-checks SCC per feature group
-        // at its logic tick, UI switch and patch helpers, so patching this getter
-        // alone no longer unlocks the menu features.
+        // (CP07 with the full CP03-CP06 chain, or CP08 offline grace), no signed
+        // admin ban may deny the Core group, and the mandatory loader nickname must
+        // be present. The host re-checks SCC per feature group at its logic tick,
+        // UI switch and patch helpers, so patching this getter alone no longer
+        // unlocks the menu features.
         public bool IsAuthorized
         {
-            get { return _authorized && S.GroupAllowed(G.Core); }
+            get { return _authorized && HasValidNickname && S.GroupAllowed(G.Core); }
             private set { _authorized = value; }
         }
+        public string UserNickname { get; private set; } = "";
+        public string UserUid { get; private set; } = "";
+        public bool HasValidUid { get { return IsValidUid(UserUid); } }
+        public bool HasValidNickname
+        {
+            get { return !nicknameBlockActive && _nicknameValid && !string.IsNullOrEmpty(UserNickname); }
+        }
+        public bool IsNicknameBlocked { get { return nicknameBlockActive; } }
         public string LicenseKey { get; private set; } = "";
         /// <summary>Unix seconds (UTC). 0 = lifetime.</summary>
         public long LicenseExpiresAtUtc { get; private set; }
@@ -139,6 +156,7 @@ namespace Insightware
         private bool initialized, checking, showWindow;
         private bool sccScheduleStarted;
         private bool _banFreshPass;
+        private bool expiryRecheckDone;
         private volatile bool cryptoReady;
         private string licenseInput = "", statusMessage = "";
         private bool statusError;
@@ -152,6 +170,8 @@ namespace Insightware
         // persisted snapshot
         private long pLastVerified, pLastSeen, pSeq, pExpiry = -1L;
         private string pKey = "";
+        private string pNick = "";
+        private string pUid = "";
 
         private string cachedLabel = "";
         private float labelRefreshAt;
@@ -255,11 +275,47 @@ namespace Insightware
             PlayerPrefs.DeleteKey(OLD_PREFS_V2);
 
             string saved = LoadStored();
-            if (string.IsNullOrEmpty(saved))
-                saved = ReadHandoffKey();
+            string handoffKey, handoffNick, handoffUid;
+            ReadHandoff(out handoffKey, out handoffNick, out handoffUid);
+
+            string activeNick = pNick;
+            string activeUid = pUid;
+            if (!string.IsNullOrEmpty(handoffKey))
+            {
+                if (string.Equals(handoffKey, saved, StringComparison.Ordinal))
+                {
+                    if (IsValidNickname(handoffNick))
+                        activeNick = handoffNick;
+                    if (IsValidUid(handoffUid))
+                        activeUid = handoffUid;
+                }
+                else
+                {
+                    saved = handoffKey;
+                    activeNick = handoffNick;
+                    activeUid = handoffUid;
+                    pKey = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L; pNick = ""; pUid = "";
+                }
+            }
+
             if (string.IsNullOrEmpty(saved))
             {
-                ShowWindow("Enter your license key (lifetime or timed).", false);
+                bootCompleted = true;
+                EngageCicadaNicknameBlock("boot_no_license", false);
+                ShowWindow("Launch via Insightware Loader and enter your nickname and license key.", false);
+                StartCoroutine(RecheckLoop());
+                StartCoroutine(BanPollLoop());
+                StartSccSchedule();
+                yield break;
+            }
+
+            // Mandatory loader nickname check: if no valid nickname was passed from
+            // the loader (or persisted in encrypted storage), activate Cicada
+            // block-only protection without issuing a ban.
+            if (!IsValidNickname(activeNick))
+            {
+                bootCompleted = true;
+                EngageCicadaNicknameBlock("boot_missing_nickname", true);
                 StartCoroutine(RecheckLoop());
                 StartCoroutine(BanPollLoop());
                 StartSccSchedule();
@@ -270,19 +326,19 @@ namespace Insightware
             SetStatus("Checking saved license...", false);
             // Fast path: a recently verified local license opens now (provisional CP08);
             // the online verdict below still runs and revokes the session if it fails.
-            bool provisional = TryProvisionalGrant(saved);
+            bool provisional = TryProvisionalGrant(saved, activeNick, activeUid);
             Outcome o = null;
-            yield return StartCoroutine(RunVerify(saved, delegate (Outcome r) { o = r; }));
+            yield return StartCoroutine(RunVerify(saved, activeNick, activeUid, delegate (Outcome r) { o = r; }));
             checking = false;
 
-            if (o.Verdict == Verdict.Valid) Accept(saved, o);
+            if (o.Verdict == Verdict.Valid) Accept(saved, activeNick, activeUid, o);
             else if (o.Verdict == Verdict.Invalid)
             {
                 try { S.NoteInvalidAttempt(); } catch { }
                 ClearStored();
                 ShowWindow(o.Message, true);
             }
-            else if (!provisional && !TryOfflineGrace(saved, o.Message))
+            else if (!provisional && !TryOfflineGrace(saved, activeNick, activeUid, o.Message))
             {
                 ShowWindow("Could not verify the license online. " + Short(o.Message), true);
             }
@@ -291,6 +347,7 @@ namespace Insightware
                 ShowWindow("Could not verify the license online. " + Short(o.Message), true);
             }
 
+            bootCompleted = true;
             StartCoroutine(RecheckLoop());
             StartCoroutine(BanPollLoop());
             StartSccSchedule();
@@ -338,13 +395,21 @@ namespace Insightware
                 yield return new WaitForSecondsRealtime(RECHECK_SECONDS * (0.8f + UnityEngine.Random.value * 0.5f));
                 if (!IsAuthorized || checking || string.IsNullOrEmpty(LicenseKey)) continue;
 
+                if (!HasValidNickname)
+                {
+                    EngageCicadaNicknameBlock("recheck_missing_nickname", true);
+                    continue;
+                }
+
                 checking = true;
                 string key = LicenseKey;
+                string nick = UserNickname;
+                string uid = UserUid;
                 Outcome o = null;
-                yield return StartCoroutine(RunVerify(key, delegate (Outcome r) { o = r; }));
+                yield return StartCoroutine(RunVerify(key, nick, uid, delegate (Outcome r) { o = r; }));
                 checking = false;
 
-                if (o.Verdict == Verdict.Valid) { Accept(key, o); continue; }
+                if (o.Verdict == Verdict.Valid) { Accept(key, nick, uid, o); continue; }
 
                 if (o.Verdict == Verdict.Invalid)
                 {
@@ -363,6 +428,14 @@ namespace Insightware
 
         private void Update()
         {
+            // Anti-bypass guard: if authorization is claimed or SCC holds a grant
+            // while the mandatory loader nickname is missing, activate Cicada
+            // block-only mode (revoke all groups, do NOT ban).
+            if ((_authorized || S.GroupAllowed(G.Core)) && !HasValidNickname)
+            {
+                EngageCicadaNicknameBlock("runtime_missing_nickname", bootCompleted);
+            }
+
             // SCC Para 1/2 signal: this client currently claims to be authorized.
             try { S.Heartbeat(IsAuthorized); } catch { }
 
@@ -376,13 +449,49 @@ namespace Insightware
             }
 
             // Expiry is enforced every frame against the trusted clock.
+            // If the key just reached expiry, run one immediate online re-check first
+            // so a live admin extension applies seamlessly without kicking the player out.
             if (IsAuthorized && LicenseExpiresAtUtc > 0L && LicenseExpiresAtUtc <= TrustedNow())
             {
-                ClearStored();
-                ShowWindow("This license has expired.", true);
+                if (!checking)
+                {
+                    if (!expiryRecheckDone)
+                    {
+                        expiryRecheckDone = true;
+                        StartCoroutine(ExpiryRecheckRoutine());
+                    }
+                    else
+                    {
+                        ClearStored();
+                        ShowWindow("This license has expired.", true);
+                    }
+                }
             }
 
             UpdateAuthWindowVisuals();
+        }
+
+        private IEnumerator ExpiryRecheckRoutine()
+        {
+            if (checking || string.IsNullOrEmpty(LicenseKey))
+                yield break;
+
+            checking = true;
+            string key = LicenseKey;
+            string nick = UserNickname;
+            string uid = UserUid;
+            Outcome o = null;
+            yield return StartCoroutine(RunVerify(key, nick, uid, delegate (Outcome r) { o = r; }));
+            checking = false;
+
+            if (o != null && o.Verdict == Verdict.Valid)
+            {
+                Accept(key, nick, uid, o);
+                yield break;
+            }
+
+            ClearStored();
+            ShowWindow(o != null && !string.IsNullOrEmpty(o.Message) ? o.Message : "This license has expired.", true);
         }
 
         // ============================================================
@@ -408,30 +517,184 @@ namespace Insightware
         }
 
         // ============================================================
+        // NICKNAME VALIDATION & CICADA BLOCK-ONLY PROTECTION (NO BAN)
+        // ============================================================
+        public static string NormalizeNickname(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+
+            string trimmed = raw.Trim();
+            StringBuilder sb = new StringBuilder(trimmed.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                if (char.IsControl(c) || c == '|')
+                    continue;
+                if (char.IsWhiteSpace(c))
+                {
+                    if (!prevSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                    continue;
+                }
+                sb.Append(c);
+                prevSpace = false;
+                if (sb.Length >= MAX_NICKNAME_LENGTH)
+                    break;
+            }
+            return sb.ToString().Trim();
+        }
+
+        public static bool IsValidNickname(string raw)
+        {
+            string nick = NormalizeNickname(raw);
+            return nick.Length >= 1 && nick.Length <= MAX_NICKNAME_LENGTH;
+        }
+
+        public static string NormalizeUid(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+
+            string upper = raw.Trim().ToUpperInvariant();
+            StringBuilder sb = new StringBuilder(UID_LENGTH);
+            for (int i = 0; i < upper.Length; i++)
+            {
+                char ch = upper[i];
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+                {
+                    sb.Append(ch);
+                    if (sb.Length >= UID_LENGTH)
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        public static bool IsValidUid(string raw)
+        {
+            return NormalizeUid(raw).Length == UID_LENGTH;
+        }
+
+        /// <summary>
+        /// Called by MainController / feature gates when a missing nickname is detected.
+        /// Activates Cicada feature blocking via SCC.Revoke() WITHOUT issuing any ban
+        /// or invalid-attempt storm (safe if caused by an error or outdated handoff).
+        /// </summary>
+        public void EnforceNicknameBlock(string reason)
+        {
+            if (HasValidNickname)
+                return;
+
+            bool bypassClaimed = _authorized || S.GroupAllowed(G.Core);
+            if (!bootCompleted && !bypassClaimed)
+            {
+                // Still finishing Boot(): silently keep SCC revoked without flashing
+                // the auth error window prematurely.
+                try { S.Revoke(); } catch { }
+                _authorized = false;
+                return;
+            }
+
+            // Already blocked, window visible (or not needed), and no bypass grant active:
+            // avoid repeating SCC dictionary writes every frame.
+            if (nicknameBlockActive && !bypassClaimed && showWindow)
+                return;
+
+            EngageCicadaNicknameBlock(reason, showAuthWindow: !showWindow);
+        }
+
+        private void EngageCicadaNicknameBlock(string reason, bool showAuthWindow)
+        {
+            // Block EVERY feature group through Sentinel Cicada Cerbe by clearing
+            // the grant. Deliberately do NOT call NoteInvalidAttempt() or apply any
+            // ban so a legitimate error only blocks features and never bans the user.
+            try { S.Revoke(); } catch { }
+            try
+            {
+                S.Info("user", "missing");
+                S.Info("nick_block", string.IsNullOrEmpty(reason) ? "missing" : reason);
+            }
+            catch { }
+
+            _authorized = false;
+            nicknameBlockActive = true;
+            _nicknameValid = false;
+            UserNickname = "";
+            UserUid = "";
+            LicenseKey = "";
+            LicenseExpiresAtUtc = 0L;
+            IsOfflineSession = false;
+            cachedLabel = "";
+
+            if (!nicknameBlockLogged)
+            {
+                nicknameBlockLogged = true;
+                Debug.LogWarning("[Insightware/Auth] Nickname not detected (" + (reason ?? "missing") +
+                                 ") — Cicada block active (all features blocked, no ban). Launch via Insightware Loader and enter your nickname.");
+            }
+
+            if (showAuthWindow)
+            {
+                showWindow = true;
+                SetStatus("Nickname not detected from loader. Open Insightware Loader, enter your nickname and license key, then restart the game.", true);
+                CenterWindow();
+            }
+        }
+
+        // ============================================================
         // AUTHORIZATION STATE
         // ============================================================
-        private void Accept(string key, Outcome o)
+        private void Accept(string key, string nickname, string uid, Outcome o)
         {
+            string cleanNick = NormalizeNickname(nickname);
+            if (!IsValidNickname(cleanNick))
+            {
+                EngageCicadaNicknameBlock("accept_missing_nickname", true);
+                return;
+            }
+            string cleanUid = NormalizeUid(uid);
+
             SetAnchor(o.ServerNow);
             IsOfflineSession = false;
+            UserNickname = cleanNick;
+            UserUid = cleanUid;
+            _nicknameValid = true;
+            nicknameBlockActive = false;
+            nicknameBlockLogged = false;
+            try
+            {
+                S.Info("user", cleanNick);
+                if (!string.IsNullOrEmpty(cleanUid))
+                    S.Info("uid", cleanUid);
+            }
+            catch { }
+
             S.P("CP07", C.Passed); // latch the SCC grant before the flag goes live
             IsAuthorized = true;
             LicenseKey = key;
             LicenseExpiresAtUtc = Math.Max(0L, o.ExpiresAt);
+            expiryRecheckDone = false;
             showWindow = false;
             statusMessage = "";
             statusError = false;
             cachedLabel = "";
+            labelRefreshAt = 0f;
 
-            bool changed = pKey != key || pExpiry != LicenseExpiresAtUtc || pSeq != o.Seq ||
+            bool changed = pKey != key || pNick != cleanNick || pUid != cleanUid ||
+                           pExpiry != LicenseExpiresAtUtc || pSeq != o.Seq ||
                            o.ServerNow - pLastVerified >= PERSIST_INTERVAL_SECONDS;
-            if (changed && SaveStored(key, LicenseExpiresAtUtc, o.ServerNow, o.ServerNow, o.Seq))
+            if (changed && SaveStored(key, LicenseExpiresAtUtc, o.ServerNow, o.ServerNow, o.Seq, cleanNick, cleanUid))
             {
-                pKey = key; pExpiry = LicenseExpiresAtUtc;
+                pKey = key; pNick = cleanNick; pUid = cleanUid; pExpiry = LicenseExpiresAtUtc;
                 pLastVerified = o.ServerNow; pLastSeen = o.ServerNow; pSeq = o.Seq;
             }
 
-            // The loader handoff did its job: the license is now local.
+            // The loader handoff did its job: the license, nickname, and UID are now local.
             DeleteHandoff();
 
             // If Boot has already completed, report a changed session state immediately.
@@ -451,6 +714,7 @@ namespace Insightware
 
         private bool InsideGrace()
         {
+            if (!HasValidNickname) return false;
             if (LocalUnix() + CLOCK_TOLERANCE_SECONDS < pLastSeen) return false; // clock rolled back
             long now = TrustedNow();
             if (LicenseExpiresAtUtc > 0L && LicenseExpiresAtUtc <= now) return false;
@@ -460,8 +724,16 @@ namespace Insightware
         // Instant start for returning users: same checks as the offline grace, but only
         // for licenses verified within FAST_LOCAL_MAX_AGE_SECONDS. The background online
         // verdict in Boot remains authoritative and revokes (ClearStored+ShowWindow).
-        private bool TryProvisionalGrant(string key)
+        private bool TryProvisionalGrant(string key, string nickname, string uid)
         {
+            string cleanNick = NormalizeNickname(nickname);
+            if (!IsValidNickname(cleanNick))
+            {
+                EngageCicadaNicknameBlock("provisional_missing_nickname", false);
+                return false;
+            }
+            string cleanUid = NormalizeUid(uid);
+
             long now = Math.Max(LocalUnix(), pLastSeen);
             bool clockOk = LocalUnix() + CLOCK_TOLERANCE_SECONDS >= pLastSeen;
             bool notExpired = !(pExpiry > 0L && pExpiry <= now);
@@ -472,6 +744,18 @@ namespace Insightware
 
             SetAnchor(now);
             IsOfflineSession = true;
+            UserNickname = cleanNick;
+            UserUid = cleanUid;
+            _nicknameValid = true;
+            nicknameBlockActive = false;
+            try
+            {
+                S.Info("user", cleanNick);
+                if (!string.IsNullOrEmpty(cleanUid))
+                    S.Info("uid", cleanUid);
+            }
+            catch { }
+
             S.P("CP08", C.Passed);
             LicenseKey = key;
             LicenseExpiresAtUtc = Math.Max(0L, pExpiry);
@@ -480,8 +764,16 @@ namespace Insightware
             return true;
         }
 
-        private bool TryOfflineGrace(string key, string reason)
+        private bool TryOfflineGrace(string key, string nickname, string uid, string reason)
         {
+            string cleanNick = NormalizeNickname(nickname);
+            if (!IsValidNickname(cleanNick))
+            {
+                EngageCicadaNicknameBlock("offline_missing_nickname", true);
+                return false;
+            }
+            string cleanUid = NormalizeUid(uid);
+
             long now = Math.Max(LocalUnix(), pLastSeen);
             bool clockOk = LocalUnix() + CLOCK_TOLERANCE_SECONDS >= pLastSeen;
             bool notExpired = !(pExpiry > 0L && pExpiry <= now);
@@ -490,11 +782,32 @@ namespace Insightware
 
             SetAnchor(now);
             IsOfflineSession = true;
+            UserNickname = cleanNick;
+            UserUid = cleanUid;
+            _nicknameValid = true;
+            nicknameBlockActive = false;
+            try
+            {
+                S.Info("user", cleanNick);
+                if (!string.IsNullOrEmpty(cleanUid))
+                    S.Info("uid", cleanUid);
+            }
+            catch { }
+
             S.P("CP08", C.Passed); // latch the SCC grant before the flag goes live
             IsAuthorized = true;
             LicenseKey = key;
             LicenseExpiresAtUtc = Math.Max(0L, pExpiry);
             showWindow = false;
+
+            if ((pNick != cleanNick || pUid != cleanUid) &&
+                SaveStored(key, LicenseExpiresAtUtc, pLastVerified, Math.Max(pLastSeen, now), pSeq, cleanNick, cleanUid))
+            {
+                pNick = cleanNick;
+                pUid = cleanUid;
+                DeleteHandoff();
+            }
+
             Debug.LogWarning("[Insightware/Auth] Offline grace session: " + Short(reason));
 
             // If Boot has already completed, report a changed session state immediately.
@@ -531,30 +844,72 @@ namespace Insightware
             }
         }
 
-        // Reads (but does not consume) the key the loader stored next to the game.
-        private static string ReadHandoffKey()
+        // Reads (but does not consume) the key, mandatory nickname, and 10-char UID written by the loader.
+        private static void ReadHandoff(out string key, out string nickname, out string uid)
         {
+            key = "";
+            nickname = "";
+            uid = "";
             try
             {
                 string p = HandoffPath();
                 if (string.IsNullOrEmpty(p) || !File.Exists(p))
-                    return "";
+                    return;
 
                 string[] lines = File.ReadAllLines(p);
-                if (lines.Length < 3 || lines[0] != "IWH1")
-                    return "";
+                if (lines.Length >= 5 && lines[0] == "IWH3")
+                {
+                    string k = NormalizeKey(Encoding.UTF8.GetString(Convert.FromBase64String(lines[1].Trim())));
+                    string n = NormalizeNickname(Encoding.UTF8.GetString(Convert.FromBase64String(lines[2].Trim())));
+                    string u = NormalizeUid(Encoding.UTF8.GetString(Convert.FromBase64String(lines[3].Trim())));
+                    string check = lines[4].Trim();
+                    if (!IsValidFormat(k) || !IsValidNickname(n) || !IsValidUid(u))
+                        return;
+                    if (!string.Equals(Sha256Hex("IWH3|" + k + "|" + n + "|" + u).Substring(0, 16), check, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    key = k;
+                    nickname = n;
+                    uid = u;
+                    return;
+                }
 
-                string key = NormalizeKey(Encoding.UTF8.GetString(Convert.FromBase64String(lines[1].Trim())));
-                string check = lines[2].Trim();
-                if (!IsValidFormat(key))
-                    return "";
-                if (!string.Equals(Sha256Hex("IWH1|" + key).Substring(0, 16), check, StringComparison.OrdinalIgnoreCase))
-                    return "";
-                return key;
+                // Legacy IWH2 handoff (key + nickname, no UID yet).
+                if (lines.Length >= 4 && lines[0] == "IWH2")
+                {
+                    string k = NormalizeKey(Encoding.UTF8.GetString(Convert.FromBase64String(lines[1].Trim())));
+                    string n = NormalizeNickname(Encoding.UTF8.GetString(Convert.FromBase64String(lines[2].Trim())));
+                    string check = lines[3].Trim();
+                    if (!IsValidFormat(k) || !IsValidNickname(n))
+                        return;
+                    if (!string.Equals(Sha256Hex("IWH2|" + k + "|" + n).Substring(0, 16), check, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    key = k;
+                    nickname = n;
+                    uid = "";
+                    return;
+                }
+
+                // Legacy IWH1 handoff (key without nickname): return key with empty
+                // nickname so Boot() detects the missing nickname and engages the
+                // Cicada block-only mode with a clear instruction to update via loader.
+                if (lines.Length >= 3 && lines[0] == "IWH1")
+                {
+                    string k = NormalizeKey(Encoding.UTF8.GetString(Convert.FromBase64String(lines[1].Trim())));
+                    string check = lines[2].Trim();
+                    if (!IsValidFormat(k))
+                        return;
+                    if (!string.Equals(Sha256Hex("IWH1|" + k).Substring(0, 16), check, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    key = k;
+                    nickname = "";
+                    uid = "";
+                }
             }
             catch
             {
-                return "";
+                key = "";
+                nickname = "";
+                uid = "";
             }
         }
 
@@ -594,50 +949,68 @@ namespace Insightware
         {
             PlayerPrefs.DeleteKey(PREFS_KEY);
             PlayerPrefs.Save();
-            pKey = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L;
+            pKey = ""; pNick = ""; pUid = ""; pExpiry = -1L; pLastVerified = 0L; pSeq = 0L;
             // pLastSeen is kept in memory so the rollback guard survives a re-login.
             try { S.Revoke(); S.K(""); } catch { }
             DeleteHandoff();
             IsAuthorized = false;
+            _nicknameValid = false;
+            UserNickname = "";
+            UserUid = "";
             LicenseKey = "";
             LicenseExpiresAtUtc = 0L;
             cachedLabel = "";
         }
 
         // ============================================================
-        // LABELS (MainController.TranslateExpiryLabel understands these words)
+        // LABELS (header license status plaque)
         // ============================================================
         public string GetExpiryLabel()
         {
-            if (!IsAuthorized) return "";
-            string offline = IsOfflineSession ? " (offline)" : "";
-            if (LicenseExpiresAtUtc <= 0L) return "Ключ бессрочный" + offline;
+            if (!IsAuthorized || !HasValidNickname) return "";
 
             float t = Time.unscaledTime;
             if (!string.IsNullOrEmpty(cachedLabel) && t < labelRefreshAt) return cachedLabel;
 
-            long left = LicenseExpiresAtUtc - TrustedNow();
-            if (left < 0L) left = 0L;
-            long days = left / 86400L, hours = (left % 86400L) / 3600L, mins = (left % 3600L) / 60L;
+            string offline = IsOfflineSession ? " (offline)" : "";
+            string remaining = LicenseExpiresAtUtc <= 0L
+                ? "Lifetime"
+                : FormatRemainingTime(LicenseExpiresAtUtc - TrustedNow());
 
-            if (days > 3L)
-            {
-                DateTime local = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-                    .AddSeconds(LicenseExpiresAtUtc).ToLocalTime();
-                cachedLabel = "Ключ действителен до " + local.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
-            }
-            else if (days >= 1L)
-                cachedLabel = "Осталось " + days.ToString(CultureInfo.InvariantCulture) + " дней " +
-                              hours.ToString(CultureInfo.InvariantCulture) + " часов";
-            else if (hours >= 1L)
-                cachedLabel = "Осталось " + hours.ToString(CultureInfo.InvariantCulture) + " часов " +
-                              mins.ToString(CultureInfo.InvariantCulture) + " минут";
-            else
-                cachedLabel = "Осталось " + mins.ToString(CultureInfo.InvariantCulture) + " минут";
-
-            cachedLabel += offline;
+            cachedLabel = "User: " + UserNickname + "  Key Valid: " + remaining + offline;
             labelRefreshAt = t + 1f;
             return cachedLabel;
+        }
+
+        private static string FormatRemainingTime(long secondsLeft)
+        {
+            if (secondsLeft < 0L) secondsLeft = 0L;
+
+            const long MonthSec = 30L * 86400L;
+            long months = secondsLeft / MonthSec;
+            long rem = secondsLeft % MonthSec;
+            long days = rem / 86400L;
+            long hours = (rem % 86400L) / 3600L;
+            long mins = (rem % 3600L) / 60L;
+
+            if (months >= 1L)
+                return months.ToString(CultureInfo.InvariantCulture) + "m " +
+                       days.ToString(CultureInfo.InvariantCulture) + "d " +
+                       hours.ToString(CultureInfo.InvariantCulture) + "h";
+
+            if (days >= 1L)
+                return days.ToString(CultureInfo.InvariantCulture) + "d " +
+                       hours.ToString(CultureInfo.InvariantCulture) + "h " +
+                       mins.ToString(CultureInfo.InvariantCulture) + "min";
+
+            if (hours >= 1L)
+                return hours.ToString(CultureInfo.InvariantCulture) + "h " +
+                       mins.ToString(CultureInfo.InvariantCulture) + "min";
+
+            if (mins >= 1L)
+                return mins.ToString(CultureInfo.InvariantCulture) + "min";
+
+            return secondsLeft > 0L ? "<1min" : "0min";
         }
 
         public string GetMaskedLicense()
@@ -650,15 +1023,17 @@ namespace Insightware
         // ============================================================
         // VERIFICATION (worker thread)
         // ============================================================
-        private IEnumerator RunVerify(string key, Action<Outcome> callback)
+        private IEnumerator RunVerify(string key, string nickname, string uid, Action<Outcome> callback)
         {
             Outcome o = new Outcome();
             long knownSeq = pSeq;
             string normalized = NormalizeKey(key);
+            string cleanNick = NormalizeNickname(nickname);
+            string cleanUid = NormalizeUid(uid);
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { VerifyWorker(normalized, knownSeq, o); }
+                try { VerifyWorker(normalized, cleanNick, cleanUid, knownSeq, o); }
                 catch (Exception ex) { o.Verdict = Verdict.Network; o.Message = ex.Message; }
                 finally { o.Done = true; }
             });
@@ -676,7 +1051,7 @@ namespace Insightware
             o.Message = message;
         }
 
-        private static void VerifyWorker(string key, long knownSeq, Outcome o)
+        private static void VerifyWorker(string key, string nickname, string uid, long knownSeq, Outcome o)
         {
             // SCC records which stages of this verification attempt actually ran.
             try { S.V(); S.K(key); }
@@ -848,7 +1223,7 @@ namespace Insightware
                     return;
                 }
 
-                Http c = CreateBinding(token, bid, hwid, serverNow);
+                Http c = CreateBinding(token, bid, hwid, serverNow, uid, nickname);
                 if (c.ServerUnix > 0L) serverNow = c.ServerUnix;
                 if (c.Status == 200 || c.Status == 201)
                     bind = new Binding { Hwid = hwid, At = serverNow };
@@ -1010,14 +1385,83 @@ namespace Insightware
         // ============================================================
         // GITHUB IO
         // ============================================================
+        private static string ExtractBranchShaFromInfoRefs(string body, string branch)
+        {
+            if (string.IsNullOrEmpty(body))
+                return "";
+            string needle = " refs/heads/" + branch;
+            int pos = 0;
+            while (pos < body.Length)
+            {
+                int idx = body.IndexOf(needle, pos, StringComparison.Ordinal);
+                if (idx < 0)
+                    break;
+                int after = idx + needle.Length;
+                bool boundary = after >= body.Length || body[after] == '\n' || body[after] == '\r' || body[after] == '\0';
+                if (boundary && idx >= 40)
+                {
+                    string candidate = body.Substring(idx - 40, 40).ToLowerInvariant();
+                    bool isHex = true;
+                    for (int i = 0; i < 40; i++)
+                    {
+                        char ch = candidate[i];
+                        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+                        {
+                            isHex = false;
+                            break;
+                        }
+                    }
+                    if (isHex)
+                        return candidate;
+                }
+                pos = idx + needle.Length;
+            }
+            return "";
+        }
+
+        // Resolves the exact latest commit SHA of refs/heads/<BRANCH> via Git's smart-HTTP
+        // info/refs endpoint (Cache-Control: no-cache, max-age=0; zero REST API rate limit).
+        private static string FetchHeadCommitSha(string repo, out long serverUnix)
+        {
+            serverUnix = 0L;
+            Http h = Send("https://github.com/" + GITHUB_OWNER + "/" + repo +
+                          ".git/info/refs?service=git-upload-pack",
+                          "GET", null, null, "*/*");
+            if (h != null && h.ServerUnix > 0L)
+                serverUnix = h.ServerUnix;
+            if (h == null || h.Status != 200 || !string.IsNullOrEmpty(h.Error))
+                return "";
+            return ExtractBranchShaFromInfoRefs(h.Text, BRANCH);
+        }
+
+        private static Http FetchByCommitSha(string repo, string path)
+        {
+            long headNow;
+            string sha = FetchHeadCommitSha(repo, out headNow);
+            if (string.IsNullOrEmpty(sha))
+                return null;
+
+            Http h = Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + repo + "/" + sha + "/" + path,
+                          "GET", null, null, null);
+            if (h != null && headNow > h.ServerUnix)
+                h.ServerUnix = headNow;
+            return h;
+        }
+
         private static Http FetchRegistry(bool fresh, string token)
         {
             if (!fresh)
                 return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/" + BRANCH + "/" +
                             REGISTRY_PATH + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
 
+            // Primary fresh path: resolve exact HEAD commit SHA (0ms staleness, never hits
+            // the 60/hr unauthenticated GitHub REST API rate limit or 60s/300s edge caches).
+            Http byCommit = FetchByCommitSha(LICENSE_REPO, REGISTRY_PATH);
+            if (byCommit != null && byCommit.Status == 200 && string.IsNullOrEmpty(byCommit.Error))
+                return byCommit;
+
             return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/contents/" + REGISTRY_PATH +
-                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+                        "?ref=" + BRANCH + "&_=" + DateTime.UtcNow.Ticks, "GET", token, null, "application/vnd.github.raw");
         }
 
         private static Http FetchBinding(string bid, bool fresh, string token)
@@ -1027,14 +1471,25 @@ namespace Insightware
                 return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/" + BRANCH + "/" +
                             file + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
 
-            return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/contents/" + file +
-                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+            Http api = Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/contents/" + file +
+                            "?ref=" + BRANCH + "&_=" + DateTime.UtcNow.Ticks, "GET", token, null, "application/vnd.github.raw");
+            if (api != null && (api.Status == 200 || api.Status == 404))
+                return api;
+
+            Http byCommit = FetchByCommitSha(BINDINGS_REPO, file);
+            if (byCommit != null && (byCommit.Status == 200 || byCommit.Status == 404))
+                return byCommit;
+            return api;
         }
 
-        private static Http CreateBinding(string token, string bid, string hardware, long activatedAt)
+        private static Http CreateBinding(string token, string bid, string hardware, long activatedAt, string uid, string nickname)
         {
-            string content = Convert.ToBase64String(Encoding.UTF8.GetBytes(
-                "IWB1|" + hardware + "|" + activatedAt.ToString(CultureInfo.InvariantCulture)));
+            string cleanUid = NormalizeUid(uid);
+            string cleanNick = NormalizeNickname(nickname);
+            string line = "IWB1|" + hardware + "|" + activatedAt.ToString(CultureInfo.InvariantCulture);
+            if (!string.IsNullOrEmpty(cleanUid) || !string.IsNullOrEmpty(cleanNick))
+                line += "|" + cleanUid + "|" + cleanNick;
+            string content = Convert.ToBase64String(Encoding.UTF8.GetBytes(line));
             // No "sha" field: GitHub refuses to overwrite an existing file (HTTP 422).
             string json = "{\"message\":\"bind\",\"content\":\"" + content + "\",\"branch\":\"" + BRANCH + "\"}";
             return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + BINDINGS_REPO + "/contents/" + BINDINGS_DIR + "/" + bid + ".txt",
@@ -1060,7 +1515,7 @@ namespace Insightware
                 _banFreshPass = !_banFreshPass;
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    try { box.Result = FetchBans(fresh, GetGitHubCredential()); }
+                    try { box.Result = FetchBans(fresh, null); }
                     catch { }
                     finally { box.Done = true; }
                 });
@@ -1083,8 +1538,12 @@ namespace Insightware
                 return Send("https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/" + BRANCH + "/" +
                             BANS_PATH + "?cb=" + DateTime.UtcNow.Ticks, "GET", null, null, null);
 
+            Http byCommit = FetchByCommitSha(LICENSE_REPO, BANS_PATH);
+            if (byCommit != null && byCommit.Status == 200 && string.IsNullOrEmpty(byCommit.Error))
+                return byCommit;
+
             return Send("https://api.github.com/repos/" + GITHUB_OWNER + "/" + LICENSE_REPO + "/contents/" + BANS_PATH +
-                        "?ref=" + BRANCH, "GET", token, null, "application/vnd.github.raw");
+                        "?ref=" + BRANCH + "&_=" + DateTime.UtcNow.Ticks, "GET", token, null, "application/vnd.github.raw");
         }
 
         private static string ExplainGitHub(Http h)
@@ -1111,7 +1570,9 @@ namespace Insightware
                 request.KeepAlive = true; // pooled/reused across verify passes and polls
                 request.AllowAutoRedirect = true;
                 request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                request.Headers["Cache-Control"] = "no-cache";
+                request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.BypassCache);
+                request.Headers["Cache-Control"] = "no-cache, no-store";
+                request.Headers["Pragma"] = "no-cache";
                 request.Headers["X-GitHub-Api-Version"] = "2022-11-28";
                 if (!string.IsNullOrEmpty(token))
                     request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
@@ -1288,7 +1749,7 @@ namespace Insightware
             }
         }
 
-        private bool SaveStored(string key, long expiry, long verified, long seen, long seq)
+        private bool SaveStored(string key, long expiry, long verified, long seen, long seq, string nickname, string uid)
         {
             try
             {
@@ -1299,7 +1760,9 @@ namespace Insightware
                     expiry.ToString(CultureInfo.InvariantCulture),
                     verified.ToString(CultureInfo.InvariantCulture),
                     seen.ToString(CultureInfo.InvariantCulture),
-                    seq.ToString(CultureInfo.InvariantCulture)
+                    seq.ToString(CultureInfo.InvariantCulture),
+                    NormalizeNickname(nickname),
+                    NormalizeUid(uid)
                 });
 
                 byte[] iv = new byte[16];
@@ -1381,7 +1844,9 @@ namespace Insightware
                     !long.TryParse(f[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out seq))
                     throw new CryptographicException("numbers");
 
-                pKey = key; pExpiry = expiry; pLastVerified = verified; pLastSeen = seen; pSeq = seq;
+                string nick = f.Length >= 6 ? NormalizeNickname(f[5]) : "";
+                string uid = f.Length >= 7 ? NormalizeUid(f[6]) : "";
+                pKey = key; pNick = nick; pUid = uid; pExpiry = expiry; pLastVerified = verified; pLastSeen = seen; pSeq = seq;
                 return key;
             }
             catch
@@ -2088,18 +2553,42 @@ namespace Insightware
                 SetStatus("Invalid license format.", true);
                 return;
             }
-            StartCoroutine(SubmitRoutine(key));
+
+            // Require a verified loader nickname (already active from this session or
+            // freshly delivered in the loader's IWH3/IWH2 handoff file for this key).
+            string nick = UserNickname;
+            string uid = UserUid;
+            if (!IsValidNickname(nick) || !IsValidUid(uid))
+            {
+                string hKey, hNick, hUid;
+                ReadHandoff(out hKey, out hNick, out hUid);
+                if (string.Equals(hKey, key, StringComparison.Ordinal))
+                {
+                    if (!IsValidNickname(nick) && IsValidNickname(hNick))
+                        nick = hNick;
+                    if (!IsValidUid(uid) && IsValidUid(hUid))
+                        uid = hUid;
+                }
+            }
+
+            if (!IsValidNickname(nick))
+            {
+                EngageCicadaNicknameBlock("submit_missing_nickname", true);
+                return;
+            }
+
+            StartCoroutine(SubmitRoutine(key, nick, uid));
         }
 
-        private IEnumerator SubmitRoutine(string key)
+        private IEnumerator SubmitRoutine(string key, string nickname, string uid)
         {
             checking = true;
             SetStatus("Checking license...", false);
             Outcome o = null;
-            yield return StartCoroutine(RunVerify(key, delegate (Outcome r) { o = r; }));
+            yield return StartCoroutine(RunVerify(key, nickname, uid, delegate (Outcome r) { o = r; }));
             checking = false;
 
-            if (o.Verdict == Verdict.Valid) { Accept(key, o); yield break; }
+            if (o.Verdict == Verdict.Valid) { Accept(key, nickname, uid, o); yield break; }
             if (o.Verdict == Verdict.Invalid) { try { S.NoteInvalidAttempt(); } catch { } }
             SetStatus(o.Verdict == Verdict.Network
                 ? "Could not reach GitHub: " + Short(o.Message)

@@ -1128,9 +1128,14 @@ namespace RepoInsighware
                 return;
             }
 
-            // Do not run menu-controlled features until the license is authorized
-            // and SCC latched the Core capability (admin bans deny it separately).
-            if (authorization == null || !authorization.IsAuthorized ||
+            // Do not run menu-controlled features until the license is authorized,
+            // the mandatory loader nickname is present, and SCC latched the Core
+            // capability (admin bans deny it separately).
+            bool missingNickname = authorization == null || !authorization.HasValidNickname;
+            if (missingNickname && authorization != null)
+                authorization.EnforceNicknameBlock("controller_missing_nickname");
+
+            if (authorization == null || !authorization.IsAuthorized || missingNickname ||
                 !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(SccGroup.Core))
             {
                 if (showMenu || menuTargetVisible)
@@ -1433,6 +1438,28 @@ namespace RepoInsighware
         // every GUI event: keep the last translation instead of repeating 28 replacements.
         private static string expiryLabelSource;
         private static string expiryLabelTranslated;
+        private static readonly GUIContent expiryChipContent = new GUIContent();
+        private static string expiryChipMeasuredText;
+        private static float expiryChipMeasuredWidth;
+        private static int expiryChipMeasuredTheme = -1;
+
+        private static float MeasureExpiryChipWidth(string text, GUIStyle style)
+        {
+            if (style == null || string.IsNullOrEmpty(text))
+                return 260f;
+
+            int tv = UIThemeStyleRender.ThemeVersion;
+            if (expiryChipMeasuredTheme != tv ||
+                !string.Equals(text, expiryChipMeasuredText, StringComparison.Ordinal))
+            {
+                expiryChipContent.text = text;
+                expiryChipMeasuredWidth = Mathf.Ceil(style.CalcSize(expiryChipContent).x);
+                expiryChipMeasuredText = text;
+                expiryChipMeasuredTheme = tv;
+            }
+
+            return expiryChipMeasuredWidth;
+        }
 
         private static string TranslateExpiryLabel(string label)
         {
@@ -2518,9 +2545,14 @@ namespace RepoInsighware
                 sectionStyle
             );
 
-            if (authorization != null && authorization.IsAuthorized)
+            if (authorization != null && authorization.IsAuthorized && authorization.HasValidNickname)
             {
-                Rect expiryChip = new Rect(width - 303f, 9f, 285f, 27f);
+                GUIStyle chipStyle = expiryStyle != null ? expiryStyle : keyStyle;
+                string plaqueText = authorization.GetExpiryLabel();
+                float textW = MeasureExpiryChipWidth(plaqueText, chipStyle);
+                float maxChipW = Mathf.Max(220f, width - 250f);
+                float chipW = Mathf.Clamp(textW + 24f, 190f, maxChipW);
+                Rect expiryChip = new Rect(width - 18f - chipW, 9f, chipW, 27f);
                 Color previousExpiryColor = GUI.color;
 
                 if (statusBackground != null)
@@ -2531,9 +2563,9 @@ namespace RepoInsighware
 
                 GUI.color = new Color(1f, 1f, 1f, 0.86f * inheritedWindowAlpha);
                 GUI.Label(
-                    new Rect(expiryChip.x + 12f, expiryChip.y + 1f, expiryChip.width - 20f, expiryChip.height - 2f),
-                    TranslateExpiryLabel(authorization.GetExpiryLabel()),
-                    expiryStyle != null ? expiryStyle : keyStyle
+                    new Rect(expiryChip.x + 12f, expiryChip.y + 1f, expiryChip.width - 24f, expiryChip.height - 2f),
+                    plaqueText,
+                    chipStyle
                 );
 
                 GUI.color = previousExpiryColor;
@@ -11417,8 +11449,13 @@ namespace RepoInsighware
         private void SetMenuVisible(bool visible)
         {
             if (visible && (authorization == null || !authorization.IsAuthorized ||
+                            !authorization.HasValidNickname ||
                             !Sentinel_Cicada_Cerbe.SCC.GroupAllowed(SccGroup.Menu)))
+            {
+                if (authorization != null && !authorization.HasValidNickname)
+                    authorization.EnforceNicknameBlock("menu_missing_nickname");
                 return;
+            }
 
             if (visible == menuTargetVisible && (!visible || showMenu))
                 return;
@@ -11538,14 +11575,33 @@ namespace RepoInsighware
         // PATCH ACCESSORS
         // ============================================================
 
-        private bool RuntimeLicenseAuthorized => authorization != null && authorization.IsAuthorized;
+        private bool RuntimeLicenseAuthorized
+        {
+            get
+            {
+                if (authorization == null || !authorization.HasValidNickname)
+                {
+                    authorization?.EnforceNicknameBlock("runtime_license_missing_nickname");
+                    return false;
+                }
 
-        // Per-group SCC capability. IsAuthorized already requires the SCC Core grant;
-        // each feature family additionally asks for its own group at the helper level,
-        // so an admin ban can deny one family and patching a single getter is not enough.
+                return authorization.IsAuthorized;
+            }
+        }
+
+        // Per-group SCC capability. IsAuthorized already requires the SCC Core grant
+        // and the mandatory loader nickname; each feature family additionally asks for
+        // its own group at the helper level, so an admin ban can deny one family and
+        // patching a single getter is not enough.
         private bool RuntimeGroupAuthorized(SccGroup group)
         {
-            return authorization != null && authorization.IsAuthorized &&
+            if (authorization == null || !authorization.HasValidNickname)
+            {
+                authorization?.EnforceNicknameBlock("group_missing_nickname");
+                return false;
+            }
+
+            return authorization.IsAuthorized &&
                    Sentinel_Cicada_Cerbe.SCC.GroupAllowed(group);
         }
 
@@ -11870,12 +11926,13 @@ namespace RepoInsighware
 
             expiryStyle = new GUIStyle(GUI.skin.label)
             {
-                alignment = TextAnchor.MiddleRight,
-                fontSize = 9,
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 10,
                 fontStyle = FontStyle.Normal,
                 padding = new RectOffset(0, 0, 0, 0),
                 margin = new RectOffset(0, 0, 0, 0),
                 wordWrap = false,
+                richText = false,
                 clipping = TextClipping.Clip
             };
             expiryStyle.normal.textColor = pal.ExpiryText;
