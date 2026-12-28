@@ -497,58 +497,71 @@ namespace RepoInsighware
                 size.y);
         }
 
-        // If both parts choose the same point, move the distance chip to the
-        // nearest free side. This is geometry only: it never introduces motion.
+        // Keeps overlapping name/distance chips apart without ever flipping a
+        // chip to a different side of the box when the box shrinks at distance.
         private static void SeparateEspDesignLabels(
             ref Vector2 nameCenter,
             ref Vector2 distanceCenter,
             Vector2 nameSize,
-            Vector2 distanceSize)
+            Vector2 distanceSize,
+            int namePoint,
+            int distancePoint)
         {
             Rect nameRect = GetEspDesignCenterRect(nameCenter, nameSize);
             Rect distanceRect = GetEspDesignCenterRect(distanceCenter, distanceSize);
             if (!nameRect.Overlaps(distanceRect))
                 return;
 
-            Vector2 original = distanceCenter;
-            Vector2 best = original;
-            float bestDistance = float.MaxValue;
-            bool found = false;
+            const float pad = 4f;
+            float halfW = (nameSize.x + distanceSize.x) * 0.5f + pad;
+            float halfH = (nameSize.y + distanceSize.y) * 0.5f + pad;
 
-            for (int i = 0; i < 4; i++)
+            Vector2 dirName = GetEspDesignDirection(namePoint);
+            Vector2 dirDist = GetEspDesignDirection(distancePoint);
+
+            if (namePoint == distancePoint)
             {
-                Vector2 candidate = nameCenter;
-                if (i == 0)
-                    candidate.x = nameCenter.x + nameSize.x * 0.5f + 6f + distanceSize.x * 0.5f;
-                else if (i == 1)
-                    candidate.x = nameCenter.x - nameSize.x * 0.5f - 6f - distanceSize.x * 0.5f;
-                else if (i == 2)
-                    candidate.y = nameCenter.y + nameSize.y * 0.5f + 6f + distanceSize.y * 0.5f;
+                // Same anchor: always stack deterministically outward along the
+                // anchor's own side so the relative position never changes.
+                if (dirDist.y < 0f)
+                    distanceCenter = new Vector2(nameCenter.x, nameCenter.y - halfH);
+                else if (dirDist.y > 0f)
+                    distanceCenter = new Vector2(nameCenter.x, nameCenter.y + halfH);
+                else if (dirDist.x < 0f)
+                    distanceCenter = new Vector2(nameCenter.x - halfW, nameCenter.y);
                 else
-                    candidate.y = nameCenter.y - nameSize.y * 0.5f - 6f - distanceSize.y * 0.5f;
-
-                Rect candidateRect = GetEspDesignCenterRect(candidate, distanceSize);
-                if (candidateRect.Overlaps(nameRect))
-                    continue;
-
-                float distance = (candidate - original).sqrMagnitude;
-                if (!found || distance < bestDistance)
-                {
-                    found = true;
-                    bestDistance = distance;
-                    best = candidate;
-                }
-            }
-
-            if (found)
-            {
-                distanceCenter = best;
+                    distanceCenter = new Vector2(nameCenter.x + halfW, nameCenter.y);
                 return;
             }
 
-            distanceCenter = new Vector2(
-                nameCenter.x,
-                nameCenter.y + nameSize.y * 0.5f + 6f + distanceSize.y * 0.5f);
+            // Different anchors touching when a distant box becomes small:
+            // slide only along the relative anchor direction so the distance
+            // chip stays on its chosen side and never jumps above the name.
+            Vector2 delta = dirDist - dirName;
+            float absX = Mathf.Abs(delta.x);
+            float absY = Mathf.Abs(delta.y);
+
+            if (absX > absY)
+            {
+                distanceCenter.x = delta.x > 0f
+                    ? Mathf.Max(distanceCenter.x, nameCenter.x + halfW)
+                    : Mathf.Min(distanceCenter.x, nameCenter.x - halfW);
+            }
+            else if (absY > absX)
+            {
+                distanceCenter.y = delta.y > 0f
+                    ? Mathf.Max(distanceCenter.y, nameCenter.y + halfH)
+                    : Mathf.Min(distanceCenter.y, nameCenter.y - halfH);
+            }
+            else
+            {
+                float targetX = delta.x > 0f ? nameCenter.x + halfW : nameCenter.x - halfW;
+                float targetY = delta.y > 0f ? nameCenter.y + halfH : nameCenter.y - halfH;
+                if (Mathf.Abs(targetX - distanceCenter.x) <= Mathf.Abs(targetY - distanceCenter.y))
+                    distanceCenter.x = targetX;
+                else
+                    distanceCenter.y = targetY;
+            }
         }
 
         private struct EspDesignLabelLayout
@@ -577,18 +590,18 @@ namespace RepoInsighware
             EspLabelDesignSettings settings = GetEspDesignSettings(category);
             EspDesignLabelLayout layout = new EspDesignLabelLayout();
 
-            float minBoundsSize = category == EspTargetItems ? 1f : 12f;
-            if (bounds.width < minBoundsSize || bounds.height < minBoundsSize ||
-                float.IsNaN(bounds.x) || float.IsNaN(bounds.y) ||
-                float.IsNaN(bounds.width) || float.IsNaN(bounds.height))
+            bool validBounds =
+                bounds.width > 0f && bounds.height > 0f &&
+                !float.IsNaN(bounds.x) && !float.IsNaN(bounds.y) &&
+                !float.IsNaN(bounds.width) && !float.IsNaN(bounds.height) &&
+                !float.IsInfinity(bounds.x) && !float.IsInfinity(bounds.y) &&
+                !float.IsInfinity(bounds.width) && !float.IsInfinity(bounds.height);
+            if (!validBounds)
             {
-                // Items use a pinpoint anchor when no projected mesh bounds are
-                // available; player/monster keep their human-sized fallback.
-                float half = category == EspTargetItems ? 1f : 40f;
-                float halfY = category == EspTargetItems ? 1f : 50f;
-                bounds = new Rect(
-                    fallbackAnchor.x - half, fallbackAnchor.y - halfY,
-                    half * 2f, halfY * 2f);
+                // Never substitute a large phantom box when projected bounds are
+                // tiny or unavailable — pin to fallbackAnchor so distant labels
+                // stay locked to the object instead of jumping upward.
+                bounds = new Rect(fallbackAnchor.x, fallbackAnchor.y, 0f, 0f);
             }
 
             layout.NameText = showName && !string.IsNullOrEmpty(name) ? name : null;
@@ -697,7 +710,8 @@ namespace RepoInsighware
             if (layout.NameText != null && layout.DistanceText != null)
                 SeparateEspDesignLabels(
                     ref nameCenter, ref distanceCenter,
-                    layout.NameSize, layout.DistanceSize);
+                    layout.NameSize, layout.DistanceSize,
+                    settings.NamePoint, settings.DistancePoint);
 
             if (preview)
             {

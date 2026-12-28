@@ -408,6 +408,17 @@ namespace RepoInsighware
 
         private void RunEnemyAction(EnemyInfo info, int action)
         {
+            if (info == null || info.Parent == null || info.Enemy == null)
+                return;
+
+            // Teleporting the local player to an enemy is purely client-side and
+            // does not require host rights.
+            if (action == 0)
+            {
+                TeleportToEnemy(info);
+                return;
+            }
+
             RefreshHostState(true);
             if (!cachedHostOrSolo)
             {
@@ -415,15 +426,9 @@ namespace RepoInsighware
                 return;
             }
 
-            if (info == null || info.Parent == null || info.Enemy == null)
-                return;
-
             bool ok = true;
             switch (action)
             {
-                case 0:
-                    TeleportToEnemy(info);
-                    return;
                 case 1:
                     ok = CallEnemyMethod(info.Enemy, "Freeze", 10f);
                     featureStatus = info.Name + (ok ? " frozen for 10 s." : ": freeze failed.");

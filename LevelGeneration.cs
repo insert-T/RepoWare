@@ -56,7 +56,9 @@ namespace RepoInsighware
             float w = card.width - 24f;
             float cy = card.y + 31f;
 
-            DrawToggle(new Rect(x, cy, w, 20f), "Override Level Size", ref levelGenSizeEnabled);
+            Rect sizeRow = HostSlot(new Rect(x, cy, w, 20f));
+            DrawToggle(sizeRow, "Override Level Size", ref levelGenSizeEnabled);
+            DrawHostBadge(sizeRow);
             cy += 23f;
 
             DrawSlider(new Rect(x, cy, w, 24f), 0f, "Level Size",
@@ -67,15 +69,17 @@ namespace RepoInsighware
             const float gap = 6f;
             GUI.Label(new Rect(x, cy + 2f, labelW, 22f), Loc.T("Valuable Spawn"), bodyStyle);
 
-            float buttonW = (w - labelW - gap * 2f) / 3f;
+            Rect spawnStrip = HostSlot(new Rect(x + labelW, cy, w - labelW, 24f));
+            float buttonW = (spawnStrip.width - gap * 2f) / 3f;
             for (int i = 0; i < LevelGenValuableLabels.Length; i++)
             {
-                Rect r = new Rect(x + labelW + i * (buttonW + gap), cy, buttonW, 24f);
+                Rect r = new Rect(spawnStrip.x + i * (buttonW + gap), cy, buttonW, 24f);
                 bool selected = levelGenValuableMode == i;
                 if (DrawActionButton(r, LevelGenValuableLabels[i],
                     selected ? UIThemeStyleRender.Accent : UIThemeStyleRender.TextMuted))
                     levelGenValuableMode = i;
             }
+            DrawHostBadge(spawnStrip);
 
             cy += 32f;
             DrawRestrictionNote(new Rect(x, cy, w, 12f),
@@ -121,7 +125,9 @@ namespace RepoInsighware
         // One column of the Run Rules card: a switch with its explanation below it.
         private void DrawLevelRunRule(Rect row, string label, ref bool value, string description)
         {
-            DrawToggle(row, label, ref value);
+            Rect toggleRow = HostSlot(row);
+            DrawToggle(toggleRow, label, ref value);
+            DrawHostBadge(toggleRow);
             GUI.Label(new Rect(row.x, row.y + 23f, row.width, 36f), Loc.T(description), levelRunNoteStyle);
         }
 

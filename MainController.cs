@@ -936,6 +936,7 @@ namespace RepoInsighware
                 check(typeof(MetaManager), new[] { "cosmeticAssets", "cosmeticTypeAssets", "cosmeticUnlocks", "cosmeticEquipped", "cosmeticHistory" });
                 check(typeof(RoundDirector), new[] { "extractionPointList" });
                 check(typeof(ValuableObject), new[] { "dollarValueCurrent", "dollarValueOriginal" });
+                check(typeof(ItemUpgrade), new[] { "itemToggle", "itemAttributes", "isPlayerUpgrade", "upgradeDone" });
 
                 if (missing.Length > 0)
                     UnityEngine.Debug.LogWarning("[GameCompat] members not found (game update?):" + missing);
@@ -3151,7 +3152,9 @@ namespace RepoInsighware
         {
             DrawGearDrawerHost(card, top, t, RapidFireDrawerHeight, gunRapidFire, (slide, width) =>
             {
-                DrawToggle(new Rect(12f, 6f + slide, width - 24f, 20f), "Hold to Fire", ref gunHoldFire);
+                Rect holdFireRow = HostSlot(new Rect(12f, 6f + slide, width - 24f, 20f));
+                DrawToggle(holdFireRow, "Hold to Fire", ref gunHoldFire);
+                DrawHostBadge(holdFireRow);
 
                 // Fire rate: stored in seconds, shown in milliseconds (1-100 ms).
                 float sliderY = 33f + slide;
@@ -8155,8 +8158,9 @@ namespace RepoInsighware
                 "Unlimited Cosmetic Boxes",
                 ref unlimitedCosmeticBoxes);
 
+            Rect spawnCosmeticBoxBtn = HostSlot(new Rect(optionsCard.x + 12f, optionsCard.yMax - 48f, optionsCard.width - 24f, 32f));
             if (DrawActionButton(
-                new Rect(optionsCard.x + 12f, optionsCard.yMax - 48f, optionsCard.width - 24f, 32f),
+                spawnCosmeticBoxBtn,
                 "SPAWN " + cosmeticBoxLabels[Mathf.Clamp(selectedCosmeticBoxIndex, 0, cosmeticBoxLabels.Length - 1)].ToUpperInvariant() + " BOX",
                 UIThemeStyleRender.Accent,
                 cachedHostOrSolo))
@@ -8164,6 +8168,7 @@ namespace RepoInsighware
                 RefreshHostState(true);
                 SpawnSelectedCosmeticBox();
             }
+            DrawHostBadge(spawnCosmeticBoxBtn);
 
             DrawCard(previewCard, "LIVE GAME PREVIEW");
             Rect imageRect = new Rect(previewCard.x + 12f, previewCard.y + 35f, previewCard.width - 24f, 205f);
@@ -8877,14 +8882,9 @@ namespace RepoInsighware
 
         private void GiveTaxTokens(int rarityIndex)
         {
-            RefreshHostState(true);
-
-            if (!cachedHostOrSolo)
-            {
-                featureStatus = "Granting Tax Tokens to self is available only in host/solo.";
-                return;
-            }
-
+            // MetaManager.CosmeticTokenAdd modifies only the local player's
+            // own profile save and never sends network RPCs, so it works for
+            // both host and non-host clients (same as Cosmetics unlock).
             MetaManager meta = MetaManager.instance;
             if (!IsMetaManagerReadyForTokenGrant(meta))
             {
@@ -9348,18 +9348,21 @@ namespace RepoInsighware
             float row1Y = valCard.y + 36f;
 
             float invulnW = Mathf.Clamp(Mathf.Floor(valInnerW * 0.34f), 170f, 240f);
+            Rect invulnRow = HostSlot(new Rect(valInnerX, row1Y, invulnW, 22f));
             DrawToggle(
-                new Rect(valInnerX, row1Y, invulnW, 22f),
+                invulnRow,
                 "Invulnerable",
                 ref valuableNoDamage
             );
+            DrawHostBadge(invulnRow);
 
             float priceX = valInnerX + invulnW + 12f;
             float priceTotalW = valInnerW - invulnW - 12f;
             float prevMult = valuablePriceMultiplier;
 
+            Rect priceRow = HostSlot(new Rect(priceX, row1Y, priceTotalW, 22f));
             DrawEconomyInlineSlider(
-                new Rect(priceX, row1Y, priceTotalW - 26f, 22f),
+                new Rect(priceRow.x, priceRow.y, priceRow.width - 26f, 22f),
                 "Price x",
                 ref valuablePriceMultiplier,
                 0.1f,
@@ -9371,7 +9374,7 @@ namespace RepoInsighware
                 ApplyValuablePriceMultiplier();
 
             if (DrawGearButton(
-                    new Rect(valCard.xMax - 12f - 20f, row1Y + 1f, 20f, 20f),
+                    new Rect(priceRow.xMax - 20f, priceRow.y + 1f, 20f, 20f),
                     ref priceGearHover, priceT))
             {
                 priceDrawerOpen = !priceDrawerOpen;
@@ -9379,6 +9382,7 @@ namespace RepoInsighware
                     ? "Price x settings opened."
                     : "Price x settings closed.";
             }
+            DrawHostBadge(priceRow);
 
             if (priceT > 0.004f)
                 DrawPriceDrawer(valCard, row1Y + 24f, priceT);
@@ -9396,12 +9400,13 @@ namespace RepoInsighware
             }
             DrawHostBadge(setPricesZeroBtn);
 
-            Rect resetMultBtn = new Rect(valInnerX + triW + triGap, triY, triW, 26f);
+            Rect resetMultBtn = HostSlot(new Rect(valInnerX + triW + triGap, triY, triW, 26f));
             if (DrawActionButton(resetMultBtn, "Reset x1", UIThemeStyleRender.TextMuted))
             {
                 valuablePriceMultiplier = 1f;
                 ApplyValuablePriceMultiplier();
             }
+            DrawHostBadge(resetMultBtn);
 
             Rect setPricesMaxBtn = HostSlot(new Rect(valInnerX + (triW + triGap) * 2f, triY, triW, 26f));
             if (DrawActionButton(setPricesMaxBtn, "Set Prices to Max", UIThemeStyleRender.Accent))
@@ -9496,20 +9501,19 @@ namespace RepoInsighware
             {
                 int col = i & 1;
                 int row = i >> 1;
-                Rect tokenBtn = HostSlot(new Rect(
+                Rect tokenBtn = new Rect(
                     tokInnerX + col * (tokBtnW + gridColGap),
                     tokGridY + row * (28f + gridRowGap),
                     tokBtnW,
                     28f
-                ));
+                );
                 if (DrawActionButton(tokenBtn, taxTokenLabels[i], UIThemeStyleRender.Accent))
                     GiveTaxTokens(i);
-                DrawHostBadge(tokenBtn);
             }
 
             DrawRestrictionNote(
                 new Rect(tokInnerX, tokenCard.y + 106f, tokInnerW, 14f),
-                "Grants to self · host / solo only."
+                "Grants to self · local profile only."
             );
 
             float statusY = bottomY - area.y + EconomyBottomBaseHeight + tokenExtra + EconomyGap;

@@ -197,6 +197,7 @@ namespace RepoInsighware
 
                 // The preview stays fixed while the taller Design card scrolls.
                 // This avoids making the whole ESP page (and its live stage) grow.
+                Rect prevEspHostClip = SetHostBadgeClip(viewport);
                 UIThemeStyleRender.BeginRectScrollView(
                     viewport, ref espSettingsScroll,
                     new Rect(0f, 0f, contentWidth, contentHeight),
@@ -215,6 +216,7 @@ namespace RepoInsighware
                 finally
                 {
                     UIThemeStyleRender.EndRectScrollView();
+                    hostBadgeClip = prevEspHostClip;
                 }
             }
             finally
@@ -478,16 +480,19 @@ namespace RepoInsighware
                 ref espCosmeticBoxes, null, 0f, true);
 
             row.y += rowHeight;
+            float keycardToMeSlotW = HostSlotWidth(64f);
             if (DrawEspWorldRow(row, EspWorldIcons.Keycard, "Shop keycard", "Shop Keycard Through Walls",
-                    ref espShopKeycard, "To me", 88f, true))
+                    ref espShopKeycard, "To me", keycardToMeSlotW, true, true))
                 TeleportKeycardToMe();
 
             // Spawn sits left of "To me" (the row helper owns only the right button).
-            Rect spawnCardButton = new Rect(
-                row.xMax - 46f - 88f - 2f - 72f - 4f,
-                Mathf.Round(row.center.y - 13f), 72f, 26f);
+            float keycardSpawnSlotW = HostSlotWidth(58f);
+            Rect spawnCardButton = HostSlot(new Rect(
+                row.xMax - 46f - keycardToMeSlotW - 2f - keycardSpawnSlotW - 4f,
+                Mathf.Round(row.center.y - 13f), keycardSpawnSlotW, 26f));
             if (DrawActionButton(spawnCardButton, "Spawn", UIThemeStyleRender.Accent))
                 ForceSpawnKeycard();
+            DrawCollectorHostBadge(spawnCardButton);
 
             row.y += rowHeight;
             DrawEspWorldRow(row, EspWorldIcons.Skull, "Dead heads", "Dead Heads Through Walls",
@@ -504,7 +509,8 @@ namespace RepoInsighware
             ref bool value,
             string action,
             float actionWidth,
-            bool divider)
+            bool divider,
+            bool actionHostOnly = false)
         {
             const float iconSize = 28f;
             const float switchWidth = 46f;
@@ -512,12 +518,19 @@ namespace RepoInsighware
 
             if (action != null)
             {
+                Rect actionRect = new Rect(
+                    row.xMax - switchWidth - actionWidth - 2f,
+                    Mathf.Round(row.center.y - 13f), actionWidth, 26f);
+                if (actionHostOnly)
+                    actionRect = HostSlot(actionRect);
+
                 pressed = DrawActionButton(
-                    new Rect(
-                        row.xMax - switchWidth - actionWidth - 2f,
-                        Mathf.Round(row.center.y - 13f), actionWidth, 26f),
+                    actionRect,
                     action,
                     UIThemeStyleRender.Accent);
+
+                if (actionHostOnly)
+                    DrawCollectorHostBadge(actionRect);
             }
 
             // Without a button the whole row toggles the marker; with one, the switch

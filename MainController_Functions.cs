@@ -1115,6 +1115,53 @@ namespace RepoInsighware
         // SHOP UPGRADES / MEDKITS
         // ============================================================
 
+        private bool TryResolveLocalUpgradeViewId(out int viewId)
+        {
+            viewId = -1;
+
+            try
+            {
+                viewId = SemiFunc.PhotonViewIDPlayerAvatarLocal();
+            }
+            catch { }
+
+            if (viewId <= 0)
+            {
+                try
+                {
+                    PlayerAvatar avatar = localPlayer != null ? localPlayer : PlayerAvatar.instance;
+                    if (avatar != null)
+                    {
+                        PhotonView pv = avatar.photonView != null
+                            ? avatar.photonView
+                            : avatar.GetComponent<PhotonView>();
+                        if (pv != null)
+                            viewId = pv.ViewID;
+                    }
+                }
+                catch { }
+            }
+
+            bool isMultiplayer = false;
+            try { isMultiplayer = SemiFunc.IsMultiplayer(); } catch { }
+
+            if (!isMultiplayer && viewId == -1)
+                viewId = 0;
+
+            try
+            {
+                if (SemiFunc.PlayerAvatarGetFromPhotonID(viewId) == null)
+                    return false;
+            }
+            catch
+            {
+                if (isMultiplayer && viewId <= 0)
+                    return false;
+            }
+
+            return true;
+        }
+
         private void ApplyPurchasedShopUpgrades()
         {
             RefreshLocalPlayer(true);
@@ -1124,22 +1171,49 @@ namespace RepoInsighware
                 return;
             }
 
-            ItemUpgrade[] upgrades = UnityEngine.Object.FindObjectsOfType<ItemUpgrade>();
-            int viewId = -1;
-            try { viewId = SemiFunc.PhotonViewIDPlayerAvatarLocal(); } catch { }
+            // Never trigger unpurchased shelf upgrades inside the shop scene.
+            // In R.E.P.O. 0.5.4 ItemUpgrade.Start() also disables itemToggle in the shop.
+            if (IW_FreeShopPatch.IsShop())
+            {
+                featureStatus = "Cannot apply upgrades in the shop — purchase them first.";
+                return;
+            }
 
+            int viewId;
+            if (!TryResolveLocalUpgradeViewId(out viewId))
+            {
+                featureStatus = "Local player PhotonView is not ready.";
+                return;
+            }
+
+            ItemUpgrade[] upgrades = UnityEngine.Object.FindObjectsOfType<ItemUpgrade>();
             int applied = 0;
             for (int i = 0; i < upgrades.Length; i++)
             {
                 ItemUpgrade upgrade = upgrades[i];
-                if (upgrade == null)
+                if (upgrade == null || !upgrade.gameObject.activeInHierarchy)
+                    continue;
+
+                if (!upgrade.isPlayerUpgrade)
+                    continue;
+
+                if (GetMemberBool(upgrade, typeof(ItemUpgrade), "upgradeDone"))
                     continue;
 
                 ItemToggle itemToggle = GetMemberValue<ItemToggle>(upgrade, typeof(ItemUpgrade), "itemToggle");
+                if (itemToggle == null)
+                    itemToggle = upgrade.GetComponent<ItemToggle>();
+
                 ItemAttributes itemAttributes = GetMemberValue<ItemAttributes>(upgrade, typeof(ItemUpgrade), "itemAttributes");
-                bool isPlayerUpgrade = GetMemberBool(upgrade, typeof(ItemUpgrade), "isPlayerUpgrade");
-                bool upgradeDone = GetMemberBool(upgrade, typeof(ItemUpgrade), "upgradeDone");
-                if (itemToggle == null || itemAttributes == null || !isPlayerUpgrade || !upgradeDone)
+                if (itemAttributes == null)
+                    itemAttributes = upgrade.GetComponent<ItemAttributes>();
+
+                if (itemToggle == null || !itemToggle.enabled || itemAttributes == null)
+                    continue;
+
+                if (GetMemberBool(itemToggle, typeof(ItemToggle), "toggleState") ||
+                    GetMemberBool(itemToggle, typeof(ItemToggle), "disabled") ||
+                    GetMemberBool(itemToggle, typeof(ItemToggle), "toggleDisabled"))
                     continue;
 
                 try
@@ -1150,7 +1224,9 @@ namespace RepoInsighware
                 catch { }
             }
 
-            featureStatus = "Applied shop/purchased upgrades: " + applied + ".";
+            featureStatus = applied > 0
+                ? "Applied purchased upgrades: " + applied + "."
+                : "No unused purchased upgrades found.";
         }
 
         private void ApplyMedkitToSelf()
@@ -6999,13 +7075,16 @@ namespace RepoInsighware
                 return false;
 
             // Keep the box and its design-label anchors on the same stateless
-            // pixel grid; holding a previous pixel would reintroduce label lag.
-            shape.Width = Mathf.Round(xMax - xMin);
-            shape.Height = Mathf.Round(yMax - yMin);
-
-            // Ignore degenerate projections (corner-on view, extreme angles).
-            if (shape.Width < 4f || shape.Height < 4f)
+            // pixel grid at every distance; DrawEspScreenBox / DrawEspHealthBar
+            // handle their own minimum visible size so labels never snap away
+            // when a distant silhouette shrinks below a pixel threshold.
+            float rawWidth = xMax - xMin;
+            float rawHeight = yMax - yMin;
+            if (rawWidth <= 0f || rawHeight <= 0f)
                 return false;
+
+            shape.Width = Mathf.Max(1f, Mathf.Round(rawWidth));
+            shape.Height = Mathf.Max(1f, Mathf.Round(rawHeight));
 
             Vector2 topLeft = new Vector2(
                 Mathf.Round((xMin + xMax - shape.Width) * 0.5f),
@@ -8002,7 +8081,7 @@ namespace RepoInsighware
 
             if (xMax < 0f || yMax < 0f || xMin > Screen.width || yMin > Screen.height)
                 return false;
-            if (xMax - xMin < 4f || yMax - yMin < 4f)
+            if (xMax - xMin <= 0f || yMax - yMin <= 0f)
                 return false;
 
             rect = Rect.MinMaxRect(xMin, yMin, xMax, yMax);
@@ -8381,6 +8460,9 @@ namespace RepoInsighware
 
         private void DrawEspHealthBar(Rect boundsRect, float ratio, bool dead, float distance)
         {
+            if (boundsRect.height < 6f)
+                return;
+
             const float barWidth = 3.5f;
             Rect track = new Rect(boundsRect.xMax + 5f, boundsRect.y, barWidth, boundsRect.height);
             DrawMonsterEspBar(track, ApplyEspDistanceFade(new Color(0f, 0f, 0f, 0.44f), distance));

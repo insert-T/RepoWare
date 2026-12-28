@@ -74,6 +74,13 @@ namespace RepoInsighware
 
         private void TeleportKeycardToMe()
         {
+            RefreshHostState(true);
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Teleporting the keycard is available only in host or solo mode.";
+                return;
+            }
+
             ShopKeycard kc = ShopKeycard.instance;
             if (kc == null)
             {
@@ -206,6 +213,13 @@ namespace RepoInsighware
 
         private void ForceSpawnKeycard()
         {
+            RefreshHostState(true);
+            if (!cachedHostOrSolo)
+            {
+                featureStatus = "Spawning a keycard is available only in host or solo mode.";
+                return;
+            }
+
             if (KeycardSpawnRuntimeHooks.PendingStartCard != null)
             {
                 featureStatus = "Spawn already pending.";

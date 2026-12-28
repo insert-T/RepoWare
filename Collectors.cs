@@ -35,7 +35,7 @@ namespace RepoInsighware
         private const float CollectorsGap = 12f;
         private const float CollectorsStatusHeight = 28f;
         private const float CollectorsStatusGap = 8f;
-        private const float CollectorsSideWidth = 188f;
+        private const float CollectorsSideWidth = 196f;
         private const float CollectorsScrollGutter = 10f;
         private const float CollectorCardMinWidth = 200f;
         private const float CollectorCardMinHeight = 168f;
@@ -254,6 +254,7 @@ namespace RepoInsighware
 
             Event e = Event.current;
             bool pointerInside = grid.Contains(e.mousePosition);
+            Rect prevHostClip = SetHostBadgeClip(grid);
 
             UIThemeStyleRender.BeginRectScrollView(
                 grid,
@@ -296,6 +297,7 @@ namespace RepoInsighware
             finally
             {
                 UIThemeStyleRender.EndRectScrollView();
+                hostBadgeClip = prevHostClip;
             }
         }
 
@@ -354,7 +356,9 @@ namespace RepoInsighware
             // ---------------- state strip ----------------
             float buttonY = inner.yMax - CollectorButtonHeight;
             float stripY = buttonY - Mathf.Round(Mathf.Lerp(5f, 11f, roomy)) - 22f;
-            DrawCollectorStrip(new Rect(inner.x, stripY, inner.width, 22f), view, number, host, pointerInside);
+            Rect stripRect = HostSlot(new Rect(inner.x, stripY, inner.width, 22f));
+            DrawCollectorStrip(stripRect, view, number, host, pointerInside);
+            DrawCollectorHostBadge(stripRect);
 
             // ---------------- buttons ----------------
             float buttonWidth = Mathf.Floor((inner.width - CollectorButtonGap) * 0.5f);
@@ -368,11 +372,13 @@ namespace RepoInsighware
             if (view.HasQuota && view.State == ExtractionPoint.State.Active)
             {
                 bool usable = host && !quotaSpawnRunning && view.Placed < view.Goal;
-                if (DrawCollectorButton(main, quotaSpawnRunning ? "Spawning..." : "Spawn loot", usable, true))
+                Rect spawnLootBtn = HostSlot(main);
+                if (DrawCollectorButton(spawnLootBtn, quotaSpawnRunning ? "Spawning..." : "Spawn loot", usable, true))
                 {
                     SpawnQuotaLoot();
                     collectorListRefreshAt = 0f;
                 }
+                DrawCollectorHostBadge(spawnLootBtn);
             }
             else
             {
@@ -598,17 +604,19 @@ namespace RepoInsighware
         {
             DrawEspSurface(side);
 
-            const float pad = 14f;
+            const float pad = 12f;
             const float rowHeight = 28f;
             Rect inner = new Rect(side.x + pad, side.y + 12f, side.width - pad * 2f, side.height - 24f);
             float y = inner.y;
 
             DrawCollectorSideTitle(inner, ref y, "Automation");
-            DrawCollectorSwitch(
-                new Rect(inner.x, y, inner.width, rowHeight), "Auto-Detect", host, ref autoDiscoverExtractionPoints);
+            Rect autoDetectRow = HostSlot(new Rect(inner.x, y, inner.width, rowHeight));
+            DrawCollectorSwitch(autoDetectRow, "Auto-Detect", host, ref autoDiscoverExtractionPoints);
+            DrawCollectorHostBadge(autoDetectRow);
             y += rowHeight;
-            DrawCollectorSwitch(
-                new Rect(inner.x, y, inner.width, rowHeight), "Auto-Activate", host, ref autoCompleteExtractionPoints);
+            Rect autoActivateRow = HostSlot(new Rect(inner.x, y, inner.width, rowHeight));
+            DrawCollectorSwitch(autoActivateRow, "Auto-Activate", host, ref autoCompleteExtractionPoints);
+            DrawCollectorHostBadge(autoActivateRow);
             y += rowHeight + 10f;
 
             if (Event.current.type == EventType.Repaint)
@@ -626,18 +634,28 @@ namespace RepoInsighware
             }
             y += CollectorButtonHeight + CollectorButtonGap;
 
-            if (DrawCollectorButton(
-                new Rect(inner.x, y, inner.width, CollectorButtonHeight),
-                "Activate all", host && collectorAnyReady, false))
+            Rect activateAllBtn = HostSlot(new Rect(inner.x, y, inner.width, CollectorButtonHeight));
+            if (DrawCollectorButton(activateAllBtn, "Activate all", host && collectorAnyReady, false))
             {
                 DiscoverAllExtractionPoints();
                 collectorListRefreshAt = 0f;
             }
+            DrawCollectorHostBadge(activateAllBtn);
 
             // Kept away from the other two: it finishes the whole level at once.
-            DrawCollectorCompleteAll(
-                new Rect(inner.x, inner.yMax - CollectorButtonHeight, inner.width, CollectorButtonHeight),
-                host && collectorViews.Count > 0);
+            Rect completeAllBtn = HostSlot(new Rect(inner.x, inner.yMax - CollectorButtonHeight, inner.width, CollectorButtonHeight));
+            DrawCollectorCompleteAll(completeAllBtn, host && collectorViews.Count > 0);
+            DrawCollectorHostBadge(completeAllBtn);
+        }
+
+        // Draws the unified host crown at the tab's own opacity rather than
+        // inheriting a disabled button's dimmed GUI.color.
+        private void DrawCollectorHostBadge(Rect control)
+        {
+            Color prev = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, espUiAlpha);
+            DrawHostBadge(control);
+            GUI.color = prev;
         }
 
         private void DrawCollectorSideTitle(Rect inner, ref float y, string text)
