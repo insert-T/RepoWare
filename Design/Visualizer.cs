@@ -107,6 +107,7 @@ namespace RepoInsighware
         private GUIStyle visualizerHudStyle;
         private GUIStyle statsLabelStyle;
         private GUIStyle statsValueStyle;
+        private readonly GUIContent statsCompactContent = new GUIContent();
         private GUIStyle statsMoneyStyle;
 
         private static readonly Color VisualizerDangerGood = new Color(0.48f, 0.88f, 0.58f, 1f);
@@ -857,8 +858,9 @@ namespace RepoInsighware
                 compactText = rows[0].Value;
                 for (int i = 1; i < rows.Count; i++)
                     compactText += "  \u00B7  " + rows[i].Value;
+                statsCompactContent.text = compactText;
                 float textWidth = statsValueStyle != null
-                    ? statsValueStyle.CalcSize(new GUIContent(compactText)).x
+                    ? statsValueStyle.CalcSize(statsCompactContent).x
                     : 120f;
                 plaqueWidth = Mathf.Clamp(textWidth + 26f, 90f, 320f);
                 plaqueHeight = 26f;

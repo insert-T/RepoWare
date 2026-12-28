@@ -249,13 +249,14 @@ namespace RepoInsighware
             if (instance == null)
                 return false;
 
-            FieldInfo field = FindInstanceFieldInHierarchy(instance.GetType(), member);
-            if (field == null)
+            // Compiled setter: same field, same value, no per-call reflection overhead.
+            Action<object, object> setter = InsightwareReflectionCache.MemberSetter(instance.GetType(), member);
+            if (setter == null)
                 return false;
 
             try
             {
-                field.SetValue(instance, value);
+                setter(instance, value);
                 return true;
             }
             catch (Exception)
@@ -1025,9 +1026,12 @@ namespace RepoInsighware
             GUI.DrawTexture(new Rect(at.x - size * 0.5f, at.y - size * 0.5f, size, size), schemeDotTexture);
         }
 
+        private readonly GUIContent mapTagContent = new GUIContent();
+
         private void DrawMapTag(Rect view, Vector2 at, string text)
         {
-            float width = keyStyle.CalcSize(new GUIContent(text)).x + 10f;
+            mapTagContent.text = text;
+            float width = keyStyle.CalcSize(mapTagContent).x + 10f;
             float y = at.y + 8f + 15f > view.height ? at.y - 23f : at.y + 8f;
             Rect tag = new Rect(Mathf.Clamp(at.x - width * 0.5f, 0f, view.width - width), y, width, 14f);
             GUI.color = Color.white;

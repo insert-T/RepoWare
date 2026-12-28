@@ -127,6 +127,8 @@ namespace RepoInsighware
         // frame so a death transition can fire the skull announcement exactly once.
         private static readonly HashSet<int> islandKilledSeen = new HashSet<int>();
         private readonly Dictionary<int, bool> islandEnemyWasAlive = new Dictionary<int, bool>();
+        // Reused scratch list for pruning dead enemy slots (avoids a per-frame allocation).
+        private readonly List<int> islandDeathPrune = new List<int>();
 
         private bool islandSettingsOpen;
         private bool islandReady;               // styles exist and the blocks were measured
@@ -728,9 +730,12 @@ namespace RepoInsighware
             }
 
             // Free the slots of enemies that left the level so they can be re-detected.
-            foreach (int id in new List<int>(islandEnemyWasAlive.Keys))
+            islandDeathPrune.Clear();
+            foreach (int id in islandEnemyWasAlive.Keys)
                 if (!islandKilledSeen.Contains(id))
-                    islandEnemyWasAlive.Remove(id);
+                    islandDeathPrune.Add(id);
+            for (int i = 0; i < islandDeathPrune.Count; i++)
+                islandEnemyWasAlive.Remove(islandDeathPrune[i]);
         }
 
         private float islandEventWidth = 240f;

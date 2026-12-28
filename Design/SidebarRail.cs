@@ -60,6 +60,7 @@ namespace RepoInsighware
         private GUIStyle railCategoryStyle;
         private GUIStyle railHintStyle;
         private GUIStyle railTipStyle;
+        private readonly GUIContent railTipContent = new GUIContent();
 
         private readonly Dictionary<string, float> railCategoryWidths =
             new Dictionary<string, float>(8);
@@ -606,7 +607,8 @@ namespace RepoInsighware
                 return;
 
             string tipText = Loc.T(railTipText);
-            float textWidth = railTipStyle.CalcSize(new GUIContent(tipText)).x;
+            railTipContent.text = tipText;
+            float textWidth = railTipStyle.CalcSize(railTipContent).x;
             Rect tip = new Rect(
                 railTipRect.xMax + 8f,
                 railTipRect.y + (railTipRect.height - 24f) * 0.5f,

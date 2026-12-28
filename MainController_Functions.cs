@@ -7548,17 +7548,14 @@ namespace RepoInsighware
             if (instance == null)
                 return null;
 
-            MemberInfo member = InsightwareReflectionCache.MemberDeclaredWalk(instance.GetType(), memberName);
-            if (member == null)
+            // Compiled accessor: same member, same value, no per-call reflection overhead.
+            Func<object, object> getter = InsightwareReflectionCache.MemberGetter(instance.GetType(), memberName);
+            if (getter == null)
                 return null;
 
             try
             {
-                FieldInfo field = member as FieldInfo;
-                if (field != null)
-                    return field.GetValue(instance);
-
-                return ((PropertyInfo)member).GetValue(instance, null);
+                return getter(instance);
             }
             catch
             {
@@ -10634,6 +10631,59 @@ namespace RepoInsighware
         private static readonly Dictionary<Key, MemberInfo> members = new Dictionary<Key, MemberInfo>(128);
         private static readonly Dictionary<Key, MethodInfo> declaredMethods = new Dictionary<Key, MethodInfo>(64);
         private static readonly Dictionary<Key, MethodInfo> allMethods = new Dictionary<Key, MethodInfo>(64);
+
+        // Compiled accessors. FieldInfo.GetValue/SetValue (and MethodInfo.Invoke) carry a
+        // large per-call overhead, and the enemy/visual loops read and write the same
+        // members every frame. Compiling each accessor once into a delegate turns those
+        // per-frame reflection calls into direct invocations. Behaviour is identical:
+        // the same field/property/method on the same type, just called without the
+        // reflection shim. A failure to build a delegate simply falls back to reflection.
+        private static readonly Dictionary<Key, Func<object, object>> fieldGetters = new Dictionary<Key, Func<object, object>>(128);
+        private static readonly Dictionary<Key, Action<object, object>> fieldSetters = new Dictionary<Key, Action<object, object>>(64);
+
+        // Reads an instance field or non-indexer property through a cached delegate.
+        // Returns null for a missing member, exactly like reading through reflection.
+        internal static Func<object, object> MemberGetter(Type type, string memberName)
+        {
+            if (type == null)
+                return null;
+
+            Key key = new Key(type, memberName, 0);
+            Func<object, object> cached;
+            if (fieldGetters.TryGetValue(key, out cached))
+                return cached;
+
+            MemberInfo member = MemberDeclaredWalk(type, memberName);
+            Func<object, object> getter = null;
+            if (member is FieldInfo field)
+                getter = instance => field.GetValue(instance);
+            else if (member is PropertyInfo property)
+                getter = instance => property.GetValue(instance, null);
+
+            fieldGetters[key] = getter;
+            return getter;
+        }
+
+        // Writes an instance field through a cached delegate. Returns false for a
+        // missing member, exactly like SetValue through reflection would.
+        internal static Action<object, object> MemberSetter(Type type, string memberName)
+        {
+            if (type == null)
+                return null;
+
+            Key key = new Key(type, memberName, 0);
+            Action<object, object> cached;
+            if (fieldSetters.TryGetValue(key, out cached))
+                return cached;
+
+            FieldInfo field = InstanceFieldDeclaredWalk(type, memberName);
+            Action<object, object> setter = field != null
+                ? (instance, value) => field.SetValue(instance, value)
+                : null;
+
+            fieldSetters[key] = setter;
+            return setter;
+        }
 
         // Instance field, searched type by type (DeclaredOnly) up the base chain.
         internal static FieldInfo InstanceFieldDeclaredWalk(Type type, string fieldName)

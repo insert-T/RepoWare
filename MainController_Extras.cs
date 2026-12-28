@@ -243,6 +243,7 @@ namespace RepoInsighware
 
         private readonly List<UiToast> toasts = new List<UiToast>();
         private GUIStyle toastStyle;
+        private readonly GUIContent toastContent = new GUIContent();
         private float toastRateStart;
         private int toastRateCount;
 
@@ -514,9 +515,9 @@ namespace RepoInsighware
                     continue;
 
                 string text = t.Count > 1 ? Loc.T(t.Text) + "  x" + t.Count : Loc.T(t.Text);
-                GUIContent content = new GUIContent(text);
-                float w = Mathf.Clamp(toastStyle.CalcSize(content).x + padL + padR, minW, maxW);
-                float th = Mathf.Max(36f, toastStyle.CalcHeight(content, w - padL - padR) + 17f);
+                toastContent.text = text;
+                float w = Mathf.Clamp(toastStyle.CalcSize(toastContent).x + padL + padR, minW, maxW);
+                float th = Mathf.Max(36f, toastStyle.CalcHeight(toastContent, w - padL - padR) + 17f);
 
                 // Droplet motion: flies out of the wall with a soft overshoot
                 // landing, then retracts back with an ease-in on expiry.
@@ -572,7 +573,7 @@ namespace RepoInsighware
                 // Text.
                 Color tc = UIThemeStyleRender.TextHeader;
                 GUI.color = new Color(tc.r, tc.g, tc.b, a);
-                GUI.Label(new Rect(r.x + padL, r.y + 3f, w - padL - padR, th - 9f), content, toastStyle);
+                GUI.Label(new Rect(r.x + padL, r.y + 3f, w - padL - padR, th - 9f), toastContent, toastStyle);
 
                 // Life line draining into the wall.
                 float remain = Mathf.Clamp01(1f - age / Mathf.Max(t.Life, 0.01f));

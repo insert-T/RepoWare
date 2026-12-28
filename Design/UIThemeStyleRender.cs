@@ -765,6 +765,11 @@ namespace Insightware.Styles
         private static readonly Dictionary<string, string> trackedTextCache =
             new Dictionary<string, string>(StringComparer.Ordinal);
 
+        // Reused GUIContent for the label/header measurement helpers below. GUILayout and
+        // CalcSize read the text immediately, so a single shared instance is safe and
+        // removes a per-control-per-repaint allocation from the menu draw path.
+        private static readonly GUIContent s_calcContent = new GUIContent();
+
         private static GUIStyle scrollViewStyle;
         private static GUIStyle verticalScrollbarStyle;
         private static GUIStyle verticalScrollbarThumbStyle;
@@ -2301,9 +2306,10 @@ namespace Insightware.Styles
                     fade
                 );
 
+            s_calcContent.text = text;
             Rect r =
                 GUILayoutUtility.GetRect(
-                    new GUIContent(text),
+                    s_calcContent,
                     headerStyle
                 );
 
@@ -2460,11 +2466,10 @@ namespace Insightware.Styles
 
             GUILayout.Space(7f);
 
+            s_calcContent.text = text.ToUpperInvariant();
             Rect textRect =
                 GUILayoutUtility.GetRect(
-                    new GUIContent(
-                        text.ToUpperInvariant()
-                    ),
+                    s_calcContent,
                     sectionStyle,
                     GUILayout.Height(16f)
                 );
@@ -4855,6 +4860,11 @@ namespace Insightware.Styles
 
     public static class ESPStyleRender
     {
+        // Reused GUIContent for DrawLabel's measurement + draw. CalcSize and GUI.Label
+        // read the text immediately, so a single shared instance removes the per-label
+        // allocation from the ESP label draw path.
+        private static readonly GUIContent s_calcContent = new GUIContent();
+
         public static int FontSize = 12;
 
         public static FontStyle FontStyle =
@@ -5034,12 +5044,11 @@ namespace Insightware.Styles
 
             try
             {
-                GUIContent content =
-                    new GUIContent(text);
+                s_calcContent.text = text;
 
                 Vector2 size =
                     _labelStyle.CalcSize(
-                        content
+                        s_calcContent
                     );
 
                 size.x += 10f;
@@ -5088,7 +5097,7 @@ namespace Insightware.Styles
 
                 GUI.Label(
                     rect,
-                    content,
+                    s_calcContent,
                     _labelStyle
                 );
             }

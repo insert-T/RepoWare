@@ -62,6 +62,7 @@ namespace RepoInsighware
 
         private GUIStyle upgradeNameStyle;
         private GUIStyle upgradeTotalStyle;
+        private readonly GUIContent upgradeNameContent = new GUIContent();
         private static Texture2D[] upgradeIconTextures;
 
         // ------------------------------------------------------------
@@ -258,7 +259,8 @@ namespace RepoInsighware
 
                 // Group header: name, divider, total.
                 string name = UpgradeCategoryNames[c];
-                float nameW = sectionStyle.CalcSize(new GUIContent(name)).x + 10f;
+                upgradeNameContent.text = name;
+                float nameW = sectionStyle.CalcSize(upgradeNameContent).x + 10f;
                 GUI.Label(new Rect(area.x, y, nameW, UpGroupHeaderH), name, sectionStyle);
                 DrawDivider(new Rect(area.x + nameW, y + UpGroupHeaderH * 0.5f, area.width - nameW - 44f, 1f));
                 GUI.Label(new Rect(area.xMax - 40f, y, 40f, UpGroupHeaderH), sum.ToString(), upgradeTotalStyle);
