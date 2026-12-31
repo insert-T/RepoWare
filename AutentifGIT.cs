@@ -174,6 +174,7 @@ namespace Insightware
         private string pUid = "";
 
         private string cachedLabel = "";
+        private string identityLabel = "";
         private float labelRefreshAt;
 
         private enum Verdict { Valid, Invalid, Network }
@@ -630,6 +631,7 @@ namespace Insightware
             LicenseExpiresAtUtc = 0L;
             IsOfflineSession = false;
             cachedLabel = "";
+            identityLabel = "";
 
             if (!nicknameBlockLogged)
             {
@@ -683,6 +685,7 @@ namespace Insightware
             statusMessage = "";
             statusError = false;
             cachedLabel = "";
+            identityLabel = "";
             labelRefreshAt = 0f;
 
             bool changed = pKey != key || pNick != cleanNick || pUid != cleanUid ||
@@ -960,6 +963,7 @@ namespace Insightware
             LicenseKey = "";
             LicenseExpiresAtUtc = 0L;
             cachedLabel = "";
+            identityLabel = "";
         }
 
         // ============================================================
@@ -980,6 +984,29 @@ namespace Insightware
             cachedLabel = "User: " + UserNickname + "  Key Valid: " + remaining + offline;
             labelRefreshAt = t + 1f;
             return cachedLabel;
+        }
+
+        // Header chip: only the loader's username and the license term, nothing else.
+        // No "User:"/"Key Valid:" wording: on a narrow menu the long text wrapped to a
+        // second line. The chip is one line, refreshed once a second.
+        public string GetIdentityLabel()
+        {
+            if (!IsAuthorized || !HasValidNickname) return "";
+
+            string nick = UserNickname ?? "";
+            if (nick.Length == 0) return "";
+
+            float t = Time.unscaledTime;
+            if (!string.IsNullOrEmpty(identityLabel) && t < labelRefreshAt) return identityLabel;
+
+            string remaining = LicenseExpiresAtUtc <= 0L
+                ? "Lifetime"
+                : FormatRemainingTime(LicenseExpiresAtUtc - TrustedNow());
+            string offline = IsOfflineSession ? " (offline)" : "";
+
+            identityLabel = nick + "  " + remaining + offline;
+            labelRefreshAt = t + 1f;
+            return identityLabel;
         }
 
         private static string FormatRemainingTime(long secondsLeft)

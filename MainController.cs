@@ -2548,9 +2548,13 @@ namespace RepoInsighware
             if (authorization != null && authorization.IsAuthorized && authorization.HasValidNickname)
             {
                 GUIStyle chipStyle = expiryStyle != null ? expiryStyle : keyStyle;
-                string plaqueText = authorization.GetExpiryLabel();
+                // Only the loader's username + license term; never let it wrap to a
+                // second line (the old "User: ... Key Valid: ..." text did on narrow menus).
+                if (chipStyle != null) chipStyle.wordWrap = false;
+                string plaqueText = authorization.GetIdentityLabel();
                 float textW = MeasureExpiryChipWidth(plaqueText, chipStyle);
-                float maxChipW = Mathf.Max(220f, width - 250f);
+                // Keep the chip right of the brand block (icon + wordmark + subtitle).
+                float maxChipW = Mathf.Max(190f, width - 320f);
                 float chipW = Mathf.Clamp(textW + 24f, 190f, maxChipW);
                 Rect expiryChip = new Rect(width - 18f - chipW, 9f, chipW, 27f);
                 Color previousExpiryColor = GUI.color;
